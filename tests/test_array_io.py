@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
+import pickle
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 import pytest
 
 import zarr
-from zarr.core.array import ArrayIO, AsyncArray, AsyncArrayIO, SyncContext
-from zarr.core.sync import sync
+from zarr.core.array import ArrayIO, AsyncArray, AsyncArrayIO
+from zarr.core.sync import SyncContext, sync
 from zarr.errors import ZarrUserWarning
 from zarr.storage import MemoryStore
 
@@ -67,9 +69,34 @@ def test_array_io_reads_writes_and_resizes(
 
     np.testing.assert_array_equal(updated.getitem(slice(None)), [0, 1, 2, 3, 7, 8])
     assert (io.shape, resized.shape, array.shape) == ((4,), (6,), (4,))
+    assert (resized.metadata.attributes, dict(array.attrs)) == ({}, {})
     reopened = zarr.open_array(array.store_path.store)
     assert (reopened.shape, dict(reopened.attrs)) == ((6,), {"a": 1})
     assert runner.runs == 5
+
+
+@pytest.mark.parametrize("zarr_format", [2, 3])
+def test_async_array_io_is_a_value_over_its_metadata(zarr_format: Literal[2, 3]) -> None:
+    """Making an `AsyncArrayIO` from its metadata, location and configuration derives its
+    codec pipeline and chunk grid. It equals the value read from an array over the same
+    parts, a changed copy derives them again, and it pickles."""
+    array = zarr.create_array(
+        MemoryStore(), shape=(4,), chunks=(2,), dtype="int64", zarr_format=zarr_format
+    )
+    made = AsyncArrayIO(metadata=array.metadata, store_path=array.store_path, config=array.config)
+    grown = dataclasses.replace(made, metadata=made.metadata.update_shape((8,)))
+
+    assert made == AsyncArrayIO.from_array(array)
+    assert made.chunk_grid.grid_shape == array.async_array._chunk_grid.grid_shape
+    assert grown.chunk_grid.grid_shape == (4,)
+    assert pickle.loads(pickle.dumps(made)) == made
+    assert repr(made) == f"<AsyncArrayIO {array.store_path} shape=(4,) dtype=int64>"
+
+
+def test_async_array_io_takes_its_parts_by_keyword() -> None:
+    array = zarr.create_array(MemoryStore(), shape=(4,), chunks=(2,), dtype="int64")
+    with pytest.raises(TypeError):
+        AsyncArrayIO(array.metadata, array.store_path)  # type: ignore[call-arg]
 
 
 @pytest.mark.parametrize("zarr_format", [2, 3])

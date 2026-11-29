@@ -6,13 +6,13 @@ import logging
 import os
 import threading
 from concurrent.futures import ThreadPoolExecutor, wait
-from typing import TYPE_CHECKING
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Protocol
 
 from zarr.core.config import config
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
-    from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -222,3 +222,21 @@ async def _with_semaphore[T](
         return await func()
     async with semaphore:
         return await func()
+
+
+class Runner(Protocol):
+    """Runs a coroutine to completion and returns its result, as `asyncio.run` does."""
+
+    def __call__[T](self, coroutine: Coroutine[Any, Any, T], /) -> T: ...
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SyncContext:
+    """How a synchronous API runs the coroutines it is built on."""
+
+    run: Runner = sync
+    """Runs each coroutine to completion and returns its result, or raises its
+    exception, in the thread that called the synchronous API. The default, `sync`, runs
+    it on zarr's own event loop, on zarr's IO thread; `asyncio.Runner().run` runs it on
+    the calling thread instead. A store whose async clients belong to one event loop (as
+    fsspec's async filesystems do) needs every operation on it run on that loop."""
