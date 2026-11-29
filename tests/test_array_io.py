@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 import zarr
-from zarr.core.array import ArrayIO, AsyncArray, AsyncArrayIO
+from zarr.core.array import ArrayIO, AsyncArray, AsyncArrayIO, _fitted_data
 from zarr.core.sync import SyncContext, sync
 from zarr.errors import MetadataRepairRequiredError, ZarrUserWarning
 from zarr.storage import LocalStore, MemoryStore, StorePath
@@ -209,7 +209,7 @@ def test_values_not_taken_from_an_array_ignore_the_global_configuration() -> Non
 
 @pytest.mark.parametrize(
     "data",
-    [np.arange(1, 5)[None, None], [[[1, 2, 3, 4]]], memoryview(np.arange(1, 5))],
+    [np.arange(1, 5)[None, None], [[[1, 2, 3, 4]]], memoryview(np.arange(1, 5)[None, None])],
     ids=["array", "list", "memoryview"],
 )
 def test_store_array_subset_drops_leading_axes_of_length_one(data: Any) -> None:
@@ -218,6 +218,13 @@ def test_store_array_subset_drops_leading_axes_of_length_one(data: Any) -> None:
     io = ArrayIO.of(zarr.create_array(MemoryStore(), shape=(4,), chunks=(2,), dtype="int64"))
     io[:] = data
     np.testing.assert_array_equal(io[:], [1, 2, 3, 4])
+
+
+def test_write_data_is_checked_not_broadcast() -> None:
+    """A 0-d input is handed to the write as it is, not broadcast or cast over the
+    region: the write casts it once, and sharding keeps its fast path for scalars."""
+    data = np.array(2.0)
+    assert _fitted_data(data, np.dtype("int64"), (10**12,)) is data
 
 
 def test_store_array_subset_refuses_data_that_does_not_fit() -> None:
