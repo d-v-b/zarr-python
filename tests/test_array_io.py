@@ -138,6 +138,33 @@ def test_async_array_goes_through_its_repair_hooks(
     assert hooked.shape == (4,)
 
 
+class _KeepsMarkAsyncArray(AsyncArray[Any]):
+    """An `AsyncArray` subclass whose `_stored_document_replaced` keeps the mark."""
+
+    def _stored_document_replaced(self) -> None:
+        vars(self).setdefault("_calls", []).append("replaced")
+
+
+@pytest.mark.parametrize("zarr_format", [2, 3])
+def test_async_array_clears_the_repair_mark_through_its_hook(
+    tmp_path: Path, zarr_format: Literal[2, 3]
+) -> None:
+    """`AsyncArray` clears the mark of a stored repair only through its own
+    `_stored_document_replaced`: a subclass that keeps it stores the repair again
+    before its next chunk write."""
+    path = tmp_path / "legacy.zarr"
+    _legacy_array(path, zarr_format)
+    with pytest.warns(ZarrUserWarning, match="is read as"):
+        opened = zarr.open_array(path, mode="r+").async_array
+    keeps = _KeepsMarkAsyncArray(opened.metadata, opened.store_path, opened.config)
+
+    zarr.Array(keeps)[:] = [1, 2, 3]
+    zarr.Array(keeps)[:] = [4, 5, 6]
+
+    assert vars(keeps)["_calls"] == ["replaced", "replaced"]
+    assert keeps.metadata._stored_document is not None
+
+
 def test_async_array_io_resize_rejects_another_number_of_dimensions() -> None:
     array = zarr.create_array(MemoryStore(), shape=(4,), chunks=(2,), dtype="int64")
     with pytest.raises(ValueError, match="same number of dimensions"):

@@ -1640,8 +1640,9 @@ class AsyncArray[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         """
         if self.metadata._stored_document is None:
             return
-        await AsyncArrayIO._of(self).store_repair()
-        # Through the method, as always, so a subclass that overrides it sees the repair.
+        await AsyncArrayIO._of(self)._store_repair_document()
+        # The mark is cleared through the method, as always, so a subclass that
+        # overrides it decides.
         self._stored_document_replaced()
 
     async def _set_selection(
@@ -2083,6 +2084,12 @@ class AsyncArrayIO:
         """
         if self.metadata._stored_document is None:
             return
+        await self._store_repair_document()
+        _stored_document_replaced(self.metadata)
+
+    async def _store_repair_document(self) -> None:
+        """`store_repair`'s reading and storing, leaving the metadata's mark to its
+        caller: `AsyncArray` clears it through its own `_stored_document_replaced`."""
         zarr_format = self.metadata.zarr_format
         documents = await read_documents(self.store_path, ARRAY_DOCUMENTS[zarr_format])
         try:
@@ -2097,7 +2104,6 @@ class AsyncArrayIO:
                 )
             if current._stored_document is not None:
                 await upsert_metadata(self.store_path, current, documents)
-        _stored_document_replaced(self.metadata)
 
     async def resize(
         self, new_shape: ShapeLike, delete_outside_chunks: bool = True
@@ -2107,6 +2113,13 @@ class AsyncArrayIO:
 
         The new metadata is encoded before any chunk is deleted: metadata that cannot be
         stored then fails with the store untouched."""
+        resized = await self._resized(new_shape, delete_outside_chunks)
+        _stored_document_replaced(self.metadata)
+        return resized
+
+    async def _resized(self, new_shape: ShapeLike, delete_outside_chunks: bool) -> AsyncArrayIO:
+        """`resize`'s storing, leaving the metadata's mark to its caller: `AsyncArray`
+        clears it through its own `_stored_document_replaced`."""
         new_shape = parse_shapelike(new_shape)
         if len(new_shape) != len(self.metadata.shape):
             raise ValueError(
@@ -2140,7 +2153,6 @@ class AsyncArrayIO:
                 )
 
         await store_documents(self.store_path, documents)
-        _stored_document_replaced(self.metadata)
         return replace(self, metadata=new_metadata, chunk_grid=new_chunk_grid)
 
     async def update_attributes(self, new_attributes: dict[str, JSON]) -> AsyncArrayIO:
@@ -2168,13 +2180,15 @@ class SyncContext:
     """Runs each coroutine to completion and returns its result, or raises its
     exception, in the thread that called the synchronous API. The default,
     `zarr.core.sync.sync`, runs it on zarr's own event loop, on zarr's IO thread;
-    `asyncio.Runner().run` runs it on the calling thread instead."""
+    `asyncio.Runner().run` runs it on the calling thread instead. A store whose async
+    clients belong to one event loop (as fsspec's async filesystems do) needs every
+    operation on it run on that loop."""
 
 
 @dataclass(frozen=True, slots=True)
 class ArrayIO:
     """Reads and writes an array synchronously: each operation runs the matching
-    `AsyncArrayIO` operation on the event loop its context returns.
+    `AsyncArrayIO` operation with the runner its context holds.
 
     A value, as `AsyncArrayIO` is: `resize` and `update_attributes` return the array
     as it then is.
@@ -6293,8 +6307,9 @@ async def _resize(
         If True (default), chunks that fall outside the new shape will be deleted.
         If False, the data in those chunks will be preserved.
     """
-    resized = await AsyncArrayIO._of(array).resize(new_shape, delete_outside_chunks)
-    # Through the method, as always, so a subclass that overrides it sees the resize.
+    resized = await AsyncArrayIO._of(array)._resized(new_shape, delete_outside_chunks)
+    # The mark is cleared through the method, as always, so a subclass that overrides
+    # it decides.
     array._stored_document_replaced()
 
     # Update metadata and chunk_grid (in place)
