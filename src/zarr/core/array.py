@@ -5862,7 +5862,7 @@ async def _set_selection(
         # assert (
         #     value.shape == indexer.shape
         # ), f"shape of value doesn't match indexer shape. Expected {indexer.shape}, got {value.shape}"
-        if not hasattr(value, "dtype") or value.dtype.name != dtype.name:
+        if not hasattr(value, "dtype") or value.dtype != dtype:
             if hasattr(value, "astype"):
                 # Handle things that are already NDArrayLike more efficiently
                 value = value.astype(dtype=dtype, order="A")
