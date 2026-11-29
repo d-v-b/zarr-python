@@ -1954,30 +1954,33 @@ not read from the global configuration."""
 
 
 def _fitted_data(data: npt.ArrayLike, dtype: TBaseDType, shape: tuple[int, ...]) -> Any:
-    """`data` to write to a region of `shape` of an array of `dtype`, refused with
-    `ValueError` if it does not broadcast to `shape`: writing it would drop values. A
-    sequence is read as an array of `dtype` first (as the write reads it), so a tuple is
-    one record of a structured data type; values are cast as NumPy casts them. Leading
-    axes of length 1 beyond `shape`'s are dropped, as NumPy assignment drops them."""
-    if hasattr(data, "shape"):
-        data_shape = tuple(data.shape)
-    elif np.isscalar(data):
-        data_shape = ()
-    else:
-        data = np.asarray(data, dtype=dtype)
-        data_shape = data.shape
-    extra = len(data_shape) - len(shape)
-    if extra > 0 and all(length == 1 for length in data_shape[:extra]):
-        data_shape = data_shape[extra:]
-        # Arrays of every kind accepted here (NumPy, GPU, buffers) have `reshape`.
-        data = cast("Any", data).reshape(data_shape)
+    """`data` broadcast to a region of `shape` of an array of `dtype`, refused with
+    `ValueError` if it does not broadcast there: writing it would drop values.
+
+    Data that is not an array (a list, a tuple, a memoryview) is read as an array of
+    `dtype` first, as the write reads it, so a tuple is one record of a structured data
+    type. Leading axes of length 1 beyond the region's are dropped. Values are cast as
+    NumPy casts them. Broadcasting here, once, lets the write split the data by chunk
+    whatever its shape."""
+    if np.isscalar(data):
+        return data
+    array = (
+        data
+        if hasattr(data, "shape") and hasattr(data, "reshape")
+        else np.asarray(data, dtype=dtype)
+    )
+    given = tuple(array.shape)
+    trimmed = given
+    while len(trimmed) > len(shape) and trimmed[0] == 1:
+        trimmed = trimmed[1:]
     try:
-        broadcast = np.broadcast_shapes(data_shape, shape)
+        broadcast = np.broadcast_shapes(trimmed, shape)
     except ValueError:
         broadcast = None
     if broadcast != shape:
-        raise ValueError(f"Data of shape {data_shape} does not fit a region of shape {shape}.")
-    return data
+        raise ValueError(f"Data of shape {given} does not fit a region of shape {shape}.")
+    # A read-only view; the write only reads it.
+    return np.broadcast_to(array.reshape(trimmed), shape)
 
 
 @final
@@ -2222,7 +2225,7 @@ class AsyncArrayIO:
         keys = ARRAY_DOCUMENTS[self._metadata.zarr_format]
         await gather(*((self._store_path / key).delete() for key in keys))
 
-    def _chunk_indices(self, chunk_indices: Sequence[int], *, in_grid: bool) -> tuple[int, ...]:
+    def _chunk_indices(self, chunk_indices: Iterable[int], *, in_grid: bool) -> tuple[int, ...]:
         """`chunk_indices` as a tuple of non-negative ints, one for each dimension; with
         `in_grid`, within the chunk grid."""
         given = tuple(chunk_indices)
@@ -2243,14 +2246,14 @@ class AsyncArrayIO:
             raise IndexError(f"Chunk indices {indices} are outside the chunk grid {grid_shape}.")
         return indices
 
-    async def erase_chunk(self, chunk_indices: Sequence[int], /) -> None:
+    async def erase_chunk(self, chunk_indices: Iterable[int], /) -> None:
         """Delete the chunk at `chunk_indices` from the store; it then reads as the fill
         value. Succeeds if there is none. Indices outside the chunk grid are allowed,
         to reclaim chunks left outside a smaller shape."""
         indices = self._chunk_indices(chunk_indices, in_grid=False)
         await (self._store_path / self._metadata.encode_chunk_key(indices)).delete()
 
-    async def erase_chunks(self, chunk_indices: Iterable[Sequence[int]], /) -> None:
+    async def erase_chunks(self, chunk_indices: Iterable[Iterable[int]], /) -> None:
         """Delete the chunk at each of `chunk_indices`, as `erase_chunk` does."""
         keys = [
             (
@@ -2295,7 +2298,7 @@ class AsyncArrayIO:
         )
 
     async def retrieve_chunk(
-        self, chunk_indices: Sequence[int], /, *, prototype: BufferPrototype | None = None
+        self, chunk_indices: Iterable[int], /, *, prototype: BufferPrototype | None = None
     ) -> NDArrayLikeOrScalar:
         """The decoded values of the chunk at `chunk_indices`, within the array: a chunk
         at the array's edge gives only the part inside the array's shape."""
@@ -2310,7 +2313,7 @@ class AsyncArrayIO:
 
     async def store_chunk(
         self,
-        chunk_indices: Sequence[int],
+        chunk_indices: Iterable[int],
         data: npt.ArrayLike,
         /,
         *,
@@ -2580,11 +2583,11 @@ class ArrayIO:
         """See `AsyncArrayIO.erase_metadata`."""
         self._run(self._async_io.erase_metadata())
 
-    def erase_chunk(self, chunk_indices: Sequence[int], /) -> None:
+    def erase_chunk(self, chunk_indices: Iterable[int], /) -> None:
         """See `AsyncArrayIO.erase_chunk`."""
         self._run(self._async_io.erase_chunk(chunk_indices))
 
-    def erase_chunks(self, chunk_indices: Iterable[Sequence[int]], /) -> None:
+    def erase_chunks(self, chunk_indices: Iterable[Iterable[int]], /) -> None:
         """See `AsyncArrayIO.erase_chunks`."""
         self._run(self._async_io.erase_chunks(chunk_indices))
 
@@ -2606,14 +2609,14 @@ class ArrayIO:
         self._run(self._async_io.store_array_subset(selection, data, prototype=prototype))
 
     def retrieve_chunk(
-        self, chunk_indices: Sequence[int], /, *, prototype: BufferPrototype | None = None
+        self, chunk_indices: Iterable[int], /, *, prototype: BufferPrototype | None = None
     ) -> NDArrayLikeOrScalar:
         """See `AsyncArrayIO.retrieve_chunk`."""
         return self._run(self._async_io.retrieve_chunk(chunk_indices, prototype=prototype))
 
     def store_chunk(
         self,
-        chunk_indices: Sequence[int],
+        chunk_indices: Iterable[int],
         data: npt.ArrayLike,
         /,
         *,

@@ -207,18 +207,30 @@ def test_values_not_taken_from_an_array_ignore_the_global_configuration() -> Non
     assert [key for key in sync(_keys(store)) if key.startswith("a/c")] == []
 
 
-def test_store_array_subset_drops_leading_axes_of_length_one() -> None:
-    """Data with leading axes of length 1 beyond the region's writes as NumPy assignment
-    writes it, across chunks."""
-    io = ArrayIO.of(zarr.create_array(MemoryStore(), shape=(4,), chunks=(2,), dtype="int64"))
-    io[:] = np.arange(1, 5)[None]
-    np.testing.assert_array_equal(io[:], [1, 2, 3, 4])
+@pytest.mark.parametrize(
+    ("shape", "chunks", "selection", "data", "expected"),
+    [
+        ((4,), (2,), slice(None), np.arange(1, 5)[None, None], [1, 2, 3, 4]),
+        ((4,), (2,), slice(None), np.array([7]), [7, 7, 7, 7]),
+        ((2, 4), (1, 2), slice(None), np.arange(4)[None], [[0, 1, 2, 3], [0, 1, 2, 3]]),
+        ((2, 4), (1, 2), slice(None), np.array([[1], [2]]), [[1, 1, 1, 1], [2, 2, 2, 2]]),
+        ((4,), (2,), slice(None), memoryview(np.arange(4)), [0, 1, 2, 3]),
+    ],
+)
+def test_store_array_subset_broadcasts_across_chunks(
+    shape: tuple[int, ...], chunks: tuple[int, ...], selection: Any, data: Any, expected: Any
+) -> None:
+    """Data that broadcasts to the selected region writes as NumPy assignment writes it,
+    leading axes of length 1 dropped, whatever chunks the region spans."""
+    io = ArrayIO.of(zarr.create_array(MemoryStore(), shape=shape, chunks=chunks, dtype="int64"))
+    io[selection] = data
+    np.testing.assert_array_equal(io[:], expected)
 
 
 def test_store_array_subset_refuses_data_that_does_not_fit() -> None:
     io = ArrayIO.of(zarr.create_array(MemoryStore(), shape=(4,), chunks=(2,), dtype="int64"))
-    with pytest.raises(ValueError, match="does not fit"):
-        io[0:2] = [5, 6, 7]
+    with pytest.raises(ValueError, match=r"shape \(1, 3\) does not fit"):
+        io[0:2] = [[5, 6, 7]]
 
 
 def test_store_chunk_refuses_data_beyond_an_edge_chunk() -> None:
@@ -274,6 +286,12 @@ def test_chunk_indices_are_not_booleans() -> None:
     io = ArrayIO.of(zarr.create_array(MemoryStore(), shape=(4,), chunks=(2,), dtype="int64"))
     with pytest.raises(TypeError, match="not booleans"):
         io.retrieve_chunk([True])
+
+
+def test_chunk_indices_may_be_any_iterable() -> None:
+    io = ArrayIO.of(zarr.create_array(MemoryStore(), shape=(4,), chunks=(2,), dtype="int64"))
+    io.store_chunk((index for index in (1,)), [7, 8])
+    np.testing.assert_array_equal(io.retrieve_chunk(iter([1])), [7, 8])
 
 
 def test_chunk_reads_need_indices_inside_the_chunk_grid() -> None:
