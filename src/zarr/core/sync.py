@@ -243,7 +243,8 @@ class SyncContext:
     """How a synchronous API runs the coroutines it is built on."""
 
     runner: Runner = field(default_factory=_ZarrLoopRunner)
-    """Runs each coroutine in the thread that called the synchronous API. The default
-    runs it on zarr's own event loop, on zarr's IO thread; an `asyncio.Runner()` runs it
-    on the calling thread instead. A store whose async clients belong to one event loop
-    (as fsspec's async filesystems do) needs every operation on it run on that loop."""
+    """Runs each coroutine to completion for the thread that called the synchronous API,
+    which waits for it. The default runs it on zarr's own event loop, on zarr's IO
+    thread, with no timeout; an `asyncio.Runner()` runs it on the calling thread. A
+    store whose async clients belong to one event loop (as fsspec's async filesystems
+    do) needs every operation on it run on that loop."""

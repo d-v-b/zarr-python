@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import math
+import operator
 import warnings
 from asyncio import gather
 from collections.abc import Iterable, Mapping, Sequence
@@ -12,9 +13,11 @@ from logging import getLogger
 from typing import (
     TYPE_CHECKING,
     Any,
+    Final,
     Literal,
     TypedDict,
     cast,
+    final,
     overload,
 )
 from warnings import warn
@@ -1937,14 +1940,62 @@ async def _delete_chunk(key: StorePath) -> None:
 
 
 def _snapshot(metadata: ArrayMetadata) -> ArrayMetadata:
-    """A copy of `metadata` with an attributes dict of its own, so a change to the
-    attributes of the original (which an `AsyncArray` makes in place) never reaches
-    the copy. The repair mark, an instance attribute, is copied with it."""
+    """A copy of `metadata` with attributes of its own, nested values included, so a
+    change to the attributes of the original (which an `AsyncArray` makes in place)
+    never reaches the copy. The repair mark, an instance attribute, is copied with it."""
     copied = copy.copy(metadata)
-    object.__setattr__(copied, "attributes", dict(metadata.attributes))
+    object.__setattr__(copied, "attributes", copy.deepcopy(metadata.attributes))
     return copied
 
 
+_ARRAY_IO_CONFIG: Final = ArrayConfig(order="C", write_empty_chunks=False)
+"""The runtime configuration of an `AsyncArrayIO` that is not made from an array: fixed,
+not read from the global configuration."""
+
+
+def _checked_data(data: npt.ArrayLike, dtype: TBaseDType, shape: tuple[int, ...]) -> Any:
+    """`data` to write to a region of `shape` of an array of `dtype`, refused if writing
+    it would lose values: if it does not broadcast to `shape` (extra values would be
+    dropped), or, for numeric data, if its values do not cast to `dtype` without
+    changing kind (a float into an integer, a signed integer array into an unsigned one).
+    Python numbers are cast by their values, as NumPy casts them: one out of range
+    raises."""
+    numeric = "biufc"
+    if hasattr(data, "dtype") and hasattr(data, "shape"):
+        if (
+            data.dtype.kind in numeric
+            and dtype.kind in numeric
+            and not np.can_cast(data.dtype, dtype, casting="same_kind")
+        ):
+            raise TypeError(
+                f"Cannot write data of dtype {data.dtype} to an array of dtype {dtype} "
+                "without losing values; cast it first."
+            )
+        data_shape = tuple(data.shape)
+    else:
+        natural = np.asarray(data)
+        if natural.dtype.kind in "iu" and dtype.kind in "iu":
+            data = np.asarray(data, dtype=dtype)
+        elif (
+            natural.dtype.kind in numeric
+            and dtype.kind in numeric
+            and not np.can_cast(natural.dtype, dtype, casting="same_kind")
+        ):
+            raise TypeError(
+                f"Cannot write values of dtype {natural.dtype} to an array of dtype {dtype} "
+                "without losing values; cast them first."
+            )
+        data_shape = natural.shape
+    try:
+        broadcast = np.broadcast_shapes(data_shape, shape)
+    except ValueError:
+        broadcast = None
+    if broadcast != shape:
+        raise ValueError(f"Data of shape {data_shape} does not fit a region of shape {shape}.")
+    return data
+
+
+@final
 @dataclass(frozen=True, slots=True, eq=False, init=False, repr=False)
 class AsyncArrayIO:
     """An array, as a value: its metadata, bound to a location in a store.
@@ -2000,10 +2051,7 @@ class AsyncArrayIO:
 
     @classmethod
     def _bound(
-        cls,
-        metadata: ArrayMetadata | ArrayMetadataDict,
-        store_path: StorePath,
-        config: ArrayConfigLike | None,
+        cls, metadata: ArrayMetadata | ArrayMetadataDict, store_path: StorePath
     ) -> AsyncArrayIO:
         """A value over `metadata`, read as `AsyncArray` reads it, deriving its codec
         pipeline and chunk grid."""
@@ -2011,7 +2059,7 @@ class AsyncArrayIO:
         return cls._from_parts(
             parsed,
             store_path,
-            parse_array_config(config),
+            _ARRAY_IO_CONFIG,
             create_codec_pipeline(metadata=parsed, store=store_path.store),
             ChunkGrid.from_metadata(parsed),
             parsed._stored_document is not None,
@@ -2024,15 +2072,15 @@ class AsyncArrayIO:
         path: str = "",
         *,
         zarr_format: ZarrFormat | None = None,
-        config: ArrayConfigLike | None = None,
     ) -> AsyncArrayIO:
         """The array whose metadata `store` holds at `path`, of either Zarr format
         unless `zarr_format` says which.
 
-        Raises `ArrayNotFoundError` if there is none."""
+        Raises `ArrayNotFoundError` if there is no array metadata there, and
+        `NodeTypeValidationError` if a group's is."""
         store_path = StorePath(store, path)
         document = await get_array_metadata(store_path, zarr_format=zarr_format)
-        return cls._bound(cast("ArrayMetadataDict", document), store_path, config)
+        return cls._bound(cast("ArrayMetadataDict", document), store_path)
 
     @classmethod
     def from_metadata(
@@ -2040,17 +2088,14 @@ class AsyncArrayIO:
         metadata: ArrayMetadata | ArrayMetadataDict,
         store: Store,
         path: str = "",
-        *,
-        config: ArrayConfigLike | None = None,
     ) -> AsyncArrayIO:
         """An array at `path` in `store` with `metadata`, a metadata object or document.
 
         Nothing is stored and nothing is checked against the store: call
         `store_metadata` to store the metadata, and do so before storing chunks unless
         the store already holds it."""
-        if not isinstance(metadata, dict):
-            metadata = _snapshot(metadata)
-        return cls._bound(metadata, StorePath(store, path), config)
+        metadata = copy.deepcopy(metadata) if isinstance(metadata, dict) else _snapshot(metadata)
+        return cls._bound(metadata, StorePath(store, path))
 
     @classmethod
     def of(cls, array: AsyncArray[Any] | Array[Any]) -> AsyncArrayIO:
@@ -2080,22 +2125,25 @@ class AsyncArrayIO:
             array.metadata._stored_document is not None,
         )
 
-    def as_sync(self, *, context: SyncContext | None = None) -> ArrayIO:
-        """This array, read and written synchronously with the runner `context` holds."""
-        return ArrayIO._wrap(self, SyncContext() if context is None else context)
+    def as_sync(self, *, context: SyncContext) -> ArrayIO:
+        """This array, read and written synchronously with the runner `context` holds:
+        one that runs coroutines where this value's store clients can run them."""
+        return ArrayIO._wrap(self, context)
 
     def __repr__(self) -> str:
         return f"<AsyncArrayIO {self._store_path} shape={self.shape} dtype={self.dtype}>"
 
     @property
     def metadata(self) -> dict[str, JSON]:
-        """The array's metadata document, as `store_metadata` would store it."""
-        return self._metadata.to_dict()
+        """The array's metadata as a document of its own, which `from_metadata` reads
+        back: the `zarr.json` document for Zarr format 3, or for format 2 the `.zarray`
+        document with the attributes under `"attributes"`."""
+        return copy.deepcopy(self._metadata.to_dict())
 
     @property
     def attrs(self) -> dict[str, JSON]:
-        """The array's user attributes."""
-        return dict(self._metadata.attributes)
+        """The array's user attributes, as a dict of its own."""
+        return copy.deepcopy(self._metadata.attributes)
 
     @property
     def shape(self) -> tuple[int, ...]:
@@ -2123,21 +2171,19 @@ class AsyncArrayIO:
         return self._store_path.path
 
     @property
-    def read_only(self) -> bool:
-        """Whether the store refuses writes."""
-        return self._store_path.store.read_only
-
-    @property
     def needs_repair(self) -> bool:
         """Whether this value's metadata was repaired from a stored document in a way
         that moves chunks, and has not been stored since: chunks cannot be stored until
-        `store_metadata` has stored it."""
+        `store_metadata` has stored it, and are then stored through the value it
+        returns. A repair that reads a regular grid's edge lists as a rectilinear grid
+        can be stored only while rectilinear chunk grids are enabled."""
         return self._needs_repair
 
-    def with_shape(self, shape: ShapeLike) -> AsyncArrayIO:
-        """This array with `shape`. Nothing is stored and no chunk is erased: growing
-        reads the new region as the fill value, and chunks outside a smaller shape stay
-        in the store until erased (`erase_chunks`)."""
+    def with_shape(self, shape: ShapeLike, /) -> AsyncArrayIO:
+        """This array with `shape`. Nothing is stored and no chunk is erased: chunks
+        outside a smaller shape stay in the store until erased (`erase_chunks`), and
+        growing again reads what they and the edge chunks still hold beyond the old
+        shape; the new region reads as the fill value only where no chunk was stored."""
         new_shape = parse_shapelike(shape)
         if len(new_shape) != len(self._metadata.shape):
             raise ValueError(
@@ -2154,12 +2200,12 @@ class AsyncArrayIO:
             self._needs_repair,
         )
 
-    def with_attrs(self, attrs: Mapping[str, JSON]) -> AsyncArrayIO:
+    def with_attrs(self, attrs: Mapping[str, JSON], /) -> AsyncArrayIO:
         """This array with the user attributes `attrs`, which replace the old ones:
         merge them yourself to keep them (`io.with_attrs({**io.attrs, "units": "m"})`).
         Nothing is stored."""
         return AsyncArrayIO._from_parts(
-            self._metadata.update_attributes(dict(attrs)),
+            self._metadata.update_attributes(copy.deepcopy(dict(attrs))),
             self._store_path,
             self._config,
             self._codec_pipeline,
@@ -2187,16 +2233,39 @@ class AsyncArrayIO:
         keys = ARRAY_DOCUMENTS[self._metadata.zarr_format]
         await gather(*((self._store_path / key).delete() for key in keys))
 
-    async def erase_chunk(self, chunk_coords: Sequence[int]) -> None:
-        """Delete the chunk at `chunk_coords` from the store; it then reads as the fill
-        value. Succeeds if there is none."""
-        await (self._store_path / self._metadata.encode_chunk_key(tuple(chunk_coords))).delete()
+    def _chunk_indices(self, chunk_indices: Sequence[int], *, in_grid: bool) -> tuple[int, ...]:
+        """`chunk_indices` as a tuple of non-negative ints, one for each dimension; with
+        `in_grid`, within the chunk grid."""
+        indices = tuple(operator.index(index) for index in chunk_indices)
+        if len(indices) != self.ndim:
+            raise ValueError(
+                f"Chunk indices {indices} do not have one index for each of the array's "
+                f"{self.ndim} dimensions."
+            )
+        if any(index < 0 for index in indices):
+            raise ValueError(f"Chunk indices {indices} must be non-negative.")
+        grid_shape = self._chunk_grid.grid_shape
+        if in_grid and any(
+            index >= extent for index, extent in zip(indices, grid_shape, strict=True)
+        ):
+            raise IndexError(f"Chunk indices {indices} are outside the chunk grid {grid_shape}.")
+        return indices
 
-    async def erase_chunks(self, chunk_coords: Iterable[Sequence[int]]) -> None:
-        """Delete the chunks at each of `chunk_coords` from the store."""
+    async def erase_chunk(self, chunk_indices: Sequence[int], /) -> None:
+        """Delete the chunk at `chunk_indices` from the store; it then reads as the fill
+        value. Succeeds if there is none. Indices outside the chunk grid are allowed,
+        to reclaim chunks left outside a smaller shape."""
+        indices = self._chunk_indices(chunk_indices, in_grid=False)
+        await (self._store_path / self._metadata.encode_chunk_key(indices)).delete()
+
+    async def erase_chunks(self, chunk_indices: Iterable[Sequence[int]], /) -> None:
+        """Delete the chunk at each of `chunk_indices`, as `erase_chunk` does."""
         keys = [
-            (self._store_path / self._metadata.encode_chunk_key(tuple(coords)),)
-            for coords in chunk_coords
+            (
+                self._store_path
+                / self._metadata.encode_chunk_key(self._chunk_indices(indices, in_grid=False)),
+            )
+            for indices in chunk_indices
         ]
         if keys:
             # `None` lifts the I/O concurrency limit, but the worker pool still needs a
@@ -2205,7 +2274,7 @@ class AsyncArrayIO:
             await concurrent_foreach(iter(keys), _delete_chunk, min(limit, len(keys)))
 
     async def retrieve_array_subset(
-        self, selection: BasicSelection, *, prototype: BufferPrototype | None = None
+        self, selection: BasicSelection, /, *, prototype: BufferPrototype | None = None
     ) -> NDArrayLikeOrScalar:
         """The values at `selection`, by NumPy basic indexing."""
         indexer = BasicIndexer(selection, shape=self._metadata.shape, chunk_grid=self._chunk_grid)
@@ -2217,42 +2286,60 @@ class AsyncArrayIO:
         self,
         selection: BasicSelection,
         data: npt.ArrayLike,
+        /,
         *,
         prototype: BufferPrototype | None = None,
     ) -> None:
         """Write `data` at `selection`, by NumPy basic indexing.
 
-        Raises `MetadataRepairRequiredError`, writing nothing, while `needs_repair` is
-        true: no reader of the stored document would find the chunks."""
+        Raises `ValueError` if `data` does not broadcast to the selected region, and
+        `TypeError` if its values would not survive the cast to the array's data type
+        (see the class documentation). Raises `MetadataRepairRequiredError` while
+        `needs_repair` is true. Nothing is written when it raises."""
         indexer = BasicIndexer(selection, shape=self._metadata.shape, chunk_grid=self._chunk_grid)
         await self._set_selection(
-            indexer, data, prototype=default_buffer_prototype() if prototype is None else prototype
+            indexer,
+            _checked_data(data, self.dtype, indexer.shape),
+            prototype=default_buffer_prototype() if prototype is None else prototype,
         )
 
     async def retrieve_chunk(
-        self, chunk_coords: Sequence[int], *, prototype: BufferPrototype | None = None
+        self, chunk_indices: Sequence[int], /, *, prototype: BufferPrototype | None = None
     ) -> NDArrayLikeOrScalar:
-        """The values of the chunk at `chunk_coords`, decoded."""
-        indexer = BlockIndexer(tuple(chunk_coords), self._metadata.shape, self._chunk_grid)
+        """The decoded values of the chunk at `chunk_indices`, within the array: a chunk
+        at the array's edge gives only the part inside the array's shape."""
+        indexer = BlockIndexer(
+            self._chunk_indices(chunk_indices, in_grid=True),
+            self._metadata.shape,
+            self._chunk_grid,
+        )
         return await self._get_selection(
             indexer, prototype=default_buffer_prototype() if prototype is None else prototype
         )
 
     async def store_chunk(
         self,
-        chunk_coords: Sequence[int],
+        chunk_indices: Sequence[int],
         data: npt.ArrayLike,
+        /,
         *,
         prototype: BufferPrototype | None = None,
     ) -> None:
-        """Encode `data` as the chunk at `chunk_coords` and write it; raises as
-        `store_array_subset` does."""
-        indexer = BlockIndexer(tuple(chunk_coords), self._metadata.shape, self._chunk_grid)
+        """Encode `data` as the chunk at `chunk_indices` and write it. For a chunk at
+        the array's edge, `data` covers only the part inside the array's shape, as
+        `retrieve_chunk` gives it. Raises as `store_array_subset` does."""
+        indexer = BlockIndexer(
+            self._chunk_indices(chunk_indices, in_grid=True),
+            self._metadata.shape,
+            self._chunk_grid,
+        )
         await self._set_selection(
-            indexer, data, prototype=default_buffer_prototype() if prototype is None else prototype
+            indexer,
+            _checked_data(data, self.dtype, indexer.shape),
+            prototype=default_buffer_prototype() if prototype is None else prototype,
         )
 
-    async def __getitem__(self, selection: BasicSelection) -> NDArrayLikeOrScalar:
+    async def __getitem__(self, selection: BasicSelection, /) -> NDArrayLikeOrScalar:
         """`retrieve_array_subset(selection)`."""
         return await self.retrieve_array_subset(selection)
 
@@ -2289,7 +2376,8 @@ class AsyncArrayIO:
             raise MetadataRepairRequiredError(
                 f"Array {str(self._store_path)!r}: the stored metadata document needs a "
                 "repair that moves chunks; store the repaired metadata with "
-                "`store_metadata()` before storing chunks. Nothing was written."
+                "`store_metadata()` and write through the value it returns. Nothing was "
+                "written."
             )
         await self._write_selection(indexer, value, prototype=prototype, fields=fields)
 
@@ -2373,6 +2461,7 @@ class AsyncArrayIO:
         return resized
 
 
+@final
 @dataclass(frozen=True, slots=True, eq=False, init=False, repr=False)
 class ArrayIO:
     """An array, as a value, read and written synchronously: each operation runs the
@@ -2408,14 +2497,11 @@ class ArrayIO:
         path: str = "",
         *,
         zarr_format: ZarrFormat | None = None,
-        config: ArrayConfigLike | None = None,
         context: SyncContext | None = None,
     ) -> ArrayIO:
         """See `AsyncArrayIO.open`."""
         context = SyncContext() if context is None else context
-        opened = context.runner.run(
-            AsyncArrayIO.open(store, path, zarr_format=zarr_format, config=config)
-        )
+        opened = context.runner.run(AsyncArrayIO.open(store, path, zarr_format=zarr_format))
         return cls._wrap(opened, context)
 
     @classmethod
@@ -2425,12 +2511,11 @@ class ArrayIO:
         store: Store,
         path: str = "",
         *,
-        config: ArrayConfigLike | None = None,
         context: SyncContext | None = None,
     ) -> ArrayIO:
         """See `AsyncArrayIO.from_metadata`."""
         return cls._wrap(
-            AsyncArrayIO.from_metadata(metadata, store, path, config=config),
+            AsyncArrayIO.from_metadata(metadata, store, path),
             SyncContext() if context is None else context,
         )
 
@@ -2484,20 +2569,15 @@ class ArrayIO:
         return self._async_io.path
 
     @property
-    def read_only(self) -> bool:
-        """See `AsyncArrayIO.read_only`."""
-        return self._async_io.read_only
-
-    @property
     def needs_repair(self) -> bool:
         """See `AsyncArrayIO.needs_repair`."""
         return self._async_io.needs_repair
 
-    def with_shape(self, shape: ShapeLike) -> ArrayIO:
+    def with_shape(self, shape: ShapeLike, /) -> ArrayIO:
         """See `AsyncArrayIO.with_shape`."""
         return self._rewrap(self._async_io.with_shape(shape))
 
-    def with_attrs(self, attrs: Mapping[str, JSON]) -> ArrayIO:
+    def with_attrs(self, attrs: Mapping[str, JSON], /) -> ArrayIO:
         """See `AsyncArrayIO.with_attrs`."""
         return self._rewrap(self._async_io.with_attrs(attrs))
 
@@ -2509,16 +2589,16 @@ class ArrayIO:
         """See `AsyncArrayIO.erase_metadata`."""
         self._run(self._async_io.erase_metadata())
 
-    def erase_chunk(self, chunk_coords: Sequence[int]) -> None:
+    def erase_chunk(self, chunk_indices: Sequence[int], /) -> None:
         """See `AsyncArrayIO.erase_chunk`."""
-        self._run(self._async_io.erase_chunk(chunk_coords))
+        self._run(self._async_io.erase_chunk(chunk_indices))
 
-    def erase_chunks(self, chunk_coords: Iterable[Sequence[int]]) -> None:
+    def erase_chunks(self, chunk_indices: Iterable[Sequence[int]], /) -> None:
         """See `AsyncArrayIO.erase_chunks`."""
-        self._run(self._async_io.erase_chunks(chunk_coords))
+        self._run(self._async_io.erase_chunks(chunk_indices))
 
     def retrieve_array_subset(
-        self, selection: BasicSelection, *, prototype: BufferPrototype | None = None
+        self, selection: BasicSelection, /, *, prototype: BufferPrototype | None = None
     ) -> NDArrayLikeOrScalar:
         """See `AsyncArrayIO.retrieve_array_subset`."""
         return self._run(self._async_io.retrieve_array_subset(selection, prototype=prototype))
@@ -2527,6 +2607,7 @@ class ArrayIO:
         self,
         selection: BasicSelection,
         data: npt.ArrayLike,
+        /,
         *,
         prototype: BufferPrototype | None = None,
     ) -> None:
@@ -2534,26 +2615,27 @@ class ArrayIO:
         self._run(self._async_io.store_array_subset(selection, data, prototype=prototype))
 
     def retrieve_chunk(
-        self, chunk_coords: Sequence[int], *, prototype: BufferPrototype | None = None
+        self, chunk_indices: Sequence[int], /, *, prototype: BufferPrototype | None = None
     ) -> NDArrayLikeOrScalar:
         """See `AsyncArrayIO.retrieve_chunk`."""
-        return self._run(self._async_io.retrieve_chunk(chunk_coords, prototype=prototype))
+        return self._run(self._async_io.retrieve_chunk(chunk_indices, prototype=prototype))
 
     def store_chunk(
         self,
-        chunk_coords: Sequence[int],
+        chunk_indices: Sequence[int],
         data: npt.ArrayLike,
+        /,
         *,
         prototype: BufferPrototype | None = None,
     ) -> None:
         """See `AsyncArrayIO.store_chunk`."""
-        self._run(self._async_io.store_chunk(chunk_coords, data, prototype=prototype))
+        self._run(self._async_io.store_chunk(chunk_indices, data, prototype=prototype))
 
-    def __getitem__(self, selection: BasicSelection) -> NDArrayLikeOrScalar:
+    def __getitem__(self, selection: BasicSelection, /) -> NDArrayLikeOrScalar:
         """`retrieve_array_subset(selection)`."""
         return self.retrieve_array_subset(selection)
 
-    def __setitem__(self, selection: BasicSelection, data: npt.ArrayLike) -> None:
+    def __setitem__(self, selection: BasicSelection, data: npt.ArrayLike, /) -> None:
         """`store_array_subset(selection, data)`."""
         self.store_array_subset(selection, data)
 

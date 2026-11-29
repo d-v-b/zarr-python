@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import numpy as np
 import pytest
@@ -40,7 +40,7 @@ def calling_thread_runner() -> Iterator[asyncio.Runner]:
 
 
 @pytest.mark.parametrize("zarr_format", [2, 3])
-@pytest.mark.parametrize("made_by", ["open", "from_metadata", "of"])
+@pytest.mark.parametrize("made_by", ["open", "from_metadata", "of", "of-async"])
 @pytest.mark.parametrize("on_calling_thread", [False, True])
 def test_array_io_reads_writes_and_changes_metadata(
     zarr_format: Literal[2, 3],
@@ -51,7 +51,8 @@ def test_array_io_reads_writes_and_changes_metadata(
     """An `ArrayIO` reads and writes through the runner its context holds. Metadata
     changes return new values and store nothing until `store_metadata`; the values they
     were made from, and the array a value was made from, are left as they were.
-    `with_attrs` replaces the attributes."""
+    `with_attrs` replaces the attributes, and no attribute dict a value takes in or hands
+    out reaches another value or the array."""
     store = MemoryStore()
     array = zarr.create_array(
         store,
@@ -60,7 +61,7 @@ def test_array_io_reads_writes_and_changes_metadata(
         chunks=(2,),
         dtype="int64",
         zarr_format=zarr_format,
-        attributes={"old": 0},
+        attributes={"old": 0, "n": [1]},
     )
     runner = _CountingRunner(calling_thread_runner if on_calling_thread else None)
     context = SyncContext(runner=runner)
@@ -68,24 +69,31 @@ def test_array_io_reads_writes_and_changes_metadata(
         io = ArrayIO.open(store, "a", context=context)
     elif made_by == "from_metadata":
         io = ArrayIO.from_metadata(array.metadata, store, "a", context=context)
-    else:
+    elif made_by == "of":
         io = ArrayIO.of(array, context=context)
+    else:
+        io = ArrayIO.of(array.async_array, context=context)
     array.attrs["late"] = 1
+    cast("list[int]", io.attrs["n"]).append(2)
+    cast("list[int]", cast("dict[str, Any]", io.metadata["attributes"])["n"]).append(3)
+    attrs = {"a": [1]}
 
     io[:] = np.arange(4)
     io.store_chunk([1], [7, 8])
     grown = io.with_shape((6,))
     stored_before = zarr.open_array(store, path="a").shape
-    labeled = grown.store_metadata().with_attrs({"a": 1}).store_metadata()
+    labeled = grown.store_metadata().with_attrs(attrs).store_metadata()
+    attrs["a"].append(2)
     labeled.erase_chunk([0])
 
     np.testing.assert_array_equal(labeled[:], [0, 0, 7, 8, 0, 0])
     np.testing.assert_array_equal(labeled.retrieve_chunk([1]), [7, 8])
     assert stored_before == (4,)
-    assert (io.shape, io.attrs, labeled.attrs) == ((4,), {"old": 0}, {"a": 1})
+    assert (io.shape, io.attrs, labeled.attrs) == ((4,), {"old": 0, "n": [1]}, {"a": [1]})
     reopened = zarr.open_array(store, path="a")
-    assert (reopened.shape, dict(reopened.attrs)) == ((6,), {"a": 1})
-    assert runner.runs >= 6
+    assert (reopened.shape, dict(reopened.attrs)) == ((6,), {"a": [1]})
+    # One run for each read and write, and for opening.
+    assert runner.runs == 7 + (made_by == "open")
 
 
 async def test_async_array_io_reads_and_writes() -> None:
@@ -99,7 +107,7 @@ async def test_async_array_io_reads_and_writes() -> None:
 
     np.testing.assert_array_equal(await io[1:3], [1, 2])
     np.testing.assert_array_equal(await io.retrieve_chunk([1]), [2, 3])
-    assert io.as_sync().as_async() is io
+    assert io.as_sync(context=SyncContext()).as_async() is io
     assert repr(io) == f"<AsyncArrayIO {StorePath(store, 'a')} shape=(4,) dtype=int64>"
 
 
@@ -116,6 +124,7 @@ def test_store_metadata_stores_the_repair(tmp_path: Path, zarr_format: Literal[2
     repaired[:] = [1, 2, 3]
 
     assert (io.needs_repair, repaired.needs_repair) == (True, False)
+    assert _stored_chunks(path, zarr_format) == [1]
     np.testing.assert_array_equal(zarr.open_array(path)[:], [1, 2, 3])
 
 
@@ -135,6 +144,79 @@ def test_chunks_are_refused_until_the_repair_is_stored(
         io[:] = [1, 2, 3]
 
     assert {p: p.read_bytes() for p in path.rglob("*") if p.is_file()} == before
+
+
+@pytest.mark.parametrize("zarr_format", [2, 3])
+@pytest.mark.parametrize("separator", [".", "/"])
+def test_erase_deletes_chunks_and_metadata(zarr_format: Literal[2, 3], separator: str) -> None:
+    """`erase_chunk` and `erase_chunks` delete chunks, inside the chunk grid or left
+    outside a smaller shape, and `erase_metadata` deletes the array's documents."""
+    store = MemoryStore()
+    array = zarr.create_array(
+        store,
+        name="a",
+        shape=(6,),
+        chunks=(2,),
+        dtype="int64",
+        zarr_format=zarr_format,
+        chunk_key_encoding={
+            "name": "v2" if zarr_format == 2 else "default",
+            "separator": separator,
+        },
+    )
+    array[:] = np.arange(1, 7)
+    io = ArrayIO.of(array).with_shape((2,)).store_metadata()
+
+    io.erase_chunks([[1], [2]])
+    regrown = io.with_shape((6,))
+    io.erase_chunk([0])
+
+    np.testing.assert_array_equal(regrown[:], [0, 0, 0, 0, 0, 0])
+    io.erase_metadata()
+    # The root group's documents stay.
+    assert [key for key in sync(_keys(store)) if key.startswith("a/")] == []
+
+
+def test_store_array_subset_refuses_data_that_does_not_fit() -> None:
+    io = ArrayIO.of(zarr.create_array(MemoryStore(), shape=(4,), chunks=(2,), dtype="int64"))
+    with pytest.raises(ValueError, match="does not fit"):
+        io[0:2] = [5, 6, 7]
+
+
+def test_store_chunk_refuses_data_beyond_an_edge_chunk() -> None:
+    io = ArrayIO.of(zarr.create_array(MemoryStore(), shape=(5,), chunks=(2,), dtype="int64"))
+    with pytest.raises(ValueError, match="does not fit"):
+        io.store_chunk([2], [1, 2])
+
+
+def test_store_array_subset_refuses_a_lossy_cast() -> None:
+    io = ArrayIO.of(zarr.create_array(MemoryStore(), shape=(3,), chunks=(3,), dtype="uint8"))
+    with pytest.raises(TypeError, match="without losing values"):
+        io[:] = np.array([1.7, 300.0, -1.0])
+
+
+def test_store_array_subset_refuses_an_out_of_range_number() -> None:
+    io = ArrayIO.of(zarr.create_array(MemoryStore(), shape=(3,), chunks=(3,), dtype="uint8"))
+    with pytest.raises(OverflowError):
+        io[:] = [1, 300, 2]
+
+
+def test_chunk_indices_must_be_non_negative() -> None:
+    io = ArrayIO.of(zarr.create_array(MemoryStore(), shape=(4,), chunks=(2,), dtype="int64"))
+    with pytest.raises(ValueError, match="non-negative"):
+        io.erase_chunk([-1])
+
+
+def test_chunk_indices_need_one_index_for_each_dimension() -> None:
+    io = ArrayIO.of(zarr.create_array(MemoryStore(), shape=(4,), chunks=(2,), dtype="int64"))
+    with pytest.raises(ValueError, match="one index for each"):
+        io.erase_chunk([])
+
+
+def test_chunk_reads_need_indices_inside_the_chunk_grid() -> None:
+    io = ArrayIO.of(zarr.create_array(MemoryStore(), shape=(4,), chunks=(2,), dtype="int64"))
+    with pytest.raises(IndexError, match="outside the chunk grid"):
+        io.retrieve_chunk([2])
 
 
 def test_array_io_is_made_only_by_its_constructors() -> None:
@@ -206,6 +288,18 @@ def test_async_array_clears_the_repair_mark_through_its_hook(
 
     assert vars(keeps)["_calls"] == ["replaced", "replaced"]
     assert keeps.metadata._stored_document is not None
+
+
+async def _keys(store: MemoryStore) -> list[str]:
+    return [key async for key in store.list()]
+
+
+def _stored_chunks(path: Path, zarr_format: Literal[2, 3]) -> Any:
+    if zarr_format == 2:
+        return json.loads((path / ".zarray").read_text())["chunks"]
+    return json.loads((path / "zarr.json").read_text())["chunk_grid"]["configuration"][
+        "chunk_shape"
+    ]
 
 
 def _legacy_array(path: Path, zarr_format: Literal[2, 3]) -> None:
