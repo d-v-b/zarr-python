@@ -9,6 +9,7 @@ __all__ = [
     "ContainsGroupError",
     "DataTypeValidationError",
     "GroupNotFoundError",
+    "MetadataRepairRequiredError",
     "MetadataValidationError",
     "NegativeStepError",
     "NodeTypeValidationError",
@@ -95,6 +96,14 @@ class MetadataValidationError(BaseZarrError):
     """Raised when the Zarr metadata is invalid in some way"""
 
     _msg = "Invalid value for '{}'. Expected '{}'. Got '{}'."
+
+
+class MetadataRepairRequiredError(BaseZarrError):
+    """
+    Raised when chunks would be stored under metadata repaired from a stored document in
+    a way that moves chunks, before the repaired metadata itself is stored: no reader of
+    the stored document would find them.
+    """
 
 
 class UnknownCodecError(BaseZarrError):

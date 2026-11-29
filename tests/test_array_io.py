@@ -1,11 +1,9 @@
-"""`AsyncArrayIO` reads and writes an array, and `ArrayIO` runs it synchronously."""
+"""`AsyncArrayIO` and `ArrayIO`: an array as a value, read and written explicitly."""
 
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 import json
-import pickle
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
@@ -14,8 +12,8 @@ import pytest
 import zarr
 from zarr.core.array import ArrayIO, AsyncArray, AsyncArrayIO
 from zarr.core.sync import SyncContext, sync
-from zarr.errors import ZarrUserWarning
-from zarr.storage import MemoryStore
+from zarr.errors import MetadataRepairRequiredError, ZarrUserWarning
+from zarr.storage import LocalStore, MemoryStore, StorePath
 
 if TYPE_CHECKING:
     from collections.abc import Coroutine, Iterator
@@ -23,14 +21,13 @@ if TYPE_CHECKING:
 
 
 class _CountingRunner:
-    """A runner that counts the coroutines it runs, through `runner`, or zarr's
-    `sync` by default."""
+    """Runs coroutines through `runner`, or zarr's `sync` without one, counting them."""
 
     def __init__(self, runner: asyncio.Runner | None = None) -> None:
         self.runner = runner
         self.runs = 0
 
-    def __call__[T](self, coroutine: Coroutine[Any, Any, T], /) -> T:
+    def run[T](self, coroutine: Coroutine[Any, Any, T], /) -> T:
         self.runs += 1
         return sync(coroutine) if self.runner is None else self.runner.run(coroutine)
 
@@ -43,95 +40,114 @@ def calling_thread_runner() -> Iterator[asyncio.Runner]:
 
 
 @pytest.mark.parametrize("zarr_format", [2, 3])
-@pytest.mark.parametrize("from_async", [False, True])
+@pytest.mark.parametrize("made_by", ["open", "from_metadata", "of"])
 @pytest.mark.parametrize("on_calling_thread", [False, True])
-def test_array_io_reads_writes_and_resizes(
+def test_array_io_reads_writes_and_changes_metadata(
     zarr_format: Literal[2, 3],
-    from_async: bool,
+    made_by: str,
     on_calling_thread: bool,
     calling_thread_runner: asyncio.Runner,
 ) -> None:
-    """`ArrayIO` reads and writes an array through the runner its context holds, on
-    zarr's loop or on the calling thread. `resize` and `update_attributes` store the
-    metadata and return the array as it then is, leaving the value they were called on,
-    and the array it was made from, as they were."""
+    """An `ArrayIO` reads and writes through the runner its context holds. Metadata
+    changes return new values and store nothing until `store_metadata`; the values they
+    were made from, and the array a value was made from, are left as they were.
+    `with_attrs` replaces the attributes."""
+    store = MemoryStore()
     array = zarr.create_array(
-        MemoryStore(), shape=(4,), chunks=(2,), dtype="int64", zarr_format=zarr_format
+        store,
+        name="a",
+        shape=(4,),
+        chunks=(2,),
+        dtype="int64",
+        zarr_format=zarr_format,
+        attributes={"old": 0},
     )
     runner = _CountingRunner(calling_thread_runner if on_calling_thread else None)
-    source: AsyncArray[Any] | zarr.Array[Any] = array.async_array if from_async else array
-    io = ArrayIO.from_array(source, context=SyncContext(run=runner))
+    context = SyncContext(runner=runner)
+    if made_by == "open":
+        io = ArrayIO.open(store, "a", context=context)
+    elif made_by == "from_metadata":
+        io = ArrayIO.from_metadata(array.metadata, store, "a", context=context)
+    else:
+        io = ArrayIO.of(array, context=context)
+    array.attrs["late"] = 1
 
-    io.setitem(slice(None), np.arange(4))
-    resized = io.resize((6,))
-    resized.setitem(slice(4, 6), [7, 8])
-    updated = resized.update_attributes({"a": 1})
+    io[:] = np.arange(4)
+    io.store_chunk([1], [7, 8])
+    grown = io.with_shape((6,))
+    stored_before = zarr.open_array(store, path="a").shape
+    labeled = grown.store_metadata().with_attrs({"a": 1}).store_metadata()
+    labeled.erase_chunk([0])
 
-    np.testing.assert_array_equal(updated.getitem(slice(None)), [0, 1, 2, 3, 7, 8])
-    assert (io.shape, resized.shape, array.shape) == ((4,), (6,), (4,))
-    assert (resized.metadata.attributes, dict(array.attrs)) == ({}, {})
-    reopened = zarr.open_array(array.store_path.store)
+    np.testing.assert_array_equal(labeled[:], [0, 0, 7, 8, 0, 0])
+    np.testing.assert_array_equal(labeled.retrieve_chunk([1]), [7, 8])
+    assert stored_before == (4,)
+    assert (io.shape, io.attrs, labeled.attrs) == ((4,), {"old": 0}, {"a": 1})
+    reopened = zarr.open_array(store, path="a")
     assert (reopened.shape, dict(reopened.attrs)) == ((6,), {"a": 1})
-    assert runner.runs == 5
+    assert runner.runs >= 6
+
+
+async def test_async_array_io_reads_and_writes() -> None:
+    """`AsyncArrayIO` opens, reads and writes an array asynchronously, and `as_sync` and
+    `as_async` move between it and `ArrayIO`."""
+    store = MemoryStore()
+    zarr.create_array(store, name="a", shape=(4,), chunks=(2,), dtype="int64")
+    io = await AsyncArrayIO.open(store, "a")
+
+    await io.store_array_subset(slice(None), np.arange(4))
+
+    np.testing.assert_array_equal(await io[1:3], [1, 2])
+    np.testing.assert_array_equal(await io.retrieve_chunk([1]), [2, 3])
+    assert io.as_sync().as_async() is io
+    assert repr(io) == f"<AsyncArrayIO {StorePath(store, 'a')} shape=(4,) dtype=int64>"
 
 
 @pytest.mark.parametrize("zarr_format", [2, 3])
-def test_async_array_io_is_a_value_over_its_metadata(zarr_format: Literal[2, 3]) -> None:
-    """Making an `AsyncArrayIO` from its metadata, location and configuration derives its
-    codec pipeline and chunk grid. It equals the value read from an array over the same
-    parts, a changed copy derives them again, and it pickles."""
-    array = zarr.create_array(
-        MemoryStore(), shape=(4,), chunks=(2,), dtype="int64", zarr_format=zarr_format
-    )
-    made = AsyncArrayIO(metadata=array.metadata, store_path=array.store_path, config=array.config)
-    grown = dataclasses.replace(made, metadata=made.metadata.update_shape((8,)))
-
-    assert made == AsyncArrayIO.from_array(array)
-    assert made.chunk_grid.grid_shape == array.async_array._chunk_grid.grid_shape
-    assert grown.chunk_grid.grid_shape == (4,)
-    assert pickle.loads(pickle.dumps(made)) == made
-    assert repr(made) == f"<AsyncArrayIO {array.store_path} shape=(4,) dtype=int64>"
-
-
-def test_async_array_io_takes_its_parts_by_keyword() -> None:
-    array = zarr.create_array(MemoryStore(), shape=(4,), chunks=(2,), dtype="int64")
-    with pytest.raises(TypeError):
-        AsyncArrayIO(array.metadata, array.store_path)  # type: ignore[call-arg]
-
-
-@pytest.mark.parametrize("zarr_format", [2, 3])
-def test_async_array_io_stores_a_repair_then_writes(
-    tmp_path: Path, zarr_format: Literal[2, 3]
-) -> None:
-    """An array read from a stored document whose repair moves chunks writes chunks once
-    `store_repair` has stored the repair."""
+def test_store_metadata_stores_the_repair(tmp_path: Path, zarr_format: Literal[2, 3]) -> None:
+    """A value opened from a stored document whose repair moves chunks needs a repair;
+    storing its metadata stores the repair, and the value returned writes chunks."""
     path = tmp_path / "legacy.zarr"
     _legacy_array(path, zarr_format)
     with pytest.warns(ZarrUserWarning, match="is read as"):
-        io = AsyncArrayIO.from_array(zarr.open_array(path, mode="r+"))
+        io = ArrayIO.open(LocalStore(path))
 
-    sync(io.store_repair())
-    sync(io.setitem(slice(None), [1, 2, 3]))
+    repaired = io.store_metadata()
+    repaired[:] = [1, 2, 3]
 
+    assert (io.needs_repair, repaired.needs_repair) == (True, False)
     np.testing.assert_array_equal(zarr.open_array(path)[:], [1, 2, 3])
 
 
 @pytest.mark.parametrize("zarr_format", [2, 3])
-def test_async_array_io_refuses_chunk_writes_before_a_repair(
+def test_chunks_are_refused_until_the_repair_is_stored(
     tmp_path: Path, zarr_format: Literal[2, 3]
 ) -> None:
-    """Writing chunks under metadata read from a document whose repair moves chunks
-    raises, writing nothing, until the repair is stored."""
+    """Storing chunks under metadata whose repair moves chunks, or under a value derived
+    from it, raises and writes nothing until the repaired metadata is stored."""
     path = tmp_path / "legacy.zarr"
     _legacy_array(path, zarr_format)
     with pytest.warns(ZarrUserWarning, match="is read as"):
-        io = AsyncArrayIO.from_array(zarr.open_array(path, mode="r+"))
+        io = ArrayIO.open(LocalStore(path)).with_attrs({"a": 1})
     before = {p: p.read_bytes() for p in path.rglob("*") if p.is_file()}
 
-    with pytest.raises(ValueError, match=r"call `store_repair\(\)` before writing chunks"):
-        sync(io.setitem(slice(None), [1, 2, 3]))
+    with pytest.raises(MetadataRepairRequiredError, match=r"store_metadata\(\)"):
+        io[:] = [1, 2, 3]
 
     assert {p: p.read_bytes() for p in path.rglob("*") if p.is_file()} == before
+
+
+def test_array_io_is_made_only_by_its_constructors() -> None:
+    with pytest.raises(TypeError, match="AsyncArrayIO.open"):
+        AsyncArrayIO()
+    with pytest.raises(TypeError, match="ArrayIO.open"):
+        ArrayIO()
+
+
+def test_with_shape_rejects_another_number_of_dimensions() -> None:
+    array = zarr.create_array(MemoryStore(), shape=(4,), chunks=(2,), dtype="int64")
+    with pytest.raises(ValueError, match="same number of dimensions"):
+        AsyncArrayIO.of(array).with_shape((4, 4))
 
 
 class _HookedAsyncArray(AsyncArray[Any]):
@@ -190,12 +206,6 @@ def test_async_array_clears_the_repair_mark_through_its_hook(
 
     assert vars(keeps)["_calls"] == ["replaced", "replaced"]
     assert keeps.metadata._stored_document is not None
-
-
-def test_async_array_io_resize_rejects_another_number_of_dimensions() -> None:
-    array = zarr.create_array(MemoryStore(), shape=(4,), chunks=(2,), dtype="int64")
-    with pytest.raises(ValueError, match="same number of dimensions"):
-        sync(AsyncArrayIO.from_array(array).resize((4, 4)))
 
 
 def _legacy_array(path: Path, zarr_format: Literal[2, 3]) -> None:
