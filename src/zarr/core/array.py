@@ -2133,7 +2133,8 @@ class AsyncArrayIO:
         return ArrayIO._wrap(self, context)
 
     def __repr__(self) -> str:
-        return f"<AsyncArrayIO {self._store_path} shape={self.shape} dtype={self.dtype}>"
+        dtype = self._metadata.dtype.to_native_dtype()
+        return f"<AsyncArrayIO {self._store_path} shape={self.shape} dtype={dtype}>"
 
     @property
     def metadata(self) -> dict[str, JSON]:
@@ -2151,16 +2152,6 @@ class AsyncArrayIO:
     def shape(self) -> tuple[int, ...]:
         """The shape of the array."""
         return self._metadata.shape
-
-    @property
-    def ndim(self) -> int:
-        """The number of dimensions."""
-        return len(self._metadata.shape)
-
-    @property
-    def dtype(self) -> TBaseDType:
-        """The NumPy data type of the array."""
-        return self._metadata.dtype.to_native_dtype()
 
     @property
     def store(self) -> Store:
@@ -2239,10 +2230,11 @@ class AsyncArrayIO:
         if any(isinstance(index, bool | np.bool_) for index in given):
             raise TypeError(f"Chunk indices must be integers, not booleans: {given}.")
         indices = tuple(operator.index(index) for index in given)
-        if len(indices) != self.ndim:
+        ndim = len(self._metadata.shape)
+        if len(indices) != ndim:
             raise ValueError(
                 f"Chunk indices {indices} do not have one index for each of the array's "
-                f"{self.ndim} dimensions."
+                f"{ndim} dimensions."
             )
         if any(index < 0 for index in indices):
             raise ValueError(f"Chunk indices {indices} must be non-negative.")
@@ -2314,7 +2306,7 @@ class AsyncArrayIO:
         indexer = BasicIndexer(selection, shape=self._metadata.shape, chunk_grid=self._chunk_grid)
         await self._set_selection(
             indexer,
-            _fitted_data(data, self.dtype, indexer.shape),
+            _fitted_data(data, self._metadata.dtype.to_native_dtype(), indexer.shape),
             prototype=default_buffer_prototype() if prototype is None else prototype,
             config=_write_config(store_empty_chunks),
         )
@@ -2361,7 +2353,7 @@ class AsyncArrayIO:
         )
         await self._set_selection(
             indexer,
-            _fitted_data(data, self.dtype, indexer.shape),
+            _fitted_data(data, self._metadata.dtype.to_native_dtype(), indexer.shape),
             prototype=default_buffer_prototype() if prototype is None else prototype,
             config=_write_config(store_empty_chunks),
         )
@@ -2566,7 +2558,7 @@ class ArrayIO:
         return self._async_io
 
     def __repr__(self) -> str:
-        return f"<ArrayIO {self._async_io._store_path} shape={self.shape} dtype={self.dtype}>"
+        return "<ArrayIO " + repr(self._async_io).removeprefix("<AsyncArrayIO ")
 
     @property
     def metadata(self) -> dict[str, JSON]:
@@ -2582,16 +2574,6 @@ class ArrayIO:
     def shape(self) -> tuple[int, ...]:
         """See `AsyncArrayIO.shape`."""
         return self._async_io.shape
-
-    @property
-    def ndim(self) -> int:
-        """See `AsyncArrayIO.ndim`."""
-        return self._async_io.ndim
-
-    @property
-    def dtype(self) -> TBaseDType:
-        """See `AsyncArrayIO.dtype`."""
-        return self._async_io.dtype
 
     @property
     def store(self) -> Store:

@@ -109,6 +109,9 @@ async def test_async_array_io_reads_and_writes() -> None:
     np.testing.assert_array_equal(await io[1:3], [1, 2])
     np.testing.assert_array_equal(await io.retrieve_chunk([1]), [2, 3])
     assert io.as_sync(context=SyncContext()).as_async() is io
+    assert repr(io.as_sync(context=SyncContext())) == repr(io).replace(
+        "<AsyncArrayIO ", "<ArrayIO ", 1
+    )
     assert repr(io) == f"<AsyncArrayIO {StorePath(store, 'a')} shape=(4,) dtype=int64>"
 
 
