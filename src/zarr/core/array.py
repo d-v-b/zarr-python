@@ -142,7 +142,7 @@ from zarr.core.metadata.v3 import (
     create_chunk_grid_metadata,
     parse_node_type_array,
 )
-from zarr.core.sync import sync
+from zarr.core.sync import _get_loop, sync
 from zarr.errors import (
     ArrayNotFoundError,
     ChunkNotFoundError,
@@ -161,7 +161,8 @@ from zarr.storage._memory import MemoryStore
 from zarr.storage._utils import _relativize_path
 
 if TYPE_CHECKING:
-    from collections.abc import Coroutine, Iterator
+    from asyncio import AbstractEventLoop
+    from collections.abc import Callable, Coroutine, Iterator
     from typing import Self
 
     import numpy.typing as npt
@@ -1474,7 +1475,7 @@ class AsyncArray[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         out: NDBuffer | None = None,
         fields: Fields | None = None,
     ) -> NDArrayLikeOrScalar:
-        return await _ArrayIO.of(self).get_selection(
+        return await AsyncArrayIO._of(self).get_selection(
             indexer, prototype=prototype, out=out, fields=fields
         )
 
@@ -1637,7 +1638,7 @@ class AsyncArray[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         attribute update) is replaced by the repair of the document read before it, as
         with any two metadata writes that race.
         """
-        await _ArrayIO.of(self).store_repair()
+        await AsyncArrayIO._of(self).store_repair()
 
     async def _set_selection(
         self,
@@ -1651,7 +1652,7 @@ class AsyncArray[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
             # Chunks are about to be stored under the repaired metadata, so store it
             # first: every reader of the store then agrees with them.
             await self._store_repaired_document()
-        return await _ArrayIO.of(self).set_selection(
+        return await AsyncArrayIO._of(self).set_selection(
             indexer, value, prototype=prototype, fields=fields
         )
 
@@ -1924,35 +1925,23 @@ def _appended(
     return data, new_shape, selection
 
 
-async def _write_storing_repair(
-    io: _ArrayIO,
-    indexer: Indexer,
-    value: npt.ArrayLike,
-    *,
-    prototype: BufferPrototype,
-    fields: Fields | None = None,
-) -> None:
-    """Write `value` through `io`, first storing the repair of the stored document if
-    chunks are about to be written, as `AsyncArray` writes."""
-    if product(indexer.shape) > 0:
-        # Chunks are about to be stored under the repaired metadata, so store it
-        # first: every reader of the store then agrees with them.
-        await io.store_repair()
-    await io.set_selection(indexer, value, prototype=prototype, fields=fields)
+async def _delete_chunk(key: StorePath) -> None:
+    await key.delete()
 
 
 @dataclass(frozen=True, slots=True)
-class _ArrayIO:
-    """The routines that read and write an array, over its metadata, its location in a
-    store, its runtime configuration, and the codec pipeline and chunk grid derived from
-    them.
+class AsyncArrayIO:
+    """Reads and writes an array: its metadata, bound to a location in a store, with its
+    runtime configuration and the codec pipeline and chunk grid derived from them.
 
-    A value with no state beyond these fields: `Array` and `AsyncArray` build one from
-    their own fields for each operation, so every routine that reads or writes an
-    array runs here. An operation that changes the stored metadata stores it and
-    returns the array as it then is; it leaves the arrays it was built from alone.
-    Nothing is repaired implicitly: `store_repair` stores the repair of a stored
-    document, and the callers decide when.
+    A value. An operation that changes the stored metadata (`resize`,
+    `update_attributes`) stores it and returns the array as it then is; chunk reads and
+    writes leave the value as it is. Nothing is repaired implicitly: if the metadata was
+    read from a stored document that needs a repair that moves chunks, writing chunks
+    raises until `store_repair` has stored that repair.
+
+    `AsyncArray` reads and writes through one of these, built from its fields for each
+    operation.
     """
 
     metadata: ArrayMetadata
@@ -1962,10 +1951,41 @@ class _ArrayIO:
     chunk_grid: ChunkGrid
 
     @classmethod
-    def of(cls, array: AsyncArray[Any]) -> _ArrayIO:
-        """The routines over the fields of `array`, as they are now."""
+    def from_array(cls, array: AsyncArray[Any] | Array[Any]) -> AsyncArrayIO:
+        """The array `array` reads and writes, as it is now."""
+        return cls._of(array.async_array if isinstance(array, Array) else array)
+
+    @classmethod
+    def _of(cls, array: AsyncArray[Any]) -> AsyncArrayIO:
         return cls(
             array.metadata, array.store_path, array.config, array.codec_pipeline, array._chunk_grid
+        )
+
+    @property
+    def shape(self) -> tuple[int, ...]:
+        """The shape of the array."""
+        return self.metadata.shape
+
+    async def getitem(
+        self, selection: BasicSelection, *, prototype: BufferPrototype | None = None
+    ) -> NDArrayLikeOrScalar:
+        """The values at `selection`, by basic indexing."""
+        indexer = BasicIndexer(selection, shape=self.metadata.shape, chunk_grid=self.chunk_grid)
+        return await self.get_selection(
+            indexer, prototype=default_buffer_prototype() if prototype is None else prototype
+        )
+
+    async def setitem(
+        self,
+        selection: BasicSelection,
+        value: npt.ArrayLike,
+        *,
+        prototype: BufferPrototype | None = None,
+    ) -> None:
+        """Write `value` at `selection`, by basic indexing."""
+        indexer = BasicIndexer(selection, shape=self.metadata.shape, chunk_grid=self.chunk_grid)
+        await self.set_selection(
+            indexer, value, prototype=default_buffer_prototype() if prototype is None else prototype
         )
 
     async def get_selection(
@@ -1976,6 +1996,7 @@ class _ArrayIO:
         out: NDBuffer | None = None,
         fields: Fields | None = None,
     ) -> NDArrayLikeOrScalar:
+        """The values `indexer` selects."""
         return await _get_selection(
             self.store_path,
             self.metadata,
@@ -1996,6 +2017,18 @@ class _ArrayIO:
         prototype: BufferPrototype,
         fields: Fields | None = None,
     ) -> None:
+        """Write `value` to what `indexer` selects.
+
+        Raises `ValueError`, writing nothing, if chunks would be written under metadata
+        read from a stored document whose repair moves chunks and has not been stored:
+        no reader of that document would find them (see `store_repair`).
+        """
+        if product(indexer.shape) > 0 and self.metadata._stored_document is not None:
+            raise ValueError(
+                f"Array {str(self.store_path)!r}: the stored metadata document needs a "
+                "repair that moves chunks; call `store_repair()` before writing chunks. "
+                "Nothing was written."
+            )
         await _set_selection(
             self.store_path,
             self.metadata,
@@ -2009,8 +2042,8 @@ class _ArrayIO:
         )
 
     async def store_repair(self) -> None:
-        """Store the repair of the array's current stored document, if it needs one,
-        before chunks are written under this metadata.
+        """Store the repair of the array's current stored document, if it needs one
+        that moves chunks.
 
         Only for metadata read from a document whose repair moves chunks (see
         `zarr.core.metadata.repair`). The document is read again, because the store may
@@ -2045,7 +2078,9 @@ class _ArrayIO:
                 await upsert_metadata(self.store_path, current, documents)
         _stored_document_replaced(self.metadata)
 
-    async def resize(self, new_shape: ShapeLike, delete_outside_chunks: bool = True) -> _ArrayIO:
+    async def resize(
+        self, new_shape: ShapeLike, delete_outside_chunks: bool = True
+    ) -> AsyncArrayIO:
         """Store the metadata of the array resized to `new_shape`, deleting the chunks
         outside it if `delete_outside_chunks`, and return the array as resized.
 
@@ -2087,7 +2122,7 @@ class _ArrayIO:
         _stored_document_replaced(self.metadata)
         return replace(self, metadata=new_metadata, chunk_grid=new_chunk_grid)
 
-    async def update_attributes(self, new_attributes: dict[str, JSON]) -> _ArrayIO:
+    async def update_attributes(self, new_attributes: dict[str, JSON]) -> AsyncArrayIO:
         """Merge `new_attributes` into the array's attributes and store its metadata.
 
         The attributes change in place, as they always have through an array: every
@@ -2098,8 +2133,104 @@ class _ArrayIO:
         return self
 
 
-async def _delete_chunk(key: StorePath) -> None:
-    await key.delete()
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SyncContext:
+    """How a synchronous API runs the coroutines it is built on."""
+
+    loop: Callable[[], AbstractEventLoop] = _get_loop
+    """Returns the event loop to run each coroutine on, from a thread other than the
+    loop's own. The default is zarr's own loop, on its IO thread."""
+
+
+@dataclass(frozen=True, slots=True)
+class ArrayIO:
+    """Reads and writes an array synchronously: each operation runs the matching
+    `AsyncArrayIO` operation on the event loop its context returns.
+
+    A value, as `AsyncArrayIO` is: `resize` and `update_attributes` return the array
+    as it then is.
+    """
+
+    async_io: AsyncArrayIO
+    context: SyncContext = field(default_factory=SyncContext)
+
+    @classmethod
+    def from_array(
+        cls, array: AsyncArray[Any] | Array[Any], *, context: SyncContext | None = None
+    ) -> ArrayIO:
+        """The array `array` reads and writes, as it is now."""
+        return cls(AsyncArrayIO.from_array(array), SyncContext() if context is None else context)
+
+    def _run[T](self, coroutine: Coroutine[Any, Any, T]) -> T:
+        return sync(coroutine, loop=self.context.loop())
+
+    @property
+    def metadata(self) -> ArrayMetadata:
+        """The array's metadata."""
+        return self.async_io.metadata
+
+    @property
+    def store_path(self) -> StorePath:
+        """Where in a store the array is."""
+        return self.async_io.store_path
+
+    @property
+    def shape(self) -> tuple[int, ...]:
+        """The shape of the array."""
+        return self.async_io.shape
+
+    def getitem(
+        self, selection: BasicSelection, *, prototype: BufferPrototype | None = None
+    ) -> NDArrayLikeOrScalar:
+        """See `AsyncArrayIO.getitem`."""
+        return self._run(self.async_io.getitem(selection, prototype=prototype))
+
+    def setitem(
+        self,
+        selection: BasicSelection,
+        value: npt.ArrayLike,
+        *,
+        prototype: BufferPrototype | None = None,
+    ) -> None:
+        """See `AsyncArrayIO.setitem`."""
+        self._run(self.async_io.setitem(selection, value, prototype=prototype))
+
+    def get_selection(
+        self,
+        indexer: Indexer,
+        *,
+        prototype: BufferPrototype,
+        out: NDBuffer | None = None,
+        fields: Fields | None = None,
+    ) -> NDArrayLikeOrScalar:
+        """See `AsyncArrayIO.get_selection`."""
+        return self._run(
+            self.async_io.get_selection(indexer, prototype=prototype, out=out, fields=fields)
+        )
+
+    def set_selection(
+        self,
+        indexer: Indexer,
+        value: npt.ArrayLike,
+        *,
+        prototype: BufferPrototype,
+        fields: Fields | None = None,
+    ) -> None:
+        """See `AsyncArrayIO.set_selection`."""
+        self._run(self.async_io.set_selection(indexer, value, prototype=prototype, fields=fields))
+
+    def store_repair(self) -> None:
+        """See `AsyncArrayIO.store_repair`."""
+        self._run(self.async_io.store_repair())
+
+    def resize(self, new_shape: ShapeLike, delete_outside_chunks: bool = True) -> ArrayIO:
+        """See `AsyncArrayIO.resize`."""
+        resized = self._run(self.async_io.resize(new_shape, delete_outside_chunks))
+        return replace(self, async_io=resized)
+
+    def update_attributes(self, new_attributes: dict[str, JSON]) -> ArrayIO:
+        """See `AsyncArrayIO.update_attributes`."""
+        return replace(self, async_io=self._run(self.async_io.update_attributes(new_attributes)))
 
 
 # TODO: Array can be a frozen data class again once property setters (e.g. shape) are removed
@@ -2120,51 +2251,6 @@ class Array[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
             An asynchronous array whose metadata + store matches that of this synchronous array.
         """
         return self._async_array
-
-    def _arrayio(self) -> _ArrayIO | None:
-        """The routines this array reads and writes through, over its fields; `None`
-        when it wraps a subclass of `AsyncArray`, whose overrides it keeps going
-        through."""
-        async_array = self.async_array
-        if type(async_array) is not AsyncArray:
-            return None
-        return _ArrayIO.of(async_array)
-
-    def _adopt(self, resized: _ArrayIO) -> None:
-        """Make `resized` this array's metadata and chunk grid, as a resize through its
-        `AsyncArray` does: in place, so every holder of that `AsyncArray` sees it."""
-        object.__setattr__(self.async_array, "metadata", resized.metadata)
-        object.__setattr__(self.async_array, "_chunk_grid", resized.chunk_grid)
-
-    def _read_selection(
-        self,
-        indexer: Indexer,
-        *,
-        prototype: BufferPrototype,
-        out: NDBuffer | None = None,
-        fields: Fields | None = None,
-    ) -> Coroutine[Any, Any, NDArrayLikeOrScalar]:
-        io = self._arrayio()
-        if io is None:
-            return self.async_array._get_selection(
-                indexer, prototype=prototype, out=out, fields=fields
-            )
-        return io.get_selection(indexer, prototype=prototype, out=out, fields=fields)
-
-    def _write_selection(
-        self,
-        indexer: Indexer,
-        value: npt.ArrayLike,
-        *,
-        prototype: BufferPrototype,
-        fields: Fields | None = None,
-    ) -> Coroutine[Any, Any, None]:
-        io = self._arrayio()
-        if io is None:
-            return self.async_array._set_selection(
-                indexer, value, prototype=prototype, fields=fields
-            )
-        return _write_storing_repair(io, indexer, value, prototype=prototype, fields=fields)
 
     @property
     def config(self) -> ArrayConfig:
@@ -3203,7 +3289,7 @@ class Array[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         if prototype is None:
             prototype = default_buffer_prototype()
         return sync(
-            self._read_selection(
+            self.async_array._get_selection(
                 BasicIndexer(selection, self.shape, self._chunk_grid),
                 out=out,
                 fields=fields,
@@ -3312,7 +3398,7 @@ class Array[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         if prototype is None:
             prototype = default_buffer_prototype()
         indexer = BasicIndexer(selection, self.shape, self._chunk_grid)
-        sync(self._write_selection(indexer, value, fields=fields, prototype=prototype))
+        sync(self.async_array._set_selection(indexer, value, fields=fields, prototype=prototype))
 
     def get_orthogonal_selection(
         self,
@@ -3441,7 +3527,9 @@ class Array[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
             prototype = default_buffer_prototype()
         indexer = OrthogonalIndexer(selection, self.shape, self._chunk_grid)
         return sync(
-            self._read_selection(indexer=indexer, out=out, fields=fields, prototype=prototype)
+            self.async_array._get_selection(
+                indexer=indexer, out=out, fields=fields, prototype=prototype
+            )
         )
 
     def set_orthogonal_selection(
@@ -3556,7 +3644,9 @@ class Array[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         if prototype is None:
             prototype = default_buffer_prototype()
         indexer = OrthogonalIndexer(selection, self.shape, self._chunk_grid)
-        return sync(self._write_selection(indexer, value, fields=fields, prototype=prototype))
+        return sync(
+            self.async_array._set_selection(indexer, value, fields=fields, prototype=prototype)
+        )
 
     def get_mask_selection(
         self,
@@ -3643,7 +3733,9 @@ class Array[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
             prototype = default_buffer_prototype()
         indexer = MaskIndexer(mask, self.shape, self._chunk_grid)
         return sync(
-            self._read_selection(indexer=indexer, out=out, fields=fields, prototype=prototype)
+            self.async_array._get_selection(
+                indexer=indexer, out=out, fields=fields, prototype=prototype
+            )
         )
 
     def set_mask_selection(
@@ -3729,7 +3821,7 @@ class Array[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         if prototype is None:
             prototype = default_buffer_prototype()
         indexer = MaskIndexer(mask, self.shape, self._chunk_grid)
-        sync(self._write_selection(indexer, value, fields=fields, prototype=prototype))
+        sync(self.async_array._set_selection(indexer, value, fields=fields, prototype=prototype))
 
     def get_coordinate_selection(
         self,
@@ -3818,7 +3910,9 @@ class Array[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
             prototype = default_buffer_prototype()
         indexer = CoordinateIndexer(selection, self.shape, self._chunk_grid)
         out_array = sync(
-            self._read_selection(indexer=indexer, out=out, fields=fields, prototype=prototype)
+            self.async_array._get_selection(
+                indexer=indexer, out=out, fields=fields, prototype=prototype
+            )
         )
 
         if hasattr(out_array, "shape"):
@@ -3928,7 +4022,7 @@ class Array[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
                 f"elements with an array of {value.shape[0]} elements."
             )
 
-        sync(self._write_selection(indexer, value, fields=fields, prototype=prototype))
+        sync(self.async_array._set_selection(indexer, value, fields=fields, prototype=prototype))
 
     def get_block_selection(
         self,
@@ -4029,7 +4123,9 @@ class Array[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
             prototype = default_buffer_prototype()
         indexer = BlockIndexer(selection, self.shape, self._chunk_grid)
         return sync(
-            self._read_selection(indexer=indexer, out=out, fields=fields, prototype=prototype)
+            self.async_array._get_selection(
+                indexer=indexer, out=out, fields=fields, prototype=prototype
+            )
         )
 
     def set_block_selection(
@@ -4126,7 +4222,7 @@ class Array[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         if prototype is None:
             prototype = default_buffer_prototype()
         indexer = BlockIndexer(selection, self.shape, self._chunk_grid)
-        sync(self._write_selection(indexer, value, fields=fields, prototype=prototype))
+        sync(self.async_array._set_selection(indexer, value, fields=fields, prototype=prototype))
 
     @property
     def vindex(self) -> VIndex:
@@ -4190,11 +4286,7 @@ class Array[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         #>(50, 50)
         ```
         """
-        io = self._arrayio()
-        if io is None:
-            sync(self.async_array.resize(new_shape))
-        else:
-            self._adopt(sync(io.resize(new_shape)))
+        sync(self.async_array.resize(new_shape))
 
     def append(self, data: npt.ArrayLike, axis: int = 0) -> tuple[int, ...]:
         """Append `data` to `axis`.
@@ -4230,18 +4322,7 @@ class Array[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         >>> z.shape
         (20000, 2000)
         """
-        io = self._arrayio()
-        if io is None:
-            return sync(self.async_array.append(data, axis=axis))
-        data, new_shape, selection = _appended(io.metadata.shape, data, axis)
-        resized = sync(io.resize(new_shape))
-        # Adopted before the data is written, as a resize through `AsyncArray` is.
-        self._adopt(resized)
-        indexer = BasicIndexer(
-            selection, shape=resized.metadata.shape, chunk_grid=resized.chunk_grid
-        )
-        sync(_write_storing_repair(resized, indexer, data, prototype=default_buffer_prototype()))
-        return new_shape
+        return sync(self.async_array.append(data, axis=axis))
 
     def update_attributes(self, new_attributes: dict[str, JSON]) -> Self:
         """
@@ -4268,12 +4349,8 @@ class Array[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         - The updated attributes will be merged with existing attributes, and any conflicts will be
           overwritten by the new values.
         """
-        io = self._arrayio()
-        if io is None:
-            new_array = sync(self.async_array.update_attributes(new_attributes))
-            return type(self)(new_array)
-        sync(io.update_attributes(new_attributes))
-        return type(self)(self.async_array)
+        new_array = sync(self.async_array.update_attributes(new_attributes))
+        return type(self)(new_array)
 
     def __repr__(self) -> str:
         return f"<Array {self.store_path} shape={self.shape} dtype={self.dtype}>"
@@ -6184,7 +6261,7 @@ async def _resize(
         If True (default), chunks that fall outside the new shape will be deleted.
         If False, the data in those chunks will be preserved.
     """
-    resized = await _ArrayIO.of(array).resize(new_shape, delete_outside_chunks)
+    resized = await AsyncArrayIO._of(array).resize(new_shape, delete_outside_chunks)
 
     # Update metadata and chunk_grid (in place)
     object.__setattr__(array, "metadata", resized.metadata)
