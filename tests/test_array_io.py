@@ -177,6 +177,35 @@ def test_erase_deletes_chunks_and_metadata(zarr_format: Literal[2, 3], separator
     assert [key for key in sync(_keys(store)) if key.startswith("a/")] == []
 
 
+def test_a_value_keeps_attributes_changed_where_it_came_from() -> None:
+    """Nested attribute values changed through the array a value was taken from, or in
+    the document a value was made from, do not reach the value."""
+    store = MemoryStore()
+    array = zarr.create_array(store, name="a", shape=(2,), dtype="int8", attributes={"n": [1]})
+    document = array.metadata.to_dict()
+    taken = ArrayIO.of(array)
+    made = ArrayIO.from_metadata(document, store, "a")
+
+    cast("list[int]", array.attrs["n"]).append(2)
+    cast("list[int]", cast("dict[str, Any]", document["attributes"])["n"]).append(3)
+
+    assert (taken.attrs, made.attrs) == ({"n": [1]}, {"n": [1]})
+
+
+def test_values_not_taken_from_an_array_ignore_the_global_configuration() -> None:
+    """`open` and `from_metadata` use fixed defaults, not the global configuration: an
+    all-fill-value chunk is not stored, whatever `array.write_empty_chunks` says."""
+    store = MemoryStore()
+    array = zarr.create_array(store, name="a", shape=(4,), chunks=(2,), dtype="int8")
+    with zarr.config.set({"array.write_empty_chunks": True}):
+        opened = ArrayIO.open(store, "a")
+        made = ArrayIO.from_metadata(array.metadata, store, "a")
+    opened[0:2] = [0, 0]
+    made[2:4] = [0, 0]
+
+    assert [key for key in sync(_keys(store)) if key.startswith("a/c")] == []
+
+
 def test_store_array_subset_refuses_data_that_does_not_fit() -> None:
     io = ArrayIO.of(zarr.create_array(MemoryStore(), shape=(4,), chunks=(2,), dtype="int64"))
     with pytest.raises(ValueError, match="does not fit"):
@@ -189,10 +218,29 @@ def test_store_chunk_refuses_data_beyond_an_edge_chunk() -> None:
         io.store_chunk([2], [1, 2])
 
 
-def test_store_array_subset_refuses_a_lossy_cast() -> None:
-    io = ArrayIO.of(zarr.create_array(MemoryStore(), shape=(3,), chunks=(3,), dtype="uint8"))
-    with pytest.raises(TypeError, match="without losing values"):
-        io[:] = np.array([1.7, 300.0, -1.0])
+@pytest.mark.parametrize(
+    ("dtype", "selection", "data"),
+    [
+        ([("x", "i4"), ("y", "f8")], slice(None), [(1, 2.0), (3, 4.0), (5, 6.0), (7, 8.0)]),
+        ([("x", "i4"), ("y", "f8")], 0, (1, 2.0)),
+        ([("x", "i4"), ("y", "f8")], slice(None), (1, 2.0)),
+        ("uint8", slice(None), np.arange(4)),
+        ("bool", slice(0, 2), [0, 1]),
+        ("float32", 1, 1.5),
+        ("<U3", slice(None), ["a", "bc", "def", "g"]),
+    ],
+)
+def test_store_array_subset_writes_what_array_writes(dtype: Any, selection: Any, data: Any) -> None:
+    """`store_array_subset` writes every value `Array` writes for the same selection,
+    structured records included, and stores the same result."""
+    io_store, array_store = MemoryStore(), MemoryStore()
+    io = ArrayIO.of(zarr.create_array(io_store, shape=(4,), chunks=(2,), dtype=dtype))
+    array = zarr.create_array(array_store, shape=(4,), chunks=(2,), dtype=dtype)
+
+    io[selection] = data
+    array[selection] = data
+
+    np.testing.assert_array_equal(io[:], array[:])
 
 
 def test_store_array_subset_refuses_an_out_of_range_number() -> None:
@@ -211,6 +259,12 @@ def test_chunk_indices_need_one_index_for_each_dimension() -> None:
     io = ArrayIO.of(zarr.create_array(MemoryStore(), shape=(4,), chunks=(2,), dtype="int64"))
     with pytest.raises(ValueError, match="one index for each"):
         io.erase_chunk([])
+
+
+def test_chunk_indices_are_not_booleans() -> None:
+    io = ArrayIO.of(zarr.create_array(MemoryStore(), shape=(4,), chunks=(2,), dtype="int64"))
+    with pytest.raises(TypeError, match="not booleans"):
+        io.retrieve_chunk([True])
 
 
 def test_chunk_reads_need_indices_inside_the_chunk_grid() -> None:

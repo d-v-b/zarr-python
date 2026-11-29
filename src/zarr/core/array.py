@@ -1953,39 +1953,18 @@ _ARRAY_IO_CONFIG: Final = ArrayConfig(order="C", write_empty_chunks=False)
 not read from the global configuration."""
 
 
-def _checked_data(data: npt.ArrayLike, dtype: TBaseDType, shape: tuple[int, ...]) -> Any:
-    """`data` to write to a region of `shape` of an array of `dtype`, refused if writing
-    it would lose values: if it does not broadcast to `shape` (extra values would be
-    dropped), or, for numeric data, if its values do not cast to `dtype` without
-    changing kind (a float into an integer, a signed integer array into an unsigned one).
-    Python numbers are cast by their values, as NumPy casts them: one out of range
-    raises."""
-    numeric = "biufc"
-    if hasattr(data, "dtype") and hasattr(data, "shape"):
-        if (
-            data.dtype.kind in numeric
-            and dtype.kind in numeric
-            and not np.can_cast(data.dtype, dtype, casting="same_kind")
-        ):
-            raise TypeError(
-                f"Cannot write data of dtype {data.dtype} to an array of dtype {dtype} "
-                "without losing values; cast it first."
-            )
+def _fitted_data(data: npt.ArrayLike, dtype: TBaseDType, shape: tuple[int, ...]) -> Any:
+    """`data` to write to a region of `shape` of an array of `dtype`, refused with
+    `ValueError` if it does not broadcast to `shape`: writing it would drop values. A
+    sequence is read as an array of `dtype` first (as the write reads it), so a tuple is
+    one record of a structured data type; values are cast as NumPy casts them."""
+    if hasattr(data, "shape"):
         data_shape = tuple(data.shape)
+    elif np.isscalar(data):
+        data_shape = ()
     else:
-        natural = np.asarray(data)
-        if natural.dtype.kind in "iu" and dtype.kind in "iu":
-            data = np.asarray(data, dtype=dtype)
-        elif (
-            natural.dtype.kind in numeric
-            and dtype.kind in numeric
-            and not np.can_cast(natural.dtype, dtype, casting="same_kind")
-        ):
-            raise TypeError(
-                f"Cannot write values of dtype {natural.dtype} to an array of dtype {dtype} "
-                "without losing values; cast them first."
-            )
-        data_shape = natural.shape
+        data = np.asarray(data, dtype=dtype)
+        data_shape = data.shape
     try:
         broadcast = np.broadcast_shapes(data_shape, shape)
     except ValueError:
@@ -2085,7 +2064,7 @@ class AsyncArrayIO:
     @classmethod
     def from_metadata(
         cls,
-        metadata: ArrayMetadata | ArrayMetadataDict,
+        metadata: ArrayMetadata | Mapping[str, JSON],
         store: Store,
         path: str = "",
     ) -> AsyncArrayIO:
@@ -2094,8 +2073,12 @@ class AsyncArrayIO:
         Nothing is stored and nothing is checked against the store: call
         `store_metadata` to store the metadata, and do so before storing chunks unless
         the store already holds it."""
-        metadata = copy.deepcopy(metadata) if isinstance(metadata, dict) else _snapshot(metadata)
-        return cls._bound(metadata, StorePath(store, path))
+        bound: ArrayMetadata | ArrayMetadataDict = (
+            _snapshot(metadata)
+            if isinstance(metadata, ArrayV2Metadata | ArrayV3Metadata)
+            else cast("ArrayMetadataDict", copy.deepcopy(dict(metadata)))
+        )
+        return cls._bound(bound, StorePath(store, path))
 
     @classmethod
     def of(cls, array: AsyncArray[Any] | Array[Any]) -> AsyncArrayIO:
@@ -2236,6 +2219,8 @@ class AsyncArrayIO:
     def _chunk_indices(self, chunk_indices: Sequence[int], *, in_grid: bool) -> tuple[int, ...]:
         """`chunk_indices` as a tuple of non-negative ints, one for each dimension; with
         `in_grid`, within the chunk grid."""
+        if any(isinstance(index, bool | np.bool_) for index in chunk_indices):
+            raise TypeError(f"Chunk indices must be integers, not booleans: {chunk_indices}.")
         indices = tuple(operator.index(index) for index in chunk_indices)
         if len(indices) != self.ndim:
             raise ValueError(
@@ -2293,13 +2278,12 @@ class AsyncArrayIO:
         """Write `data` at `selection`, by NumPy basic indexing.
 
         Raises `ValueError` if `data` does not broadcast to the selected region, and
-        `TypeError` if its values would not survive the cast to the array's data type
-        (see the class documentation). Raises `MetadataRepairRequiredError` while
-        `needs_repair` is true. Nothing is written when it raises."""
+        `MetadataRepairRequiredError` while `needs_repair` is true; nothing is written
+        when it raises. Values are cast to the array's data type as NumPy casts them."""
         indexer = BasicIndexer(selection, shape=self._metadata.shape, chunk_grid=self._chunk_grid)
         await self._set_selection(
             indexer,
-            _checked_data(data, self.dtype, indexer.shape),
+            _fitted_data(data, self.dtype, indexer.shape),
             prototype=default_buffer_prototype() if prototype is None else prototype,
         )
 
@@ -2335,7 +2319,7 @@ class AsyncArrayIO:
         )
         await self._set_selection(
             indexer,
-            _checked_data(data, self.dtype, indexer.shape),
+            _fitted_data(data, self.dtype, indexer.shape),
             prototype=default_buffer_prototype() if prototype is None else prototype,
         )
 
@@ -2507,7 +2491,7 @@ class ArrayIO:
     @classmethod
     def from_metadata(
         cls,
-        metadata: ArrayMetadata | ArrayMetadataDict,
+        metadata: ArrayMetadata | Mapping[str, JSON],
         store: Store,
         path: str = "",
         *,
