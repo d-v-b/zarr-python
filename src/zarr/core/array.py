@@ -1954,22 +1954,20 @@ not read from the global configuration."""
 
 
 def _fitted_data(data: npt.ArrayLike, dtype: TBaseDType, shape: tuple[int, ...]) -> Any:
-    """`data` broadcast to a region of `shape` of an array of `dtype`, refused with
+    """`data` to write to a region of `shape` of an array of `dtype`, refused with
     `ValueError` if it does not broadcast there: writing it would drop values.
 
-    Data that is not an array (a list, a tuple, a memoryview) is read as an array of
-    `dtype` first, as the write reads it, so a tuple is one record of a structured data
-    type. Leading axes of length 1 beyond the region's are dropped. Values are cast as
-    NumPy casts them. Broadcasting here, once, lets the write split the data by chunk
-    whatever its shape."""
-    if np.isscalar(data):
-        return data
-    array = (
-        data
-        if hasattr(data, "shape") and hasattr(data, "reshape")
-        else np.asarray(data, dtype=dtype)
-    )
-    given = tuple(array.shape)
+    It only checks; the write casts and splits the data as it does for `Array`. A
+    sequence (a list, a tuple) is read as an array of `dtype` first, as the write reads
+    it, so a tuple is one record of a structured data type. Leading axes of length 1
+    beyond the region's are dropped, as NumPy assignment drops them."""
+    if hasattr(data, "shape"):
+        given = tuple(data.shape)
+    elif np.isscalar(data):
+        given = ()
+    else:
+        data = np.asarray(data, dtype=dtype)
+        given = tuple(data.shape)
     trimmed = given
     while len(trimmed) > len(shape) and trimmed[0] == 1:
         trimmed = trimmed[1:]
@@ -1979,8 +1977,12 @@ def _fitted_data(data: npt.ArrayLike, dtype: TBaseDType, shape: tuple[int, ...])
         broadcast = None
     if broadcast != shape:
         raise ValueError(f"Data of shape {given} does not fit a region of shape {shape}.")
-    # A read-only view; the write only reads it.
-    return np.broadcast_to(array.reshape(trimmed), shape)
+    if trimmed != given:
+        # A view with the same values; inputs without `reshape` (a memoryview) are
+        # read as arrays, without a copy.
+        reshapable = data if hasattr(data, "reshape") else np.asarray(data)
+        data = cast("Any", reshapable).reshape(trimmed)
+    return data
 
 
 @final
