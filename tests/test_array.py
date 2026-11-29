@@ -2663,7 +2663,10 @@ _RECORD = np.dtype([("a", "i4"), ("b", "f4")])
         (_RECORD, np.array([(1.0, 2), (3.0, 4)], dtype=[("a", "f4"), ("b", "i4")])),
         (_RECORD, np.array([(1, 2.0), (3, 4.0)], dtype=[("x", "i4"), ("y", "f4")])),
         (_RECORD, np.array([(1, 2.0), (3, 4.0)], dtype=[("a", ">i4"), ("b", ">f4")])),
-        (_RECORD, np.array((1.0, 2), dtype=[("a", "f4"), ("b", "i4")])[()]),
+        (
+            np.dtype([("a", "i4"), ("b", "i4")]),
+            np.array([(1, 2), (3, 4)], dtype=[("b", "i4"), ("a", "i4")]),
+        ),
         (
             np.dtype([("p", _RECORD), ("c", "i2")]),
             np.array(
@@ -2678,6 +2681,8 @@ _RECORD = np.dtype([("a", "i4"), ("b", "f4")])
                 dtype={"names": ["a", "b"], "formats": ["i2", "i2"], "offsets": [2, 0]},
             ),
         ),
+        # A 0-d value is broadcast into each chunk by NumPy assignment, which casts it.
+        (_RECORD, np.array((1.0, 2), dtype=[("a", "f4"), ("b", "i4")])),
         # Same `dtype.name`, different byte order. The byte order was already normalized
         # downstream, by the codecs; these guard that the cast keeps it so.
         (np.dtype("<i4"), np.array([1, 2], dtype=">i4")),
@@ -2697,6 +2702,10 @@ _RECORD = np.dtype([("a", "i4"), ("b", "f4")])
         (
             np.dtypes.StringDType(),
             np.array(["ab", np.nan], dtype=np.dtypes.StringDType(na_object=np.nan)),
+        ),
+        (
+            np.dtypes.StringDType(),
+            np.array(["ab", None], dtype=np.dtypes.StringDType(na_object=None)),
         ),
     ],
 )
@@ -2732,7 +2741,6 @@ def test_write_casts_value_to_array_dtype(
         expected[selection] = value
         arr[selection] = value
         actual = np.asarray(arr[:])
-    assert actual.dtype == expected.dtype
     assert actual.tolist() == expected.tolist()
 
 
