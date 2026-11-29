@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import threading
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
@@ -17,42 +16,49 @@ from zarr.errors import ZarrUserWarning
 from zarr.storage import MemoryStore
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Coroutine, Iterator
     from pathlib import Path
 
 
+class _CountingRunner:
+    """A runner that counts the coroutines it runs, through `runner`, or zarr's
+    `sync` by default."""
+
+    def __init__(self, runner: asyncio.Runner | None = None) -> None:
+        self.runner = runner
+        self.runs = 0
+
+    def __call__[T](self, coroutine: Coroutine[Any, Any, T], /) -> T:
+        self.runs += 1
+        return sync(coroutine) if self.runner is None else self.runner.run(coroutine)
+
+
 @pytest.fixture
-def own_loop() -> Iterator[asyncio.AbstractEventLoop]:
-    """An event loop of the test's own, running on a thread of its own."""
-    loop = asyncio.new_event_loop()
-    thread = threading.Thread(target=loop.run_forever, daemon=True)
-    thread.start()
-    yield loop
-    loop.call_soon_threadsafe(loop.stop)
-    thread.join()
-    loop.close()
+def calling_thread_runner() -> Iterator[asyncio.Runner]:
+    """An `asyncio.Runner`, which runs coroutines on the calling thread."""
+    with asyncio.Runner() as runner:
+        yield runner
 
 
 @pytest.mark.parametrize("zarr_format", [2, 3])
 @pytest.mark.parametrize("from_async", [False, True])
+@pytest.mark.parametrize("on_calling_thread", [False, True])
 def test_array_io_reads_writes_and_resizes(
-    zarr_format: Literal[2, 3], from_async: bool, own_loop: asyncio.AbstractEventLoop
+    zarr_format: Literal[2, 3],
+    from_async: bool,
+    on_calling_thread: bool,
+    calling_thread_runner: asyncio.Runner,
 ) -> None:
-    """`ArrayIO` reads and writes an array through the event loop its context returns.
-    `resize` and `update_attributes` store the metadata and return the array as it then
-    is, leaving the value they were called on, and the array it was made from, as they
-    were."""
+    """`ArrayIO` reads and writes an array through the runner its context holds, on
+    zarr's loop or on the calling thread. `resize` and `update_attributes` store the
+    metadata and return the array as it then is, leaving the value they were called on,
+    and the array it was made from, as they were."""
     array = zarr.create_array(
         MemoryStore(), shape=(4,), chunks=(2,), dtype="int64", zarr_format=zarr_format
     )
-    loops: list[asyncio.AbstractEventLoop] = []
-
-    def loop() -> asyncio.AbstractEventLoop:
-        loops.append(own_loop)
-        return own_loop
-
+    runner = _CountingRunner(calling_thread_runner if on_calling_thread else None)
     source: AsyncArray[Any] | zarr.Array[Any] = array.async_array if from_async else array
-    io = ArrayIO.from_array(source, context=SyncContext(loop=loop))
+    io = ArrayIO.from_array(source, context=SyncContext(run=runner))
 
     io.setitem(slice(None), np.arange(4))
     resized = io.resize((6,))
@@ -63,8 +69,7 @@ def test_array_io_reads_writes_and_resizes(
     assert (io.shape, resized.shape, array.shape) == ((4,), (6,), (4,))
     reopened = zarr.open_array(array.store_path.store)
     assert (reopened.shape, dict(reopened.attrs)) == ((6,), {"a": 1})
-    assert loops
-    assert set(loops) == {own_loop}
+    assert runner.runs == 5
 
 
 @pytest.mark.parametrize("zarr_format", [2, 3])

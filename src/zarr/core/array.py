@@ -13,6 +13,7 @@ from typing import (
     TYPE_CHECKING,
     Any,
     Literal,
+    Protocol,
     TypedDict,
     cast,
     overload,
@@ -142,7 +143,7 @@ from zarr.core.metadata.v3 import (
     create_chunk_grid_metadata,
     parse_node_type_array,
 )
-from zarr.core.sync import _get_loop, sync
+from zarr.core.sync import sync
 from zarr.errors import (
     ArrayNotFoundError,
     ChunkNotFoundError,
@@ -161,8 +162,7 @@ from zarr.storage._memory import MemoryStore
 from zarr.storage._utils import _relativize_path
 
 if TYPE_CHECKING:
-    from asyncio import AbstractEventLoop
-    from collections.abc import Callable, Coroutine, Iterator
+    from collections.abc import Coroutine, Iterator
     from typing import Self
 
     import numpy.typing as npt
@@ -2154,15 +2154,21 @@ class AsyncArrayIO:
         return self
 
 
+class Runner(Protocol):
+    """Runs a coroutine to completion and returns its result, as `asyncio.run` does."""
+
+    def __call__[T](self, coroutine: Coroutine[Any, Any, T], /) -> T: ...
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class SyncContext:
     """How a synchronous API runs the coroutines it is built on."""
 
-    loop: Callable[[], AbstractEventLoop] = _get_loop
-    """Returns the event loop to run each coroutine on, from a thread other than the
-    loop's own. The loop must be running on another thread, or about to be: a call
-    waits for its coroutine to finish, so a loop that nothing runs blocks it forever.
-    The default is zarr's own loop, on its IO thread."""
+    run: Runner = sync
+    """Runs each coroutine to completion and returns its result, or raises its
+    exception, in the thread that called the synchronous API. The default,
+    `zarr.core.sync.sync`, runs it on zarr's own event loop, on zarr's IO thread;
+    `asyncio.Runner().run` runs it on the calling thread instead."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -2188,7 +2194,7 @@ class ArrayIO:
         return cls(AsyncArrayIO.from_array(array), SyncContext() if context is None else context)
 
     def _run[T](self, coroutine: Coroutine[Any, Any, T]) -> T:
-        return sync(coroutine, loop=self.context.loop())
+        return self.context.run(coroutine)
 
     @property
     def metadata(self) -> ArrayMetadata:
