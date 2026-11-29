@@ -2637,3 +2637,129 @@ async def test_create_array_huge_chunk_count() -> None:
     arr = await create_array(store={}, shape=(2**62,), chunks=(1,), dtype="int32")
     assert arr.shape == (2**62,)
     assert arr.chunks == (1,)
+
+
+_RECORD = np.dtype([("a", "i4"), ("b", "f4")])
+
+
+@pytest.mark.filterwarnings("ignore::zarr.core.dtype.common.UnstableSpecificationWarning")
+@pytest.mark.parametrize("zarr_format", [2, 3])
+@pytest.mark.parametrize(
+    "codec_pipeline",
+    [
+        "zarr.core.codec_pipeline.BatchedCodecPipeline",
+        "zarr.core.codec_pipeline.FusedCodecPipeline",
+    ],
+)
+@pytest.mark.parametrize(
+    ("chunks", "shards"),
+    [((2,), None), ((4,), None), ((1,), (2,))],
+    ids=["complete-chunk", "partial-chunk", "complete-shard"],
+)
+@pytest.mark.parametrize(
+    ("array_dtype", "value"),
+    [
+        # Same itemsize, so the same `dtype.name` ("void64") as the array dtype.
+        (_RECORD, np.array([(1.0, 2), (3.0, 4)], dtype=[("a", "f4"), ("b", "i4")])),
+        (_RECORD, np.array([(1, 2.0), (3, 4.0)], dtype=[("x", "i4"), ("y", "f4")])),
+        (_RECORD, np.array([(1, 2.0), (3, 4.0)], dtype=[("a", ">i4"), ("b", ">f4")])),
+        (
+            np.dtype([("a", "i4"), ("b", "i4")]),
+            np.array([(1, 2), (3, 4)], dtype=[("b", "i4"), ("a", "i4")]),
+        ),
+        (
+            np.dtype([("p", _RECORD), ("c", "i2")]),
+            np.array(
+                [((1.0, 2), 5), ((3.0, 4), 6)],
+                dtype=[("p", [("a", "f4"), ("b", "i4")]), ("c", "i2")],
+            ),
+        ),
+        (
+            np.dtype([("a", "i2"), ("b", "i2")]),
+            np.array(
+                [(1, 2), (3, 4)],
+                dtype={"names": ["a", "b"], "formats": ["i2", "i2"], "offsets": [2, 0]},
+            ),
+        ),
+        # A 0-d value is broadcast into each chunk by NumPy assignment, which casts it.
+        (_RECORD, np.array((1.0, 2), dtype=[("a", "f4"), ("b", "i4")])),
+        # Same `dtype.name`, different byte order. The byte order was already normalized
+        # downstream, by the codecs; these guard that the cast keeps it so.
+        (np.dtype("<i4"), np.array([1, 2], dtype=">i4")),
+        (np.dtype(">i4"), np.array([1, 2], dtype="<i4")),
+        (np.dtype("<f8"), np.array([1.5, 2.5], dtype=">f8")),
+        (np.dtype("<c8"), np.array([1 + 2j, 3j], dtype=">c8")),
+        (np.dtype("<U3"), np.array(["ab", "cde"], dtype=">U3")),
+        (np.dtype("<M8[s]"), np.array([1, 2], dtype=">M8[s]")),
+        # Different `dtype.name`: these were always cast.
+        (np.dtype("i4"), np.array([1.5, 2.5])),
+        (np.dtype("bool"), np.array([0, 2])),
+        (np.dtype("S3"), np.array([b"ab", b"cde"])),
+        (np.dtype("M8[ms]"), np.array([1, 2], dtype="M8[s]")),
+        (np.dtypes.StringDType(), np.array(["ab", "cde"], dtype=object)),
+        (np.dtypes.StringDType(), np.array(["ab", "cde"])),
+        # Same `dtype.name` as `StringDType()`, but a different NA object.
+        (
+            np.dtypes.StringDType(),
+            np.array(["ab", np.nan], dtype=np.dtypes.StringDType(na_object=np.nan)),
+        ),
+        (
+            np.dtypes.StringDType(),
+            np.array(["ab", None], dtype=np.dtypes.StringDType(na_object=None)),
+        ),
+    ],
+)
+def test_write_casts_value_to_array_dtype(
+    zarr_format: ZarrFormat,
+    codec_pipeline: str,
+    chunks: tuple[int],
+    shards: tuple[int] | None,
+    array_dtype: np.dtype[Any],
+    value: np.ndarray[Any, np.dtype[Any]] | np.generic,
+) -> None:
+    """
+    Writing a value whose dtype differs from the array's stores what NumPy assignment
+    stores: the value cast to the array dtype, not its bytes reinterpreted.
+
+    Regression test: the cast was skipped when the two dtypes had the same `name`, as two
+    structured dtypes of the same itemsize do, so complete-chunk writes stored the raw bytes
+    of the value.
+    """
+    if shards is not None and zarr_format == 2:
+        pytest.skip("Zarr format 2 has no sharding.")
+    selection = slice(0, 2)
+    with zarr.config.set({"codec_pipeline.path": codec_pipeline}):
+        arr = zarr.create_array(
+            {},
+            shape=(4,),
+            chunks=chunks,
+            shards=shards,
+            dtype=array_dtype,
+            zarr_format=zarr_format,
+        )
+        expected = np.asarray(arr[:])
+        expected[selection] = value
+        arr[selection] = value
+        actual = np.asarray(arr[:])
+    assert actual.tolist() == expected.tolist()
+
+
+@pytest.mark.parametrize("zarr_format", [2, 3])
+def test_write_unstructured_void_to_structured_array_raises(zarr_format: ZarrFormat) -> None:
+    """Raw void values have no fields to cast to a structured array dtype, so writing them raises."""
+    arr = zarr.create_array(
+        {}, shape=(2,), chunks=(2,), dtype=_RECORD, fill_value=0, zarr_format=zarr_format
+    )
+    with pytest.raises(ValueError):
+        arr[:] = np.frombuffer(b"\x01" * 16, dtype="V8")
+    assert np.asarray(arr[:]).tolist() == [(0, 0.0), (0, 0.0)]
+
+
+@pytest.mark.filterwarnings("ignore::zarr.core.dtype.common.UnstableSpecificationWarning")
+@pytest.mark.parametrize("zarr_format", [2, 3])
+def test_write_structured_to_unstructured_void_array_raises(zarr_format: ZarrFormat) -> None:
+    """NumPy cannot cast a structured value to raw void bytes, so writing one raises."""
+    arr = zarr.create_array({}, shape=(2,), chunks=(2,), dtype="V8", zarr_format=zarr_format)
+    with pytest.raises(TypeError, match="Cannot cast array data"):
+        arr[:] = np.array([(1, 2.0), (3, 4.0)], dtype=_RECORD)
+    assert np.asarray(arr[:]).tobytes() == bytes(16)
