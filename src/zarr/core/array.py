@@ -1638,7 +1638,11 @@ class AsyncArray[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         attribute update) is replaced by the repair of the document read before it, as
         with any two metadata writes that race.
         """
+        if self.metadata._stored_document is None:
+            return
         await AsyncArrayIO._of(self).store_repair()
+        # Through the method, as always, so a subclass that overrides it sees the repair.
+        self._stored_document_replaced()
 
     async def _set_selection(
         self,
@@ -1652,7 +1656,9 @@ class AsyncArray[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
             # Chunks are about to be stored under the repaired metadata, so store it
             # first: every reader of the store then agrees with them.
             await self._store_repaired_document()
-        return await AsyncArrayIO._of(self).set_selection(
+        # `_store_repaired_document` is this array's repair policy, which a subclass may
+        # override, so the write is not checked against the repair a second time.
+        return await AsyncArrayIO._of(self)._write_selection(
             indexer, value, prototype=prototype, fields=fields
         )
 
@@ -1950,6 +1956,9 @@ class AsyncArrayIO:
     codec_pipeline: CodecPipeline
     chunk_grid: ChunkGrid
 
+    # Not hashable, as `AsyncArray` is not: a store location is not.
+    __hash__ = None  # type: ignore[assignment]
+
     @classmethod
     def from_array(cls, array: AsyncArray[Any] | Array[Any]) -> AsyncArrayIO:
         """The array `array` reads and writes, as it is now."""
@@ -2029,6 +2038,18 @@ class AsyncArrayIO:
                 "repair that moves chunks; call `store_repair()` before writing chunks. "
                 "Nothing was written."
             )
+        await self._write_selection(indexer, value, prototype=prototype, fields=fields)
+
+    async def _write_selection(
+        self,
+        indexer: Indexer,
+        value: npt.ArrayLike,
+        *,
+        prototype: BufferPrototype,
+        fields: Fields | None = None,
+    ) -> None:
+        """`set_selection` without its check against a repair that has not been stored,
+        for a caller that applies its own repair policy first (`AsyncArray`)."""
         await _set_selection(
             self.store_path,
             self.metadata,
@@ -2139,7 +2160,9 @@ class SyncContext:
 
     loop: Callable[[], AbstractEventLoop] = _get_loop
     """Returns the event loop to run each coroutine on, from a thread other than the
-    loop's own. The default is zarr's own loop, on its IO thread."""
+    loop's own. The loop must be running on another thread, or about to be: a call
+    waits for its coroutine to finish, so a loop that nothing runs blocks it forever.
+    The default is zarr's own loop, on its IO thread."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -2153,6 +2176,9 @@ class ArrayIO:
 
     async_io: AsyncArrayIO
     context: SyncContext = field(default_factory=SyncContext)
+
+    # Not hashable, as `AsyncArrayIO` is not.
+    __hash__ = None  # type: ignore[assignment]
 
     @classmethod
     def from_array(
@@ -6262,6 +6288,8 @@ async def _resize(
         If False, the data in those chunks will be preserved.
     """
     resized = await AsyncArrayIO._of(array).resize(new_shape, delete_outside_chunks)
+    # Through the method, as always, so a subclass that overrides it sees the resize.
+    array._stored_document_replaced()
 
     # Update metadata and chunk_grid (in place)
     object.__setattr__(array, "metadata", resized.metadata)

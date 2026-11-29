@@ -102,6 +102,37 @@ def test_async_array_io_refuses_chunk_writes_before_a_repair(
     assert {p: p.read_bytes() for p in path.rglob("*") if p.is_file()} == before
 
 
+class _HookedAsyncArray(AsyncArray[Any]):
+    """An `AsyncArray` subclass that records its repair hooks and stores no repair."""
+
+    async def _store_repaired_document(self) -> None:
+        vars(self).setdefault("_calls", []).append("repair")
+
+    def _stored_document_replaced(self) -> None:
+        vars(self).setdefault("_calls", []).append("replaced")
+        super()._stored_document_replaced()
+
+
+@pytest.mark.parametrize("zarr_format", [2, 3])
+def test_async_array_goes_through_its_repair_hooks(
+    tmp_path: Path, zarr_format: Literal[2, 3]
+) -> None:
+    """`AsyncArray` stores the repair and records it through its own methods, so a
+    subclass that overrides them decides: one that stores no repair writes its chunks,
+    and its resize goes through `_stored_document_replaced`."""
+    path = tmp_path / "legacy.zarr"
+    _legacy_array(path, zarr_format)
+    with pytest.warns(ZarrUserWarning, match="is read as"):
+        opened = zarr.open_array(path, mode="r+").async_array
+    hooked = _HookedAsyncArray(opened.metadata, opened.store_path, opened.config)
+
+    zarr.Array(hooked)[:] = [1, 2, 3]
+    zarr.Array(hooked).resize((4,))
+
+    assert vars(hooked)["_calls"] == ["repair", "replaced"]
+    assert hooked.shape == (4,)
+
+
 def test_async_array_io_resize_rejects_another_number_of_dimensions() -> None:
     array = zarr.create_array(MemoryStore(), shape=(4,), chunks=(2,), dtype="int64")
     with pytest.raises(ValueError, match="same number of dimensions"):
