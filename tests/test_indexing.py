@@ -2517,6 +2517,11 @@ def test_zero_sized_chunks(store: StorePath, shape: list[int]) -> None:
         pytest.param(
             "oindex", (np.array([3, 1, 2]), np.array([0, 2])), (3, 2, 1), id="oindex-extra-axis"
         ),
+        # Each chunk's (1, 1, 1) piece broadcasts, so the chunked path used to
+        # accept this value while the sharded path rejected it.
+        pytest.param(
+            "oindex", (np.array([3, 1]), np.array([0, 2])), (2, 2, 1), id="oindex-trailing-axis"
+        ),
     ],
 )
 def test_set_selection_rejects_value_with_wrong_rank(
@@ -2527,26 +2532,22 @@ def test_set_selection_rejects_value_with_wrong_rank(
     shards: tuple[int, ...] | None,
     pipeline_path: str,
 ) -> None:
-    """These wrong-rank values are rejected on chunked and sharded arrays alike.
+    """These wrong-rank values are rejected on chunked and sharded arrays alike,
+    before any chunk is written.
 
-    The sharding codec re-derives an indexer from the selection it is handed
-    and ravels the value when it is the selection's broadcast shape minus
-    integer-indexed axes. The cases here pin that a matching element count
-    alone does not make the codec accept a value the chunked path rejects.
-    That is not a general law: storage layout can change which writes are
-    rejected. ``oindex[np.array([3, 1]), np.array([0, 2])]`` with a
-    ``(2, 2, 1)`` value is accepted on a chunked ``(4, 4)`` array with
-    ``(2, 2)`` chunks, because each chunk receives a ``(1, 1, 1)`` piece numpy
-    can broadcast, while the sharded array raises ``ValueError`` and numpy
-    rejects it outright. Only the rejection is asserted: a write that fails
-    inside the chunk merge may already have touched other chunks.
+    A matching element count does not make a value acceptable: the value must
+    broadcast to the selection's shape, as in numpy, whatever the storage
+    layout. The sharding codec re-derives an indexer from the selection it is
+    handed and ravels some values, so these cases pin that it never sees a
+    value the array level should have rejected.
     """
     a = np.zeros((4, 4), dtype=np.int32)
     value = np.arange(np.prod(value_shape), dtype=np.int32).reshape(value_shape)
     with zarr.config.set({"codec_pipeline.path": pipeline_path}):
         z = zarr_array_from_numpy_array(store, a, chunk_shape=(2, 2), shards=shards)
-        with pytest.raises(ValueError, match="Attempting to set|shape mismatch"):
+        with pytest.raises(ValueError, match="Attempting to set|could not broadcast"):
             getattr(z, kind)[selection] = value
+        assert_array_equal(z[:], a)
 
 
 def test_iter_chunk_regions():
