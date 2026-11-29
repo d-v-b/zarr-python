@@ -5820,6 +5820,10 @@ def _broadcast_to_selection(value: NDBuffer, shape: tuple[int, ...]) -> NDBuffer
     truncated or repeated data.
     """
     array = value.as_ndarray_like()
+    if isinstance(array, np.ndarray) or not hasattr(array, "reshape"):
+        # Host values only: a subclass such as `np.matrix` cannot change rank,
+        # and a duck array such as `xarray.DataArray` cannot reshape.
+        array = cast("NDArrayLike", np.asarray(array))
     if array.size == 1:
         array = array.reshape(())
     else:
@@ -5905,9 +5909,7 @@ async def _set_selection(
     # to an NDBuffer (or subclass). From this point onwards, we only pass
     # Buffer and NDBuffer between components.
     value_buffer = prototype.nd_buffer.from_ndarray_like(value)
-    # A 0-d selection (one element) is left to NumPy's scalar assignment, which
-    # validates the value itself.
-    if indexer.shape != () and value_buffer.shape not in ((), indexer.shape):
+    if value_buffer.shape not in ((), indexer.shape):
         value_buffer = _broadcast_to_selection(value_buffer, indexer.shape)
 
     # Determine memory order

@@ -2882,9 +2882,14 @@ def test_set_selection_broadcasts_value(
         (slice(None), (3,)),
         (slice(None), (5,)),
         (slice(None), (0,)),
-        (slice(None), (2, 6)),
-        (slice(None), (2, 4, 6)),
+        (slice(None), (2, 7)),
+        (slice(None), (2, 5, 7)),
         ((slice(None), slice(0, 4)), (4, 3)),
+        # One element in the size-1 edge chunk: a chunk-shaped value was stored
+        # as the whole chunk.
+        ((4, 6), (2, 3)),
+        # An empty selection still needs a value that broadcasts to it.
+        (slice(0, 0), (3,)),
     ],
 )
 def test_set_selection_rejects_value_that_does_not_broadcast(
@@ -2894,15 +2899,52 @@ def test_set_selection_rejects_value_that_does_not_broadcast(
     A value that does not broadcast to the selection is rejected before any
     chunk is written.
     """
-    arr = zarr.create_array({}, shape=(4, 6), chunks=(2, 3), dtype="int64")
-    initial = np.arange(24).reshape(4, 6)
+    arr = zarr.create_array({}, shape=(5, 7), chunks=(2, 3), dtype="int64")
+    initial = np.arange(35).reshape(5, 7)
     arr[:] = initial
     value = np.ones(value_shape, dtype="int64")
-    with pytest.raises(ValueError, match="could not broadcast input array from shape"):
-        np.zeros((4, 6))[selection] = value
+    with pytest.raises(ValueError):
+        np.zeros((5, 7))[selection] = value
     with pytest.raises(
         ValueError,
         match=re.escape(f"could not broadcast input array from shape {value_shape}"),
     ):
         arr[selection] = value
     assert_array_equal(arr[:], initial)
+
+
+class _DuckArrayWithoutReshape:
+    """An array-like with `shape` and `dtype` but no `reshape`, like `xarray.DataArray`."""
+
+    def __init__(self, data: np.ndarray[Any, Any]) -> None:
+        self._data = data
+        self.shape = data.shape
+        self.dtype = data.dtype
+        self.size = data.size
+        self.ndim = data.ndim
+
+    def __array__(self, dtype: Any = None, copy: bool | None = None) -> np.ndarray[Any, Any]:
+        return np.asarray(self._data, dtype=dtype)
+
+    def __getitem__(self, key: Any) -> np.ndarray[Any, Any]:
+        return self._data[key]
+
+
+@pytest.mark.parametrize("kind", ["matrix", "duck"])
+@pytest.mark.parametrize("data", [np.array([[0, 1, 2]]), np.array([[5]])], ids=["row", "one"])
+def test_set_selection_broadcasts_array_like(kind: str, data: np.ndarray[Any, Any]) -> None:
+    """
+    Values that cannot be reshaped to drop leading axes themselves, an
+    `np.matrix` (always 2-D) or a duck array without `reshape`, broadcast as
+    their NumPy equivalent.
+    """
+    if kind == "matrix":
+        with pytest.warns(PendingDeprecationWarning):
+            value: Any = np.matrix(data)
+    else:
+        value = _DuckArrayWithoutReshape(data)
+    arr = zarr.create_array({}, shape=(2, 6), chunks=(1, 2), dtype="int64")
+    expected = np.zeros((2, 6), dtype="int64")
+    expected[1, 0:3] = data
+    arr[1, 0:3] = value
+    assert_array_equal(arr[:], expected)
