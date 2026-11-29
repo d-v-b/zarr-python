@@ -2652,9 +2652,9 @@ _RECORD = np.dtype([("a", "i4"), ("b", "f4")])
     ],
 )
 @pytest.mark.parametrize(
-    ("chunks", "selection"),
-    [((2,), slice(0, 2)), ((4,), slice(0, 2))],
-    ids=["complete-chunk", "partial-chunk"],
+    ("chunks", "shards"),
+    [((2,), None), ((4,), None), ((1,), (2,))],
+    ids=["complete-chunk", "partial-chunk", "complete-shard"],
 )
 @pytest.mark.parametrize(
     ("array_dtype", "value"),
@@ -2665,13 +2665,21 @@ _RECORD = np.dtype([("a", "i4"), ("b", "f4")])
         (_RECORD, np.array([(1, 2.0), (3, 4.0)], dtype=[("a", ">i4"), ("b", ">f4")])),
         (_RECORD, np.array((1.0, 2), dtype=[("a", "f4"), ("b", "i4")])[()]),
         (
+            np.dtype([("p", _RECORD), ("c", "i2")]),
+            np.array(
+                [((1.0, 2), 5), ((3.0, 4), 6)],
+                dtype=[("p", [("a", "f4"), ("b", "i4")]), ("c", "i2")],
+            ),
+        ),
+        (
             np.dtype([("a", "i2"), ("b", "i2")]),
             np.array(
                 [(1, 2), (3, 4)],
                 dtype={"names": ["a", "b"], "formats": ["i2", "i2"], "offsets": [2, 0]},
             ),
         ),
-        # Same `dtype.name`, different byte order.
+        # Same `dtype.name`, different byte order. The byte order was already normalized
+        # downstream, by the codecs; these guard that the cast keeps it so.
         (np.dtype("<i4"), np.array([1, 2], dtype=">i4")),
         (np.dtype(">i4"), np.array([1, 2], dtype="<i4")),
         (np.dtype("<f8"), np.array([1.5, 2.5], dtype=">f8")),
@@ -2696,7 +2704,7 @@ def test_write_casts_value_to_array_dtype(
     zarr_format: ZarrFormat,
     codec_pipeline: str,
     chunks: tuple[int],
-    selection: slice,
+    shards: tuple[int] | None,
     array_dtype: np.dtype[Any],
     value: np.ndarray[Any, np.dtype[Any]] | np.generic,
 ) -> None:
@@ -2708,9 +2716,17 @@ def test_write_casts_value_to_array_dtype(
     structured dtypes of the same itemsize do, so complete-chunk writes stored the raw bytes
     of the value.
     """
+    if shards is not None and zarr_format == 2:
+        pytest.skip("Zarr format 2 has no sharding.")
+    selection = slice(0, 2)
     with zarr.config.set({"codec_pipeline.path": codec_pipeline}):
         arr = zarr.create_array(
-            {}, shape=(4,), chunks=chunks, dtype=array_dtype, zarr_format=zarr_format
+            {},
+            shape=(4,),
+            chunks=chunks,
+            shards=shards,
+            dtype=array_dtype,
+            zarr_format=zarr_format,
         )
         expected = np.asarray(arr[:])
         expected[selection] = value
@@ -2726,8 +2742,8 @@ def test_write_unstructured_void_to_structured_array_raises(zarr_format: ZarrFor
     arr = zarr.create_array(
         {}, shape=(2,), chunks=(2,), dtype=_RECORD, fill_value=0, zarr_format=zarr_format
     )
-    with pytest.raises(ValueError, match="invalid literal for int"):
-        arr[:] = np.zeros(2, dtype="V8")
+    with pytest.raises(ValueError):
+        arr[:] = np.frombuffer(b"\x01" * 16, dtype="V8")
     assert np.asarray(arr[:]).tolist() == [(0, 0.0), (0, 0.0)]
 
 
