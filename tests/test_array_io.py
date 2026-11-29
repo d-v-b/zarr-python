@@ -13,7 +13,7 @@ import pytest
 import zarr
 from zarr.core.array import ArrayIO, AsyncArray, AsyncArrayIO, _fitted_data
 from zarr.core.sync import SyncContext, sync
-from zarr.errors import MetadataRepairRequiredError, ZarrUserWarning
+from zarr.errors import ChunkNotFoundError, MetadataRepairRequiredError, ZarrUserWarning
 from zarr.storage import LocalStore, MemoryStore, StorePath
 
 if TYPE_CHECKING:
@@ -225,6 +225,33 @@ def test_write_data_is_checked_not_broadcast() -> None:
     region: the write casts it once, and sharding keeps its fast path for scalars."""
     data = np.array(2.0)
     assert _fitted_data(data, np.dtype("int64"), (10**12,)) is data
+
+
+def test_runtime_choices_are_made_per_call() -> None:
+    """Whether an all-fill-value chunk is stored, and whether a missing chunk reads as
+    the fill value, are chosen by each call, whatever the array the value was taken
+    from was configured with; data reads in C order."""
+    store = MemoryStore()
+    array = zarr.create_array(
+        store,
+        name="a",
+        shape=(2, 4),
+        chunks=(2, 2),
+        dtype="int8",
+        config={"write_empty_chunks": True, "read_missing_chunks": False, "order": "F"},
+    )
+    io = ArrayIO.of(array)
+
+    io[:, 0:2] = 0
+    io.store_array_subset((slice(None), slice(2, 4)), 0, store_empty_chunks=True)
+
+    assert sorted(key for key in sync(_keys(store)) if key.startswith("a/c")) == ["a/c/0/1"]
+    assert cast("np.ndarray[Any, Any]", io[:]).flags.c_contiguous
+    io.erase_chunk([0, 1])
+    with pytest.raises(ChunkNotFoundError):
+        io.retrieve_array_subset(slice(None), read_missing_chunks=False)
+    with pytest.raises(ChunkNotFoundError):
+        io.retrieve_chunk([0, 0], read_missing_chunks=False)
 
 
 def test_store_array_subset_refuses_data_that_does_not_fit() -> None:

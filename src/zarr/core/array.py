@@ -1949,8 +1949,18 @@ def _snapshot(metadata: ArrayMetadata) -> ArrayMetadata:
 
 
 _ARRAY_IO_CONFIG: Final = ArrayConfig(order="C", write_empty_chunks=False)
-"""The runtime configuration of an `AsyncArrayIO` that is not made from an array: fixed,
-not read from the global configuration."""
+"""The runtime configuration `AsyncArrayIO`'s public reads and writes start from: fixed,
+not read from the global configuration. Each operation sets its own choices on it."""
+
+
+def _read_config(read_missing_chunks: bool) -> ArrayConfig:
+    """The configuration of one public read."""
+    return replace(_ARRAY_IO_CONFIG, read_missing_chunks=read_missing_chunks)
+
+
+def _write_config(store_empty_chunks: bool) -> ArrayConfig:
+    """The configuration of one public write."""
+    return replace(_ARRAY_IO_CONFIG, write_empty_chunks=store_empty_chunks)
 
 
 def _fitted_data(data: npt.ArrayLike, dtype: TBaseDType, shape: tuple[int, ...]) -> Any:
@@ -2005,6 +2015,10 @@ class AsyncArrayIO:
     repaired metadata and `needs_repair` is true; storing chunks raises
     `MetadataRepairRequiredError` until `store_metadata` has stored the repaired
     metadata.
+
+    Runtime choices belong to the operation, not the value: a read takes
+    `read_missing_chunks`, a write takes `store_empty_chunks`. Data is returned in C
+    order, except that a Zarr format 2 array keeps the order its metadata declares.
     """
 
     _metadata: ArrayMetadata
@@ -2271,12 +2285,23 @@ class AsyncArrayIO:
             await concurrent_foreach(iter(keys), _delete_chunk, min(limit, len(keys)))
 
     async def retrieve_array_subset(
-        self, selection: BasicSelection, /, *, prototype: BufferPrototype | None = None
+        self,
+        selection: BasicSelection,
+        /,
+        *,
+        read_missing_chunks: bool = True,
+        prototype: BufferPrototype | None = None,
     ) -> NDArrayLikeOrScalar:
-        """The values at `selection`, by NumPy basic indexing."""
+        """The values at `selection`, by NumPy basic indexing.
+
+        A chunk missing from the store reads as the fill value; with
+        `read_missing_chunks=False`, it raises `ChunkNotFoundError` instead, for data
+        known to be complete that is read over a connection that can fail."""
         indexer = BasicIndexer(selection, shape=self._metadata.shape, chunk_grid=self._chunk_grid)
         return await self._get_selection(
-            indexer, prototype=default_buffer_prototype() if prototype is None else prototype
+            indexer,
+            prototype=default_buffer_prototype() if prototype is None else prototype,
+            config=_read_config(read_missing_chunks),
         )
 
     async def store_array_subset(
@@ -2285,32 +2310,44 @@ class AsyncArrayIO:
         data: npt.ArrayLike,
         /,
         *,
+        store_empty_chunks: bool = False,
         prototype: BufferPrototype | None = None,
     ) -> None:
         """Write `data` at `selection`, by NumPy basic indexing.
 
-        Raises `ValueError` if `data` does not broadcast to the selected region, and
-        `MetadataRepairRequiredError` while `needs_repair` is true; nothing is written
-        when it raises. Values are cast to the array's data type as NumPy casts them."""
+        A chunk left holding only the fill value is deleted from the store, unless
+        `store_empty_chunks`. Raises `ValueError` if `data` does not broadcast to the
+        selected region, and `MetadataRepairRequiredError` while `needs_repair` is true;
+        nothing is written when it raises. Values are cast to the array's data type as
+        NumPy casts them."""
         indexer = BasicIndexer(selection, shape=self._metadata.shape, chunk_grid=self._chunk_grid)
         await self._set_selection(
             indexer,
             _fitted_data(data, self.dtype, indexer.shape),
             prototype=default_buffer_prototype() if prototype is None else prototype,
+            config=_write_config(store_empty_chunks),
         )
 
     async def retrieve_chunk(
-        self, chunk_indices: Iterable[int], /, *, prototype: BufferPrototype | None = None
+        self,
+        chunk_indices: Iterable[int],
+        /,
+        *,
+        read_missing_chunks: bool = True,
+        prototype: BufferPrototype | None = None,
     ) -> NDArrayLikeOrScalar:
         """The decoded values of the chunk at `chunk_indices`, within the array: a chunk
-        at the array's edge gives only the part inside the array's shape."""
+        at the array's edge gives only the part inside the array's shape. A missing
+        chunk is handled as `retrieve_array_subset` handles it."""
         indexer = BlockIndexer(
             self._chunk_indices(chunk_indices, in_grid=True),
             self._metadata.shape,
             self._chunk_grid,
         )
         return await self._get_selection(
-            indexer, prototype=default_buffer_prototype() if prototype is None else prototype
+            indexer,
+            prototype=default_buffer_prototype() if prototype is None else prototype,
+            config=_read_config(read_missing_chunks),
         )
 
     async def store_chunk(
@@ -2319,11 +2356,13 @@ class AsyncArrayIO:
         data: npt.ArrayLike,
         /,
         *,
+        store_empty_chunks: bool = False,
         prototype: BufferPrototype | None = None,
     ) -> None:
         """Encode `data` as the chunk at `chunk_indices` and write it. For a chunk at
         the array's edge, `data` covers only the part inside the array's shape, as
-        `retrieve_chunk` gives it. Raises as `store_array_subset` does."""
+        `retrieve_chunk` gives it. `store_empty_chunks` and errors are as for
+        `store_array_subset`."""
         indexer = BlockIndexer(
             self._chunk_indices(chunk_indices, in_grid=True),
             self._metadata.shape,
@@ -2333,6 +2372,7 @@ class AsyncArrayIO:
             indexer,
             _fitted_data(data, self.dtype, indexer.shape),
             prototype=default_buffer_prototype() if prototype is None else prototype,
+            config=_write_config(store_empty_chunks),
         )
 
     async def __getitem__(self, selection: BasicSelection, /) -> NDArrayLikeOrScalar:
@@ -2346,12 +2386,14 @@ class AsyncArrayIO:
         prototype: BufferPrototype,
         out: NDBuffer | None = None,
         fields: Fields | None = None,
+        config: ArrayConfig | None = None,
     ) -> NDArrayLikeOrScalar:
+        """Read through the codec pipeline, with `config` or, for `AsyncArray`, its own."""
         return await _get_selection(
             self._store_path,
             self._metadata,
             self._codec_pipeline,
-            self._config,
+            self._config if config is None else config,
             self._chunk_grid,
             indexer,
             prototype=prototype,
@@ -2366,6 +2408,7 @@ class AsyncArrayIO:
         *,
         prototype: BufferPrototype,
         fields: Fields | None = None,
+        config: ArrayConfig | None = None,
     ) -> None:
         """`_write_selection`, refused while `needs_repair` is true."""
         if product(indexer.shape) > 0 and self._needs_repair:
@@ -2375,7 +2418,9 @@ class AsyncArrayIO:
                 "`store_metadata()` and write through the value it returns. Nothing was "
                 "written."
             )
-        await self._write_selection(indexer, value, prototype=prototype, fields=fields)
+        await self._write_selection(
+            indexer, value, prototype=prototype, fields=fields, config=config
+        )
 
     async def _write_selection(
         self,
@@ -2384,14 +2429,16 @@ class AsyncArrayIO:
         *,
         prototype: BufferPrototype,
         fields: Fields | None = None,
+        config: ArrayConfig | None = None,
     ) -> None:
         """Write without the check against a repair that has not been stored, for a
-        caller that applies its own repair policy first (`AsyncArray`)."""
+        caller that applies its own repair policy first (`AsyncArray`), with `config`
+        or the value's own."""
         await _set_selection(
             self._store_path,
             self._metadata,
             self._codec_pipeline,
-            self._config,
+            self._config if config is None else config,
             self._chunk_grid,
             indexer,
             value,
@@ -2594,10 +2641,19 @@ class ArrayIO:
         self._run(self._async_io.erase_chunks(chunk_indices))
 
     def retrieve_array_subset(
-        self, selection: BasicSelection, /, *, prototype: BufferPrototype | None = None
+        self,
+        selection: BasicSelection,
+        /,
+        *,
+        read_missing_chunks: bool = True,
+        prototype: BufferPrototype | None = None,
     ) -> NDArrayLikeOrScalar:
         """See `AsyncArrayIO.retrieve_array_subset`."""
-        return self._run(self._async_io.retrieve_array_subset(selection, prototype=prototype))
+        return self._run(
+            self._async_io.retrieve_array_subset(
+                selection, read_missing_chunks=read_missing_chunks, prototype=prototype
+            )
+        )
 
     def store_array_subset(
         self,
@@ -2605,16 +2661,30 @@ class ArrayIO:
         data: npt.ArrayLike,
         /,
         *,
+        store_empty_chunks: bool = False,
         prototype: BufferPrototype | None = None,
     ) -> None:
         """See `AsyncArrayIO.store_array_subset`."""
-        self._run(self._async_io.store_array_subset(selection, data, prototype=prototype))
+        self._run(
+            self._async_io.store_array_subset(
+                selection, data, store_empty_chunks=store_empty_chunks, prototype=prototype
+            )
+        )
 
     def retrieve_chunk(
-        self, chunk_indices: Iterable[int], /, *, prototype: BufferPrototype | None = None
+        self,
+        chunk_indices: Iterable[int],
+        /,
+        *,
+        read_missing_chunks: bool = True,
+        prototype: BufferPrototype | None = None,
     ) -> NDArrayLikeOrScalar:
         """See `AsyncArrayIO.retrieve_chunk`."""
-        return self._run(self._async_io.retrieve_chunk(chunk_indices, prototype=prototype))
+        return self._run(
+            self._async_io.retrieve_chunk(
+                chunk_indices, read_missing_chunks=read_missing_chunks, prototype=prototype
+            )
+        )
 
     def store_chunk(
         self,
@@ -2622,10 +2692,15 @@ class ArrayIO:
         data: npt.ArrayLike,
         /,
         *,
+        store_empty_chunks: bool = False,
         prototype: BufferPrototype | None = None,
     ) -> None:
         """See `AsyncArrayIO.store_chunk`."""
-        self._run(self._async_io.store_chunk(chunk_indices, data, prototype=prototype))
+        self._run(
+            self._async_io.store_chunk(
+                chunk_indices, data, store_empty_chunks=store_empty_chunks, prototype=prototype
+            )
+        )
 
     def __getitem__(self, selection: BasicSelection, /) -> NDArrayLikeOrScalar:
         """`retrieve_array_subset(selection)`."""
