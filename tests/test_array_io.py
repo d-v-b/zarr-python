@@ -1,4 +1,4 @@
-"""`AsyncArrayIO` and `ArrayIO`: an array as a value, read and written explicitly."""
+"""`AsyncZarrArrayIO` and `ZarrArrayIO`: an array as a value, read and written explicitly."""
 
 from __future__ import annotations
 
@@ -9,9 +9,11 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 import numpy as np
 import pytest
+from typing_extensions import CapsuleType
 
 import zarr
-from zarr.core.array import ArrayIO, AsyncArray, AsyncArrayIO, _fitted_data
+from zarr.abc.array_io import ArrayIO, ArrayResult, AsyncArrayIO, SupportsDLPack
+from zarr.core.array import AsyncArray, AsyncZarrArrayIO, ZarrArrayIO, _fitted_data
 from zarr.core.sync import SyncContext, sync
 from zarr.errors import ChunkNotFoundError, MetadataRepairRequiredError, ZarrUserWarning
 from zarr.storage import LocalStore, MemoryStore, StorePath
@@ -49,7 +51,7 @@ def test_array_io_reads_writes_and_changes_metadata(
     on_calling_thread: bool,
     calling_thread_runner: asyncio.Runner,
 ) -> None:
-    """An `ArrayIO` reads and writes through the runner its context holds. Metadata
+    """An `ZarrArrayIO` reads and writes through the runner its context holds. Metadata
     changes return new values and store nothing until `store_metadata`; the values they
     were made from, and the array a value was made from, are left as they were.
     `with_attrs` replaces the attributes, and no attribute dict a value takes in or hands
@@ -67,13 +69,13 @@ def test_array_io_reads_writes_and_changes_metadata(
     runner = _CountingRunner(calling_thread_runner if on_calling_thread else None)
     context = SyncContext(runner=runner)
     if made_by == "open":
-        io = ArrayIO.open(store, "a", context=context)
+        io = ZarrArrayIO.open(store, "a", context=context)
     elif made_by == "from_metadata":
-        io = ArrayIO.from_metadata(array.metadata, store, "a", context=context)
+        io = ZarrArrayIO.from_metadata(array.metadata, store, "a", context=context)
     elif made_by == "of":
-        io = ArrayIO.of(array, context=context)
+        io = ZarrArrayIO.of(array, context=context)
     else:
-        io = ArrayIO.of(array.async_array, context=context)
+        io = ZarrArrayIO.of(array.async_array, context=context)
     array.attrs["late"] = 1
     cast("list[int]", io.attrs["n"]).append(2)
     cast("list[int]", cast("dict[str, Any]", io.metadata["attributes"])["n"]).append(3)
@@ -98,11 +100,11 @@ def test_array_io_reads_writes_and_changes_metadata(
 
 
 async def test_async_array_io_reads_and_writes() -> None:
-    """`AsyncArrayIO` opens, reads and writes an array asynchronously, and `as_sync` and
-    `as_async` move between it and `ArrayIO`."""
+    """`AsyncZarrArrayIO` opens, reads and writes an array asynchronously, and `as_sync` and
+    `as_async` move between it and `ZarrArrayIO`."""
     store = MemoryStore()
     zarr.create_array(store, name="a", shape=(4,), chunks=(2,), dtype="int64")
-    io = await AsyncArrayIO.open(store, "a")
+    io = await AsyncZarrArrayIO.open(store, "a")
 
     await io.store_array_subset(slice(None), np.arange(4))
 
@@ -110,9 +112,9 @@ async def test_async_array_io_reads_and_writes() -> None:
     np.testing.assert_array_equal(await io.retrieve_chunk([1]), [2, 3])
     assert io.as_sync(context=SyncContext()).as_async() is io
     assert repr(io.as_sync(context=SyncContext())) == repr(io).replace(
-        "<AsyncArrayIO ", "<ArrayIO ", 1
+        "<AsyncZarrArrayIO ", "<ZarrArrayIO ", 1
     )
-    assert repr(io) == f"<AsyncArrayIO {StorePath(store, 'a')} shape=(4,) dtype=int64>"
+    assert repr(io) == f"<AsyncZarrArrayIO {StorePath(store, 'a')} shape=(4,) dtype=int64>"
 
 
 @pytest.mark.parametrize("zarr_format", [2, 3])
@@ -122,7 +124,7 @@ def test_store_metadata_stores_the_repair(tmp_path: Path, zarr_format: Literal[2
     path = tmp_path / "legacy.zarr"
     _legacy_array(path, zarr_format)
     with pytest.warns(ZarrUserWarning, match="is read as"):
-        io = ArrayIO.open(LocalStore(path))
+        io = ZarrArrayIO.open(LocalStore(path))
 
     repaired = io.store_metadata()
     repaired[:] = [1, 2, 3]
@@ -141,7 +143,7 @@ def test_chunks_are_refused_until_the_repair_is_stored(
     path = tmp_path / "legacy.zarr"
     _legacy_array(path, zarr_format)
     with pytest.warns(ZarrUserWarning, match="is read as"):
-        io = ArrayIO.open(LocalStore(path)).with_attrs({"a": 1})
+        io = ZarrArrayIO.open(LocalStore(path)).with_attrs({"a": 1})
     before = {p: p.read_bytes() for p in path.rglob("*") if p.is_file()}
 
     with pytest.raises(MetadataRepairRequiredError, match=r"store_metadata\(\)"):
@@ -169,7 +171,7 @@ def test_erase_deletes_chunks_and_metadata(zarr_format: Literal[2, 3], separator
         },
     )
     array[:] = np.arange(1, 7)
-    io = ArrayIO.of(array).with_shape((2,)).store_metadata()
+    io = ZarrArrayIO.of(array).with_shape((2,)).store_metadata()
 
     io.erase_chunks([[1], [2]])
     regrown = io.with_shape((6,))
@@ -187,8 +189,8 @@ def test_a_value_keeps_attributes_changed_where_it_came_from() -> None:
     store = MemoryStore()
     array = zarr.create_array(store, name="a", shape=(2,), dtype="int8", attributes={"n": [1]})
     document = array.metadata.to_dict()
-    taken = ArrayIO.of(array)
-    made = ArrayIO.from_metadata(MappingProxyType(document), store, "a")
+    taken = ZarrArrayIO.of(array)
+    made = ZarrArrayIO.from_metadata(MappingProxyType(document), store, "a")
 
     cast("list[int]", array.attrs["n"]).append(2)
     cast("list[int]", cast("dict[str, Any]", document["attributes"])["n"]).append(3)
@@ -202,8 +204,8 @@ def test_values_not_taken_from_an_array_ignore_the_global_configuration() -> Non
     store = MemoryStore()
     array = zarr.create_array(store, name="a", shape=(4,), chunks=(2,), dtype="int8")
     with zarr.config.set({"array.write_empty_chunks": True}):
-        opened = ArrayIO.open(store, "a")
-        made = ArrayIO.from_metadata(array.metadata, store, "a")
+        opened = ZarrArrayIO.open(store, "a")
+        made = ZarrArrayIO.from_metadata(array.metadata, store, "a")
     opened[0:2] = [0, 0]
     made[2:4] = [0, 0]
 
@@ -218,7 +220,7 @@ def test_values_not_taken_from_an_array_ignore_the_global_configuration() -> Non
 def test_store_array_subset_drops_leading_axes_of_length_one(data: Any) -> None:
     """Data with leading axes of length 1 beyond the region's writes as NumPy assignment
     writes it, across chunks."""
-    io = ArrayIO.of(zarr.create_array(MemoryStore(), shape=(4,), chunks=(2,), dtype="int64"))
+    io = ZarrArrayIO.of(zarr.create_array(MemoryStore(), shape=(4,), chunks=(2,), dtype="int64"))
     io[:] = data
     np.testing.assert_array_equal(io[:], [1, 2, 3, 4])
 
@@ -243,7 +245,7 @@ def test_runtime_choices_are_made_per_call() -> None:
         dtype="int8",
         config={"write_empty_chunks": True, "read_missing_chunks": False, "order": "F"},
     )
-    io = ArrayIO.of(array)
+    io = ZarrArrayIO.of(array)
 
     io[:, 0:2] = 0
     io.store_array_subset((slice(None), slice(2, 4)), 0, store_empty_chunks=True)
@@ -261,20 +263,126 @@ def test_runtime_choices_are_made_per_call() -> None:
         io.retrieve_chunk([0, 1], read_missing_chunks=False)
 
 
+class _DLPackOnly:
+    """An array that exports only through DLPack, as a PyTorch or JAX tensor can."""
+
+    def __init__(self, array: np.ndarray[Any, Any]) -> None:
+        self._array = array
+
+    def __dlpack__(
+        self,
+        *,
+        stream: int | None = None,
+        max_version: tuple[int, int] | None = None,
+        dl_device: tuple[int, int] | None = None,
+        copy: bool | None = None,
+    ) -> CapsuleType:
+        # NumPy 2.0 (the oldest NumPy supported) takes none of the keywords.
+        return self._array.__dlpack__()
+
+    def __dlpack_device__(self) -> tuple[int, int]:
+        return self._array.__dlpack_device__()
+
+
+def test_zarr_array_io_implements_the_interface() -> None:
+    """`ZarrArrayIO` and `AsyncZarrArrayIO` are `ArrayIO` and `AsyncArrayIO`: they
+    write data that exports only through DLPack, and read `ArrayResult`s, a selection
+    of only integers included (as a 0-d array), that export numeric data through
+    DLPack."""
+    array = zarr.create_array(MemoryStore(), shape=(4,), chunks=(2,), dtype="int64")
+    io: ArrayIO = ZarrArrayIO.of(array)
+    async_io: AsyncArrayIO = AsyncZarrArrayIO.of(array)
+
+    io[:] = _DLPackOnly(np.arange(4))
+    point = io[1]
+
+    assert isinstance(io, ArrayIO)
+    assert isinstance(async_io, AsyncArrayIO)
+    assert isinstance(point, ArrayResult)
+    assert np.asarray(point).shape == ()
+    numeric = io[:]
+    assert isinstance(numeric, SupportsDLPack)
+    np.testing.assert_array_equal(np.from_dlpack(numeric), [0, 1, 2, 3])
+
+
+class _ArrayWithoutDLPackExport:
+    """Data with `__array__` whose DLPack export fails, as a pyarrow array with nulls
+    or strings does; it has no `shape`."""
+
+    def __init__(self, values: list[float]) -> None:
+        self._values = values
+
+    def __array__(self, dtype: Any = None, copy: bool | None = None) -> np.ndarray[Any, Any]:
+        return np.asarray(self._values, dtype=dtype)
+
+    def __dlpack__(self, **kwargs: object) -> CapsuleType:
+        raise BufferError("cannot export through DLPack")
+
+    def __dlpack_device__(self) -> tuple[int, int]:
+        return (1, 0)
+
+
+class _DLPackOnlyOnDevice:
+    """Data that exports only through DLPack, from a device other than the host."""
+
+    def __dlpack__(self, **kwargs: object) -> CapsuleType:
+        raise AssertionError("not exported")
+
+    def __dlpack_device__(self) -> tuple[int, int]:
+        return (2, 0)
+
+
+@pytest.mark.parametrize(
+    ("dtype", "zarr_format", "value"),
+    [
+        (str, 3, "ab\x00"),
+        (str, 2, "ab\x00"),
+        (">i4", 2, 7),
+        ("int64", 3, 7),
+    ],
+)
+def test_integer_reads_keep_the_data_type(
+    dtype: str | type, zarr_format: Literal[2, 3], value: object
+) -> None:
+    """A selection of only integers reads as a 0-d array of the same data type a slice
+    reads as, with the value intact (a string keeps its trailing NULs); writes take
+    data with `__array__` as `Array` takes it, even when its DLPack export fails."""
+    array = zarr.create_array(
+        MemoryStore(), shape=(2,), chunks=(2,), dtype=dtype, zarr_format=zarr_format
+    )
+    io = ZarrArrayIO.of(array)
+    io[:] = np.asarray([value, value], dtype=np.asarray(array[:]).dtype)
+    floats = ZarrArrayIO.of(zarr.create_array(MemoryStore(), shape=(2,), dtype="float64"))
+    floats[:] = _ArrayWithoutDLPackExport([1.0, np.nan])
+
+    point = np.asarray(io[0])
+
+    assert point.shape == ()
+    assert point.dtype == np.asarray(io[0:1]).dtype
+    assert point.item() == value
+    np.testing.assert_array_equal(np.asarray(floats[:]), [1.0, np.nan])
+
+
+def test_store_array_subset_refuses_dlpack_only_data_off_the_host() -> None:
+    io = ZarrArrayIO.of(zarr.create_array(MemoryStore(), shape=(2,), dtype="float64"))
+    with pytest.raises(TypeError, match=r"must be in host memory; it is on DLPack device \(2, 0\)"):
+        io[:] = cast("Any", _DLPackOnlyOnDevice())
+
+
 def test_store_array_subset_refuses_data_that_does_not_fit() -> None:
-    io = ArrayIO.of(zarr.create_array(MemoryStore(), shape=(4,), chunks=(2,), dtype="int64"))
+    io = ZarrArrayIO.of(zarr.create_array(MemoryStore(), shape=(4,), chunks=(2,), dtype="int64"))
     with pytest.raises(ValueError, match=r"shape \(1, 3\) does not fit"):
         io[0:2] = [[5, 6, 7]]
 
 
 def test_store_array_subset_refuses_a_memoryview_that_does_not_fit() -> None:
-    io = ArrayIO.of(zarr.create_array(MemoryStore(), shape=(4,), chunks=(2,), dtype="int64"))
+    io = ZarrArrayIO.of(zarr.create_array(MemoryStore(), shape=(4,), chunks=(2,), dtype="int64"))
     with pytest.raises(ValueError, match=r"shape \(3,\) does not fit"):
         io[0:2] = memoryview(np.arange(3))
 
 
 def test_store_chunk_refuses_data_beyond_an_edge_chunk() -> None:
-    io = ArrayIO.of(zarr.create_array(MemoryStore(), shape=(5,), chunks=(2,), dtype="int64"))
+    io = ZarrArrayIO.of(zarr.create_array(MemoryStore(), shape=(5,), chunks=(2,), dtype="int64"))
     with pytest.raises(ValueError, match="does not fit"):
         io.store_chunk([2], [1, 2])
 
@@ -295,7 +403,7 @@ def test_store_array_subset_writes_what_array_writes(dtype: Any, selection: Any,
     """`store_array_subset` writes every value `Array` writes for the same selection,
     structured records included, and stores the same result."""
     io_store, array_store = MemoryStore(), MemoryStore()
-    io = ArrayIO.of(zarr.create_array(io_store, shape=(4,), chunks=(2,), dtype=dtype))
+    io = ZarrArrayIO.of(zarr.create_array(io_store, shape=(4,), chunks=(2,), dtype=dtype))
     array = zarr.create_array(array_store, shape=(4,), chunks=(2,), dtype=dtype)
 
     io[selection] = data
@@ -305,52 +413,52 @@ def test_store_array_subset_writes_what_array_writes(dtype: Any, selection: Any,
 
 
 def test_store_array_subset_refuses_an_out_of_range_number() -> None:
-    io = ArrayIO.of(zarr.create_array(MemoryStore(), shape=(3,), chunks=(3,), dtype="uint8"))
+    io = ZarrArrayIO.of(zarr.create_array(MemoryStore(), shape=(3,), chunks=(3,), dtype="uint8"))
     with pytest.raises(OverflowError):
         io[:] = [1, 300, 2]
 
 
 def test_chunk_indices_must_be_non_negative() -> None:
-    io = ArrayIO.of(zarr.create_array(MemoryStore(), shape=(4,), chunks=(2,), dtype="int64"))
+    io = ZarrArrayIO.of(zarr.create_array(MemoryStore(), shape=(4,), chunks=(2,), dtype="int64"))
     with pytest.raises(ValueError, match="non-negative"):
         io.erase_chunk([-1])
 
 
 def test_chunk_indices_need_one_index_for_each_dimension() -> None:
-    io = ArrayIO.of(zarr.create_array(MemoryStore(), shape=(4,), chunks=(2,), dtype="int64"))
+    io = ZarrArrayIO.of(zarr.create_array(MemoryStore(), shape=(4,), chunks=(2,), dtype="int64"))
     with pytest.raises(ValueError, match="one index for each"):
         io.erase_chunk([])
 
 
 def test_chunk_indices_are_not_booleans() -> None:
-    io = ArrayIO.of(zarr.create_array(MemoryStore(), shape=(4,), chunks=(2,), dtype="int64"))
+    io = ZarrArrayIO.of(zarr.create_array(MemoryStore(), shape=(4,), chunks=(2,), dtype="int64"))
     with pytest.raises(TypeError, match="not booleans"):
         io.retrieve_chunk([True])
 
 
 def test_chunk_indices_may_be_any_iterable() -> None:
-    io = ArrayIO.of(zarr.create_array(MemoryStore(), shape=(4,), chunks=(2,), dtype="int64"))
+    io = ZarrArrayIO.of(zarr.create_array(MemoryStore(), shape=(4,), chunks=(2,), dtype="int64"))
     io.store_chunk((index for index in (1,)), [7, 8])
     np.testing.assert_array_equal(io.retrieve_chunk(iter([1])), [7, 8])
 
 
 def test_chunk_reads_need_indices_inside_the_chunk_grid() -> None:
-    io = ArrayIO.of(zarr.create_array(MemoryStore(), shape=(4,), chunks=(2,), dtype="int64"))
+    io = ZarrArrayIO.of(zarr.create_array(MemoryStore(), shape=(4,), chunks=(2,), dtype="int64"))
     with pytest.raises(IndexError, match="outside the chunk grid"):
         io.retrieve_chunk([2])
 
 
 def test_array_io_is_made_only_by_its_constructors() -> None:
-    with pytest.raises(TypeError, match="AsyncArrayIO.open"):
-        AsyncArrayIO()
-    with pytest.raises(TypeError, match="ArrayIO.open"):
-        ArrayIO()
+    with pytest.raises(TypeError, match="AsyncZarrArrayIO.open"):
+        AsyncZarrArrayIO()
+    with pytest.raises(TypeError, match="ZarrArrayIO.open"):
+        ZarrArrayIO()
 
 
 def test_with_shape_rejects_another_number_of_dimensions() -> None:
     array = zarr.create_array(MemoryStore(), shape=(4,), chunks=(2,), dtype="int64")
     with pytest.raises(ValueError, match="same number of dimensions"):
-        AsyncArrayIO.of(array).with_shape((4, 4))
+        AsyncZarrArrayIO.of(array).with_shape((4, 4))
 
 
 class _HookedAsyncArray(AsyncArray[Any]):
