@@ -244,14 +244,18 @@ def test_runtime_choices_are_made_per_call() -> None:
 
     io[:, 0:2] = 0
     io.store_array_subset((slice(None), slice(2, 4)), 0, store_empty_chunks=True)
+    stored = sorted(key for key in sync(_keys(store)) if key.startswith("a/c"))
+    io.store_chunk([0, 0], np.zeros((2, 2)), store_empty_chunks=True)
+    io.store_chunk([0, 1], np.zeros((2, 2)))
+    restored = sorted(key for key in sync(_keys(store)) if key.startswith("a/c"))
 
-    assert sorted(key for key in sync(_keys(store)) if key.startswith("a/c")) == ["a/c/0/1"]
+    assert (stored, restored) == (["a/c/0/1"], ["a/c/0/0"])
     assert cast("np.ndarray[Any, Any]", io[:]).flags.c_contiguous
-    io.erase_chunk([0, 1])
+    np.testing.assert_array_equal(io.retrieve_chunk([0, 1]), np.zeros((2, 2)))
     with pytest.raises(ChunkNotFoundError):
         io.retrieve_array_subset(slice(None), read_missing_chunks=False)
     with pytest.raises(ChunkNotFoundError):
-        io.retrieve_chunk([0, 0], read_missing_chunks=False)
+        io.retrieve_chunk([0, 1], read_missing_chunks=False)
 
 
 def test_store_array_subset_refuses_data_that_does_not_fit() -> None:

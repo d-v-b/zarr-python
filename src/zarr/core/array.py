@@ -1479,7 +1479,7 @@ class AsyncArray[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         fields: Fields | None = None,
     ) -> NDArrayLikeOrScalar:
         return await AsyncArrayIO._of(self)._get_selection(
-            indexer, prototype=prototype, out=out, fields=fields
+            indexer, prototype=prototype, out=out, fields=fields, config=self.config
         )
 
     async def getitem(
@@ -1663,7 +1663,7 @@ class AsyncArray[T_ArrayMetadata: (ArrayV2Metadata, ArrayV3Metadata)]:
         # `_store_repaired_document` is this array's repair policy, which a subclass may
         # override, so the write is not checked against the repair a second time.
         return await AsyncArrayIO._of(self)._write_selection(
-            indexer, value, prototype=prototype, fields=fields
+            indexer, value, prototype=prototype, fields=fields, config=self.config
         )
 
     async def setitem(
@@ -2023,7 +2023,6 @@ class AsyncArrayIO:
 
     _metadata: ArrayMetadata
     _store_path: StorePath
-    _config: ArrayConfig
     _codec_pipeline: CodecPipeline
     _chunk_grid: ChunkGrid
     _needs_repair: bool
@@ -2039,7 +2038,6 @@ class AsyncArrayIO:
         cls,
         metadata: ArrayMetadata,
         store_path: StorePath,
-        config: ArrayConfig,
         codec_pipeline: CodecPipeline,
         chunk_grid: ChunkGrid,
         needs_repair: bool,
@@ -2047,7 +2045,6 @@ class AsyncArrayIO:
         io = object.__new__(cls)
         object.__setattr__(io, "_metadata", metadata)
         object.__setattr__(io, "_store_path", store_path)
-        object.__setattr__(io, "_config", config)
         object.__setattr__(io, "_codec_pipeline", codec_pipeline)
         object.__setattr__(io, "_chunk_grid", chunk_grid)
         object.__setattr__(io, "_needs_repair", needs_repair)
@@ -2063,7 +2060,6 @@ class AsyncArrayIO:
         return cls._from_parts(
             parsed,
             store_path,
-            _ARRAY_IO_CONFIG,
             create_codec_pipeline(metadata=parsed, store=store_path.store),
             ChunkGrid.from_metadata(parsed),
             parsed._stored_document is not None,
@@ -2114,7 +2110,6 @@ class AsyncArrayIO:
         return cls._from_parts(
             metadata,
             source.store_path,
-            source.config,
             source.codec_pipeline,
             source._chunk_grid,
             metadata._stored_document is not None,
@@ -2127,7 +2122,6 @@ class AsyncArrayIO:
         return cls._from_parts(
             array.metadata,
             array.store_path,
-            array.config,
             array.codec_pipeline,
             array._chunk_grid,
             array.metadata._stored_document is not None,
@@ -2202,7 +2196,6 @@ class AsyncArrayIO:
         return AsyncArrayIO._from_parts(
             new_metadata,
             self._store_path,
-            self._config,
             self._codec_pipeline,
             ChunkGrid.from_metadata(new_metadata),
             self._needs_repair,
@@ -2215,7 +2208,6 @@ class AsyncArrayIO:
         return AsyncArrayIO._from_parts(
             self._metadata.update_attributes(copy.deepcopy(dict(attrs))),
             self._store_path,
-            self._config,
             self._codec_pipeline,
             self._chunk_grid,
             self._needs_repair,
@@ -2229,7 +2221,6 @@ class AsyncArrayIO:
         return AsyncArrayIO._from_parts(
             self._metadata,
             self._store_path,
-            self._config,
             self._codec_pipeline,
             self._chunk_grid,
             False,
@@ -2386,14 +2377,15 @@ class AsyncArrayIO:
         prototype: BufferPrototype,
         out: NDBuffer | None = None,
         fields: Fields | None = None,
-        config: ArrayConfig | None = None,
+        config: ArrayConfig,
     ) -> NDArrayLikeOrScalar:
-        """Read through the codec pipeline, with `config` or, for `AsyncArray`, its own."""
+        """Read through the codec pipeline with the runtime configuration `config`: a
+        public read's, or an `AsyncArray`'s own."""
         return await _get_selection(
             self._store_path,
             self._metadata,
             self._codec_pipeline,
-            self._config if config is None else config,
+            config,
             self._chunk_grid,
             indexer,
             prototype=prototype,
@@ -2408,7 +2400,7 @@ class AsyncArrayIO:
         *,
         prototype: BufferPrototype,
         fields: Fields | None = None,
-        config: ArrayConfig | None = None,
+        config: ArrayConfig,
     ) -> None:
         """`_write_selection`, refused while `needs_repair` is true."""
         if product(indexer.shape) > 0 and self._needs_repair:
@@ -2429,16 +2421,16 @@ class AsyncArrayIO:
         *,
         prototype: BufferPrototype,
         fields: Fields | None = None,
-        config: ArrayConfig | None = None,
+        config: ArrayConfig,
     ) -> None:
-        """Write without the check against a repair that has not been stored, for a
-        caller that applies its own repair policy first (`AsyncArray`), with `config`
-        or the value's own."""
+        """Write with the runtime configuration `config`, without the check against a
+        repair that has not been stored, for a caller that applies its own repair policy
+        first (`AsyncArray`)."""
         await _set_selection(
             self._store_path,
             self._metadata,
             self._codec_pipeline,
-            self._config if config is None else config,
+            config,
             self._chunk_grid,
             indexer,
             value,
