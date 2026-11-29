@@ -1957,7 +1957,8 @@ def _fitted_data(data: npt.ArrayLike, dtype: TBaseDType, shape: tuple[int, ...])
     """`data` to write to a region of `shape` of an array of `dtype`, refused with
     `ValueError` if it does not broadcast to `shape`: writing it would drop values. A
     sequence is read as an array of `dtype` first (as the write reads it), so a tuple is
-    one record of a structured data type; values are cast as NumPy casts them."""
+    one record of a structured data type; values are cast as NumPy casts them. Leading
+    axes of length 1 beyond `shape`'s are dropped, as NumPy assignment drops them."""
     if hasattr(data, "shape"):
         data_shape = tuple(data.shape)
     elif np.isscalar(data):
@@ -1965,6 +1966,11 @@ def _fitted_data(data: npt.ArrayLike, dtype: TBaseDType, shape: tuple[int, ...])
     else:
         data = np.asarray(data, dtype=dtype)
         data_shape = data.shape
+    extra = len(data_shape) - len(shape)
+    if extra > 0 and all(length == 1 for length in data_shape[:extra]):
+        data_shape = data_shape[extra:]
+        # Arrays of every kind accepted here (NumPy, GPU, buffers) have `reshape`.
+        data = cast("Any", data).reshape(data_shape)
     try:
         broadcast = np.broadcast_shapes(data_shape, shape)
     except ValueError:
@@ -2219,9 +2225,10 @@ class AsyncArrayIO:
     def _chunk_indices(self, chunk_indices: Sequence[int], *, in_grid: bool) -> tuple[int, ...]:
         """`chunk_indices` as a tuple of non-negative ints, one for each dimension; with
         `in_grid`, within the chunk grid."""
-        if any(isinstance(index, bool | np.bool_) for index in chunk_indices):
-            raise TypeError(f"Chunk indices must be integers, not booleans: {chunk_indices}.")
-        indices = tuple(operator.index(index) for index in chunk_indices)
+        given = tuple(chunk_indices)
+        if any(isinstance(index, bool | np.bool_) for index in given):
+            raise TypeError(f"Chunk indices must be integers, not booleans: {given}.")
+        indices = tuple(operator.index(index) for index in given)
         if len(indices) != self.ndim:
             raise ValueError(
                 f"Chunk indices {indices} do not have one index for each of the array's "

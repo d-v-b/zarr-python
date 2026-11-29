@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 import numpy as np
@@ -184,7 +185,7 @@ def test_a_value_keeps_attributes_changed_where_it_came_from() -> None:
     array = zarr.create_array(store, name="a", shape=(2,), dtype="int8", attributes={"n": [1]})
     document = array.metadata.to_dict()
     taken = ArrayIO.of(array)
-    made = ArrayIO.from_metadata(document, store, "a")
+    made = ArrayIO.from_metadata(MappingProxyType(document), store, "a")
 
     cast("list[int]", array.attrs["n"]).append(2)
     cast("list[int]", cast("dict[str, Any]", document["attributes"])["n"]).append(3)
@@ -204,6 +205,14 @@ def test_values_not_taken_from_an_array_ignore_the_global_configuration() -> Non
     made[2:4] = [0, 0]
 
     assert [key for key in sync(_keys(store)) if key.startswith("a/c")] == []
+
+
+def test_store_array_subset_drops_leading_axes_of_length_one() -> None:
+    """Data with leading axes of length 1 beyond the region's writes as NumPy assignment
+    writes it, across chunks."""
+    io = ArrayIO.of(zarr.create_array(MemoryStore(), shape=(4,), chunks=(2,), dtype="int64"))
+    io[:] = np.arange(1, 5)[None]
+    np.testing.assert_array_equal(io[:], [1, 2, 3, 4])
 
 
 def test_store_array_subset_refuses_data_that_does_not_fit() -> None:
