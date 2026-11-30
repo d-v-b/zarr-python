@@ -1558,9 +1558,9 @@ def test_sharding_after_flattening_filter(
     [
         pytest.param((96,), [PackBits()], ShardingCodec(chunk_shape=(12,)), id="1d"),
         pytest.param((8, 12), [PackBits()], ShardingCodec(chunk_shape=(5,)), id="2d"),
-        # The grid still lists 96 booleans per chunk, so only the first shard of 13
-        # bytes is checked.
-        pytest.param([[96, 96]], [PackBits()], ShardingCodec(chunk_shape=(5,)), id="rectilinear"),
+        # The grid still lists 96 booleans per chunk, which 12 divides, so only the
+        # first shard of 13 bytes, which it does not, is checked.
+        pytest.param([[96, 96]], [PackBits()], ShardingCodec(chunk_shape=(12,)), id="rectilinear"),
         pytest.param(
             (96,),
             [],
