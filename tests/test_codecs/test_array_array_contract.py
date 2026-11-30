@@ -9,9 +9,10 @@ only when a dtype-aware neighbor or a read-modify-write meets it.
 
 The cases deliberately include array dtypes in both byte orders and codec
 configurations whose byte order, or encoded dtype, differs from the array's,
-and the data is random integers so arithmetic carries across bytes. A filter
-whose configured dtype differs from the array's in kind or width, not just byte
-order, is out of scope: the wrappers pass such arrays through unchanged.
+and the data is random integers so arithmetic carries across bytes. numcodecs
+filters work on the bits of their input, so a filter configured for another
+kind of the same width (e.g. `Delta(dtype="<i4")` on float32) is lossless and
+has cases here too.
 """
 
 from __future__ import annotations
@@ -19,18 +20,22 @@ from __future__ import annotations
 import asyncio
 import sys
 
+import numcodecs
 import numpy as np
 import pytest
 
 import zarr
 from zarr.abc.codec import ArrayArrayCodec
+from zarr.codecs import BytesCodec
 from zarr.codecs import numcodecs as zn
 from zarr.codecs.cast_value import CastValue
 from zarr.codecs.scale_offset import ScaleOffset
 from zarr.codecs.transpose import TransposeCodec
 from zarr.core.array_spec import ArrayConfig, ArraySpec
 from zarr.core.buffer import default_buffer_prototype
+from zarr.core.codec_pipeline import BatchedCodecPipeline, FusedCodecPipeline
 from zarr.core.dtype import get_data_type_from_native_dtype
+from zarr.core.metadata.v3 import RegularChunkGridMetadata
 from zarr.storage import MemoryStore
 
 try:
@@ -61,6 +66,11 @@ CASES = [
     pytest.param(zn.Delta(dtype=f"{X}i4"), f"{N}i4", id="delta-filter-nonnative"),
     pytest.param(zn.Delta(dtype=f"{N}i4"), f"{X}i4", id="delta-array-nonnative"),
     pytest.param(zn.Delta(dtype=f"{N}i8", astype=f"{N}i4"), f"{N}i8", id="delta-astype"),
+    pytest.param(zn.Delta(dtype=f"{X}u4"), f"{N}i4", id="delta-unsigned-filter-nonnative"),
+    pytest.param(zn.Delta(dtype=f"{N}i4"), f"{N}f4", id="delta-float-bits"),
+    pytest.param(zn.Delta(dtype=f"{X}i8"), f"{N}f8", id="delta-float-bits-filter-nonnative"),
+    pytest.param(zn.Delta(dtype=f"{N}i8"), f"{X}M8[s]", id="delta-datetime-array-nonnative"),
+    pytest.param(zn.Delta(dtype=f"{X}i8"), f"{N}m8[s]", id="delta-timedelta-filter-nonnative"),
     pytest.param(zn.Delta(dtype=f"{N}i4", astype=f"{X}i4"), f"{N}i4", id="delta-astype-nonnative"),
     pytest.param(
         zn.Delta(dtype=f"{X}i8", astype=f"{N}i4"), f"{N}i8", id="delta-astype-filter-nonnative"
@@ -136,6 +146,14 @@ CHAINS = [
         for case in CASES
     ),
     pytest.param(
+        (zn.AsType(encode_dtype=f"{N}f4", decode_dtype=f"{N}f8"), zn.Delta(dtype=f"{X}f4")),
+        f"{N}f8",
+        id="astype-then-delta",
+    ),
+    pytest.param(
+        (zn.BitRound(keepbits=10), zn.Delta(dtype=f"{N}i4")), f"{N}f4", id="bitround-then-delta"
+    ),
+    pytest.param(
         (zn.BitRound(keepbits=10), ScaleOffset(offset=1, scale=2)),
         f"{N}f4",
         id="bitround-then-scale_offset",
@@ -186,6 +204,8 @@ def _sample(dtype: np.dtype[np.generic], shape: tuple[int, ...], seed: int) -> n
     values = rng.integers(-1000, 1000, shape)
     if dtype.kind == "f":
         return (values / 8).astype(dtype)
+    if dtype.kind in "mM":
+        return values.astype(np.dtype("i8")).view(dtype.newbyteorder("=")).astype(dtype)
     return values.astype(dtype)
 
 
@@ -281,3 +301,65 @@ def test_array_array_codec_writes(
         expected[0:6, 0:9] = patch
         np.testing.assert_array_equal(array[...], expected)
         np.testing.assert_array_equal(zarr.open_array(store, mode="r")[...], expected)
+
+
+def test_codecs_validated_against_their_input_dtype() -> None:
+    """Array metadata and both codec pipelines validate each codec against the
+    data type the codecs before it hand on: PackBits takes bools, which AsType
+    makes of the uint8 array."""
+    codecs = (zn.AsType(encode_dtype="|b1", decode_dtype="|u1"), zn.PackBits(), BytesCodec())
+    expected = np.array([0, 1, 1, 0, 1, 0, 0, 1], dtype="|u1")
+    store = MemoryStore()
+    array = zarr.create_array(
+        store, shape=expected.shape, chunks=(8,), dtype="|u1", filters=codecs[:2], fill_value=0
+    )
+    array[...] = expected
+    np.testing.assert_array_equal(zarr.open_array(store, mode="r")[...], expected)
+    for pipeline in (BatchedCodecPipeline, FusedCodecPipeline):
+        pipeline.from_codecs(codecs).validate(
+            shape=expected.shape,
+            dtype=get_data_type_from_native_dtype(expected.dtype),
+            chunk_grid=RegularChunkGridMetadata(chunk_shape=(8,)),
+        )
+
+
+def test_filter_on_float_bits_reads_existing_chunks() -> None:
+    """Chunks a numcodecs filter wrote on the bits of floats read back as those
+    floats, and new writes store the same bytes."""
+    data = _sample(np.dtype("<f4"), (8,), seed=4)
+    stored = numcodecs.Delta(dtype="<i4").encode(data.view("<i4")).astype("<i4").tobytes()
+    store = MemoryStore()
+    array = zarr.create_array(
+        store,
+        shape=data.shape,
+        chunks=data.shape,
+        dtype="<f4",
+        filters=[zn.Delta(dtype="<i4")],
+        serializer=BytesCodec(endian="little"),
+        compressors=None,
+        fill_value=0,
+    )
+    asyncio.run(store.set("c/0", default_buffer_prototype().buffer.from_bytes(stored)))
+    np.testing.assert_array_equal(array[...], data)
+
+    array[...] = data
+    written = asyncio.run(store.get("c/0", default_buffer_prototype()))
+    assert written is not None
+    assert written.to_bytes() == stored
+
+
+def test_filter_dtype_of_another_width_rejected_on_write() -> None:
+    """A filter configured for a data type of another item size than the one
+    it receives cannot encode it."""
+    array = zarr.create_array(
+        MemoryStore(),
+        shape=(8,),
+        chunks=(4,),
+        dtype="<i4",
+        filters=[zn.Delta(dtype="<i8")],
+        compressors=None,
+    )
+    with pytest.raises(
+        ValueError, match="configured for data type '<i8', whose item size differs from"
+    ):
+        array[...] = 1

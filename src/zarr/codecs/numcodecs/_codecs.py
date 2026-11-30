@@ -150,30 +150,36 @@ class _NumcodecsBytesBytesCodec(_NumcodecsCodec, BytesBytesCodec):
         return await asyncio.to_thread(self._encode_sync, chunk_data, chunk_spec)
 
 
-def _as_byte_order(
+def _as_dtype(
     array: np.ndarray[Any, np.dtype[Any]], dtype: np.dtype[Any]
 ) -> np.ndarray[Any, np.dtype[Any]]:
-    """Convert `array` to `dtype` if the two differ only in byte order.
+    """Return `array` as data type `dtype` of the same item size, the way
+    numcodecs filters mean it.
 
-    numcodecs filters treat their input as a buffer and reinterpret it with
-    `.view(dtype)`, so an array of the other byte order would be read as
-    byte-swapped values; a zarr codec exchanges arrays whose values are
-    meaningful. Arrays whose dtype differs from `dtype` in more than byte
-    order are returned as is.
+    numcodecs filters work on buffers: they reinterpret their input with
+    `.view(dtype)` and hand back whatever dtype they compute in, so a filter
+    configured for another kind of the same width (e.g. `Delta(dtype="<i4")` on
+    float32) works on the bits of the values, losslessly. A zarr codec instead
+    exchanges arrays whose dtype is part of its contract, so this converts
+    byte order by value, then reinterprets the bits as `dtype`. Arrays of
+    another item size, or of object dtype, are returned as is.
     """
-    if array.dtype != dtype and array.dtype.newbyteorder("<") == dtype.newbyteorder("<"):
-        return array.astype(dtype)
-    return array
+    if (
+        array.dtype == dtype
+        or array.dtype.itemsize != dtype.itemsize
+        or "O" in (array.dtype.kind, dtype.kind)
+    ):
+        return array
+    return array.astype(array.dtype.newbyteorder(dtype.byteorder), copy=False).view(dtype)
 
 
 class _NumcodecsArrayArrayCodec(_NumcodecsCodec, ArrayArrayCodec):
     """A numcodecs filter that keeps the array-to-array codec contract.
 
     `encode` takes an array of the chunk spec's dtype and returns one of the
-    dtype and shape `resolve_metadata` declares; `decode` does the reverse. A
-    numcodecs filter configured with another byte order would otherwise
-    reinterpret the bytes of the array it is given, and hand on an array of its
-    own byte order.
+    dtype and shape `resolve_metadata` declares; `decode` does the reverse.
+    In between, the numcodecs filter sees its input with the dtype it is
+    configured for (see `_as_dtype`).
     """
 
     def __init__(self, **codec_config: JSON) -> None:
@@ -187,32 +193,26 @@ class _NumcodecsArrayArrayCodec(_NumcodecsCodec, ArrayArrayCodec):
         """The dtype the numcodecs filter views its input as when decoding an array of `dtype`."""
         return dtype
 
-    def _from_numcodec_encoded(
-        self, array: np.ndarray[Any, np.dtype[Any]]
-    ) -> np.ndarray[Any, np.dtype[Any]]:
-        """The array the numcodecs filter encoded, as the values it stands for."""
-        return array
-
     def _decode_sync(self, chunk_data: NDBuffer, chunk_spec: ArraySpec) -> NDBuffer:
         chunk_ndarray = np.ascontiguousarray(chunk_data.as_ndarray_like())
-        chunk_ndarray = _as_byte_order(
-            chunk_ndarray, self._numcodec_encoded_dtype(chunk_ndarray.dtype)
-        )
-        out = _as_byte_order(self._codec.decode(chunk_ndarray), chunk_spec.dtype.to_native_dtype())
+        chunk_ndarray = _as_dtype(chunk_ndarray, self._numcodec_encoded_dtype(chunk_ndarray.dtype))
+        out = _as_dtype(self._codec.decode(chunk_ndarray), chunk_spec.dtype.to_native_dtype())
         return chunk_spec.prototype.nd_buffer.from_ndarray_like(out.reshape(chunk_spec.shape))
 
     def _encode_sync(self, chunk_data: NDBuffer, chunk_spec: ArraySpec) -> NDBuffer:
         # numcodecs codecs flatten with order="A", so an F-contiguous chunk
         # would be encoded in transposed element order (gh-3558)
         chunk_ndarray = np.ascontiguousarray(chunk_data.as_ndarray_like())
-        chunk_ndarray = _as_byte_order(
-            chunk_ndarray, self._numcodec_decoded_dtype(chunk_ndarray.dtype)
-        )
+        viewed = self._numcodec_decoded_dtype(chunk_ndarray.dtype)
+        if viewed.itemsize != chunk_ndarray.dtype.itemsize:
+            raise ValueError(
+                f"The {self.codec_name} filter is configured for data type {viewed.str!r}, "
+                f"whose item size differs from that of the {chunk_ndarray.dtype.str!r} data "
+                "it receives, so it cannot encode it."
+            )
+        chunk_ndarray = _as_dtype(chunk_ndarray, viewed)
         resolved = self.resolve_metadata(chunk_spec)
-        out = _as_byte_order(
-            self._from_numcodec_encoded(self._codec.encode(chunk_ndarray)),
-            resolved.dtype.to_native_dtype(),
-        )
+        out = _as_dtype(self._codec.encode(chunk_ndarray), resolved.dtype.to_native_dtype())
         # numcodecs filters return a flattened array; reshape it to the
         # output shape so downstream codecs receive the chunk shape that
         # resolve_metadata promised them (gh-4553)
@@ -296,10 +296,15 @@ class _NumcodecsDtypeAstypeCodec(_NumcodecsArrayArrayCodec):
         return self._codec.astype  # type: ignore[attr-defined,no-any-return]
 
     def resolve_metadata(self, chunk_spec: ArraySpec) -> ArraySpec:
-        if astype := self.codec_config.get("astype"):
-            dtype = parse_dtype(np.dtype(astype), zarr_format=3)  # type: ignore[call-overload]
-            return replace(chunk_spec, dtype=dtype)
-        return chunk_spec
+        # numcodecs encodes into `astype`, which defaults to `dtype`; declaring
+        # it (not the input's dtype) hands the next codec the kind of values the
+        # filter computed, e.g. the integer deltas of `Delta(dtype="<i4")` on
+        # float32 rather than those integers' bits read as floats
+        if self.codec_config.get("dtype") is None:
+            # not yet evolved: `dtype`, and so `astype`, will be the input's
+            return chunk_spec
+        astype = self._codec.astype  # type: ignore[attr-defined]
+        return replace(chunk_spec, dtype=parse_dtype(astype, zarr_format=3))
 
 
 class Delta(_NumcodecsDtypeAstypeCodec, codec_name="delta"):
@@ -311,14 +316,6 @@ class BitRound(_NumcodecsArrayArrayCodec, codec_name="bitround"):
         # numcodecs BitRound looks up the number of mantissa bits by the
         # dtype's name, which only native-byte-order floats have
         return dtype.newbyteorder("=")
-
-    def _from_numcodec_encoded(
-        self, array: np.ndarray[Any, np.dtype[Any]]
-    ) -> np.ndarray[Any, np.dtype[Any]]:
-        # numcodecs BitRound returns the rounded floats' bits as integers of
-        # the same width (and reads them back as floats when decoding); the
-        # values are still the floats `resolve_metadata` declares
-        return array.view(array.dtype.str.replace("i", "f"))
 
 
 class FixedScaleOffset(_NumcodecsDtypeAstypeCodec, codec_name="fixedscaleoffset"):

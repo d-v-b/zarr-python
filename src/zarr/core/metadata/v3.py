@@ -604,8 +604,9 @@ class ArrayV3Metadata(Metadata):
             )
         if self.fill_value is None:
             raise ValueError("`fill_value` is required.")
-        for codec in self.codecs:
-            codec.validate(shape=self.shape, dtype=self.data_type, chunk_grid=self.chunk_grid)
+        # Each codec was validated in `__init__` against the spec the codecs
+        # before it leave; validating it here against the array's data type
+        # would check a codec after a dtype-changing one against the wrong dtype.
 
     @property
     def ndim(self) -> int:
