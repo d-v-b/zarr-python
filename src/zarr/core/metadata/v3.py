@@ -663,7 +663,21 @@ class ArrayV3Metadata(Metadata):
         return self.chunk_key_encoding.encode_chunk_key(chunk_coords)
 
     def to_buffer_dict(self, prototype: BufferPrototype) -> dict[str, Buffer]:
+        """Encode this array's `zarr.json` document for a store.
+
+        Raises
+        ------
+        ValueError
+            If the metadata may not be stored (see `check_storable`), or if a sharding
+            codec's inner chunk shape does not divide the shards it receives. An array
+            stored that way can be opened, but its shards cannot be read or written, so
+            zarr does not store its metadata. Consolidated metadata copies the documents
+            of arrays already stored, so it does not check this.
+        """
+        from zarr.codecs.sharding import check_shard_chunk_grids
+
         check_storable(self)
+        check_shard_chunk_grids(self.codecs, self.chunk_grid)
         indent = config.get("json_indent")
         return {ZARR_JSON: json_to_buffer(self.to_dict(), prototype=prototype, indent=indent)}
 

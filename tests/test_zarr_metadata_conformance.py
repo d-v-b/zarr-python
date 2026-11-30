@@ -30,7 +30,7 @@ import pytest
 # Not installed in the `min_deps` env: see the `conformance` dependency group.
 pytest.importorskip("zarr_metadata.testing")
 
-from hypothesis import event, given, reject
+from hypothesis import event, given
 from hypothesis import strategies as st
 from zarr_metadata.model import read_array_metadata_v3
 from zarr_metadata.testing.strategies import (
@@ -65,10 +65,6 @@ _DIVERGENCES: Final = {
     "bytes fill value": (
         "A `bytes` fill value written as an array of integers is refused. Only the "
         "base64 spelling is drawn."
-    ),
-    "sharding behind transpose": (
-        "A sharding codec after a `transpose` is validated against the untransposed "
-        "chunk. Such documents are rejected from the draw."
     ),
     "cast_value hex scalar map": (
         "A `scalar_map` value written as a hex string is refused while the fill value "
@@ -184,16 +180,6 @@ def _is_array_array(codec: str | Mapping[str, Any]) -> bool:
     return issubclass(get_codec_class(_codec_name(codec)), ArrayArrayCodec)
 
 
-def _shard_behind_transpose(codecs: tuple[Any, ...]) -> bool:
-    """Whether the array's own codecs hold a transpose and a sharding codec, which follows it.
-
-    Only the array's own codecs: inside a shard, each codec is validated against the
-    chunk the codecs before it leave.
-    """
-    names = [_codec_name(codec) for codec in codecs]
-    return "transpose" in names and "sharding_indexed" in names
-
-
 def _spliced(codecs: tuple[Any, ...]) -> list[Any]:
     """The codecs up to the array -> bytes codec, each shard replaced by the codecs it holds.
 
@@ -238,8 +224,6 @@ def test_refuses_only_fill_values_the_codecs_cannot_encode(
     the shards."""
     # As a reader sees it: zarr-metadata draws JSON arrays as tuples.
     document = json.loads(json.dumps(data.draw(_DOCUMENTS[slice_])))
-    if _shard_behind_transpose(document["codecs"]):
-        reject()  # "sharding behind transpose" in _DIVERGENCES
     with zarr.config.set({"array.rectilinear_chunks": True}):
         error = _verdict(document)
         if error is None:
@@ -295,8 +279,8 @@ def test_bytes_fill_value_as_integers() -> None:
     ArrayV3Metadata.from_dict(_document("bytes", [1, 2], [{"name": "vlen-bytes"}]))
 
 
-@pytest.mark.xfail(strict=True, raises=ValueError, reason=_DIVERGENCES["sharding behind transpose"])
 def test_sharding_behind_transpose() -> None:
+    """A sharding codec after a `transpose` is read against the transposed chunk."""
     # The transposed chunk is (4, 2), which inner chunks of (4, 1) divide.
     sharding = {
         "name": "sharding_indexed",
