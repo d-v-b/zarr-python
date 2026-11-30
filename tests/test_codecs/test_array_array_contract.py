@@ -404,12 +404,13 @@ def test_filter_dtype_of_another_width_rejected_on_write(
     filter_: ArrayArrayCodec, dtype: str
 ) -> None:
     """A filter configured for a data type of another item size than the one
-    it receives cannot encode it, and says so on write. The array, which no
-    write could have filled, still opens: its `bytes` codec needs no `endian`
-    for the 1-byte data the filter declares (its `astype`, or, without one,
-    the data it receives)."""
+    it receives cannot encode it, and says so on write. Creating the array,
+    whose `bytes` codec has no `endian`, shows such arrays still open: the
+    filter declares 1-byte data (its `astype`, or, without one, the data it
+    receives). The failed write stores no chunk, so the array reads as fill."""
+    store = MemoryStore()
     array = zarr.create_array(
-        MemoryStore(),
+        store,
         shape=(8,),
         chunks=(4,),
         dtype=dtype,
@@ -419,6 +420,7 @@ def test_filter_dtype_of_another_width_rejected_on_write(
     )
     with pytest.raises(ValueError, match="whose item size differs from that of the"):
         array[...] = 1
+    np.testing.assert_array_equal(zarr.open_array(store, mode="r")[...], array.fill_value)
 
 
 @pytest.mark.parametrize("dtype", ["<M8[s]", "<m8[s]"])
