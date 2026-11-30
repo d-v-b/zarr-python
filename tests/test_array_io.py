@@ -286,20 +286,19 @@ class _DLPackOnly:
 
 def test_zarr_array_io_implements_the_interface() -> None:
     """`ZarrArrayIO` and `AsyncZarrArrayIO` are `ArrayIO` and `AsyncArrayIO`: they
-    write data that exports only through DLPack, and read `ArrayResult`s, a selection
-    of only integers included (as a 0-d array), that export numeric data through
-    DLPack."""
+    write data that exports only through DLPack, and read `ArrayResult`s with the
+    subset's shape that export numeric data through DLPack."""
     array = zarr.create_array(MemoryStore(), shape=(4,), chunks=(2,), dtype="int64")
     io: ArrayIO = ZarrArrayIO.of(array)
     async_io: AsyncArrayIO = AsyncZarrArrayIO.of(array)
 
     io[:] = _DLPackOnly(np.arange(4))
-    point = io[1]
+    point = io[1:2]
 
     assert isinstance(io, ArrayIO)
     assert isinstance(async_io, AsyncArrayIO)
     assert isinstance(point, ArrayResult)
-    assert np.asarray(point).shape == ()
+    assert np.asarray(point).shape == (1,)
     numeric = io[:]
     assert isinstance(numeric, SupportsDLPack)
     np.testing.assert_array_equal(np.from_dlpack(numeric), [0, 1, 2, 3])
@@ -341,24 +340,22 @@ class _DLPackOnlyOnDevice:
         ("int64", 3, 7),
     ],
 )
-def test_integer_reads_keep_the_data_type(
+def test_zero_dimensional_reads_keep_the_data_type(
     dtype: str | type, zarr_format: Literal[2, 3], value: object
 ) -> None:
-    """A selection of only integers reads as a 0-d array of the same data type a slice
-    reads as, with the value intact (a string keeps its trailing NULs); writes take
-    data with `__array__` as `Array` takes it, even when its DLPack export fails."""
-    array = zarr.create_array(
-        MemoryStore(), shape=(2,), chunks=(2,), dtype=dtype, zarr_format=zarr_format
-    )
+    """A 0-d array reads as a 0-d array of its data type, with the value intact (a
+    string keeps its trailing NULs); writes take data with `__array__` as `Array`
+    takes it, even when its DLPack export fails."""
+    array = zarr.create_array(MemoryStore(), shape=(), dtype=dtype, zarr_format=zarr_format)
     io = ZarrArrayIO.of(array)
-    io[:] = np.asarray([value, value], dtype=np.asarray(array[:]).dtype)
+    io[...] = np.asarray(value, dtype=array.dtype)
     floats = ZarrArrayIO.of(zarr.create_array(MemoryStore(), shape=(2,), dtype="float64"))
     floats[:] = _ArrayWithoutDLPackExport([1.0, np.nan])
 
-    point = np.asarray(io[0])
+    point = np.asarray(io[...])
 
     assert point.shape == ()
-    assert point.dtype == np.asarray(io[0:1]).dtype
+    assert point.dtype == array.dtype
     assert point.item() == value
     np.testing.assert_array_equal(np.asarray(floats[:]), [1.0, np.nan])
 
@@ -391,11 +388,11 @@ def test_store_chunk_refuses_data_beyond_an_edge_chunk() -> None:
     ("dtype", "selection", "data"),
     [
         ([("x", "i4"), ("y", "f8")], slice(None), [(1, 2.0), (3, 4.0), (5, 6.0), (7, 8.0)]),
-        ([("x", "i4"), ("y", "f8")], 0, (1, 2.0)),
+        ([("x", "i4"), ("y", "f8")], slice(0, 1), (1, 2.0)),
         ([("x", "i4"), ("y", "f8")], slice(None), (1, 2.0)),
         ("uint8", slice(None), np.arange(4)),
         ("bool", slice(0, 2), [0, 1]),
-        ("float32", 1, 1.5),
+        ("float32", slice(1, 2), 1.5),
         ("<U3", slice(None), ["a", "bc", "def", "g"]),
     ],
 )
@@ -410,6 +407,25 @@ def test_store_array_subset_writes_what_array_writes(dtype: Any, selection: Any,
     array[selection] = data
 
     np.testing.assert_array_equal(io[:], array[:])
+
+
+@pytest.mark.parametrize("selection", [1, np.int64(1), (slice(None), 0), None, [0]])
+def test_selections_refuse_anything_but_slices_and_ellipsis(selection: Any) -> None:
+    """Integers are not selections, for reads or writes: implementations differ on
+    whether one keeps its axis."""
+    io = ZarrArrayIO.of(zarr.create_array(MemoryStore(), shape=(4, 3), dtype="int64"))
+    with pytest.raises(TypeError, match="takes slices and Ellipsis"):
+        io.retrieve_array_subset(selection)
+    with pytest.raises(TypeError, match="takes slices and Ellipsis"):
+        io.store_array_subset(selection, 0)
+
+
+def test_selections_refuse_slices_with_a_step() -> None:
+    io = ZarrArrayIO.of(zarr.create_array(MemoryStore(), shape=(4,), dtype="int64"))
+    with pytest.raises(ValueError, match="step of 1"):
+        io.retrieve_array_subset(slice(0, 4, 2))
+    with pytest.raises(ValueError, match="step of 1"):
+        io.store_array_subset(slice(0, 4, 2), 0)
 
 
 def test_store_array_subset_refuses_an_out_of_range_number() -> None:

@@ -26,6 +26,7 @@ import numpy as np
 from typing_extensions import Sentinel, deprecated
 
 import zarr
+from zarr.abc.array_io import Selection as ArraySubsetSelection
 from zarr.abc.array_io import SupportsDLPack
 from zarr.abc.codec import ArrayArrayCodec, ArrayBytesCodec, BytesBytesCodec, Codec
 from zarr.abc.numcodec import Numcodec, _is_numcodec
@@ -2258,6 +2259,21 @@ class AsyncZarrArrayIO:
             raise IndexError(f"Chunk indices {indices} are outside the chunk grid {grid_shape}.")
         return indices
 
+    def _subset_indexer(self, selection: ArraySubsetSelection) -> BasicIndexer:
+        """The indexer for `selection`, which must hold only slices with a step of 1 and
+        `Ellipsis`."""
+        selectors = selection if isinstance(selection, tuple) else (selection,)
+        for selector in selectors:
+            if isinstance(selector, slice):
+                if selector.step not in (None, 1):
+                    raise ValueError(f"A selection takes slices with a step of 1, not {selector}.")
+            elif selector is not Ellipsis:
+                raise TypeError(
+                    f"A selection takes slices and Ellipsis, not {type(selector).__name__} "
+                    f"({selector!r}). For one element of an axis, select slice(i, i + 1)."
+                )
+        return BasicIndexer(selection, shape=self._metadata.shape, chunk_grid=self._chunk_grid)
+
     async def erase_chunk(self, chunk_indices: Iterable[int], /) -> None:
         """Delete the chunk at `chunk_indices` from the store; it then reads as the fill
         value. Succeeds if there is none. Indices outside the chunk grid are allowed,
@@ -2282,18 +2298,20 @@ class AsyncZarrArrayIO:
 
     async def retrieve_array_subset(
         self,
-        selection: BasicSelection,
+        selection: ArraySubsetSelection,
         /,
         *,
         read_missing_chunks: bool = True,
         prototype: BufferPrototype | None = None,
     ) -> ArrayResult:
-        """The values at `selection`, by NumPy basic indexing.
+        """The values in the array subset `selection`: slices with a step of 1 and
+        `Ellipsis`, with the subset's shape. Raises `TypeError` for any other selector,
+        integers included, and `ValueError` for another step.
 
         A chunk missing from the store reads as the fill value; with
         `read_missing_chunks=False`, it raises `ChunkNotFoundError` instead, for data
         known to be complete that is read over a connection that can fail."""
-        indexer = BasicIndexer(selection, shape=self._metadata.shape, chunk_grid=self._chunk_grid)
+        indexer = self._subset_indexer(selection)
         return await self._retrieve(
             indexer,
             prototype=default_buffer_prototype() if prototype is None else prototype,
@@ -2302,21 +2320,22 @@ class AsyncZarrArrayIO:
 
     async def store_array_subset(
         self,
-        selection: BasicSelection,
+        selection: ArraySubsetSelection,
         data: npt.ArrayLike | ArrayData,
         /,
         *,
         store_empty_chunks: bool = False,
         prototype: BufferPrototype | None = None,
     ) -> None:
-        """Write `data` at `selection`, by NumPy basic indexing.
+        """Write `data` to the array subset `selection`, which is as for
+        `retrieve_array_subset`.
 
         A chunk left holding only the fill value is deleted from the store, unless
         `store_empty_chunks`. Raises `ValueError` if `data` does not broadcast to the
         selected region, and `MetadataRepairRequiredError` while `needs_repair` is true;
         nothing is written when it raises. Values are cast to the array's data type as
         NumPy casts them."""
-        indexer = BasicIndexer(selection, shape=self._metadata.shape, chunk_grid=self._chunk_grid)
+        indexer = self._subset_indexer(selection)
         await self._set_selection(
             indexer,
             _fitted_data(data, self._metadata.dtype.to_native_dtype(), indexer.shape),
@@ -2371,15 +2390,15 @@ class AsyncZarrArrayIO:
             config=_write_config(store_empty_chunks),
         )
 
-    async def __getitem__(self, selection: BasicSelection, /) -> ArrayResult:
+    async def __getitem__(self, selection: ArraySubsetSelection, /) -> ArrayResult:
         """`retrieve_array_subset(selection)`."""
         return await self.retrieve_array_subset(selection)
 
     async def _retrieve(
         self, indexer: Indexer, *, prototype: BufferPrototype, read_missing_chunks: bool
     ) -> ArrayResult:
-        """A public read: an array of the prototype's kind, 0-d for a selection of only
-        integers. That read goes into a 0-d buffer of the array's data type, because
+        """A public read: an array of the prototype's kind, 0-d for a 0-d array. That
+        read goes into a 0-d buffer of the array's data type, because
         `_get_selection` would return a scalar, which loses the data type (a byte order,
         `StringDType`) and the prototype's kind."""
         config = _read_config(read_missing_chunks)
@@ -2643,7 +2662,7 @@ class ZarrArrayIO:
 
     def retrieve_array_subset(
         self,
-        selection: BasicSelection,
+        selection: ArraySubsetSelection,
         /,
         *,
         read_missing_chunks: bool = True,
@@ -2658,7 +2677,7 @@ class ZarrArrayIO:
 
     def store_array_subset(
         self,
-        selection: BasicSelection,
+        selection: ArraySubsetSelection,
         data: npt.ArrayLike | ArrayData,
         /,
         *,
@@ -2703,11 +2722,13 @@ class ZarrArrayIO:
             )
         )
 
-    def __getitem__(self, selection: BasicSelection, /) -> ArrayResult:
+    def __getitem__(self, selection: ArraySubsetSelection, /) -> ArrayResult:
         """`retrieve_array_subset(selection)`."""
         return self.retrieve_array_subset(selection)
 
-    def __setitem__(self, selection: BasicSelection, data: npt.ArrayLike | ArrayData, /) -> None:
+    def __setitem__(
+        self, selection: ArraySubsetSelection, data: npt.ArrayLike | ArrayData, /
+    ) -> None:
         """`store_array_subset(selection, data)`."""
         self.store_array_subset(selection, data)
 

@@ -13,8 +13,11 @@ zarr-python implements it with `zarr.core.array.ZarrArrayIO` and
 implementation, such as one built on zarrs, can provide without zarr-python's
 internals:
 
-- Selections are basic: integers, slices with a step of 1 and `Ellipsis`. An integer
-  drops its axis, as NumPy basic indexing does.
+- A selection is an array subset: slices with a step of 1 and `Ellipsis`, and the
+  data read or written has the subset's shape. Integers are not selections, because
+  implementations differ on whether an integer keeps its axis; select one element of
+  an axis with `slice(i, i + 1)`. NumPy indexing (integers that drop axes, steps,
+  index arrays) belongs to a layer above, such as `zarr.Array`.
 - Data read comes back as an array that `numpy.asarray` accepts (`ArrayResult`),
   which may also export through DLPack, for `numpy.from_dlpack` or another library's
   `from_dlpack`. Data written is anything that exports through DLPack or the buffer
@@ -47,8 +50,8 @@ __all__ = [
     "SupportsDLPack",
 ]
 
-type Selection = int | slice | EllipsisType | tuple[int | slice | EllipsisType, ...]
-"""A basic selection: integers, slices with a step of 1, and at most one `Ellipsis`."""
+type Selection = slice | EllipsisType | tuple[slice | EllipsisType, ...]
+"""An array subset: slices with a step of 1 and at most one `Ellipsis`."""
 
 
 @runtime_checkable
