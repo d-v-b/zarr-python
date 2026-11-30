@@ -226,10 +226,12 @@ class _NumcodecsArrayArrayCodec(_NumcodecsCodec, ArrayArrayCodec):
             )
 
     def _decode_sync(self, chunk_data: NDBuffer, chunk_spec: ArraySpec) -> NDBuffer:
-        # `resolve_metadata` declares the dtype numcodecs encodes into (or, for
-        # non-numeric data, numcodecs views the input itself), so the input
-        # needs no conversion here
         chunk_ndarray = np.ascontiguousarray(chunk_data.as_ndarray_like())
+        # undoes the `_from_numcodec` that ended `_encode_sync`, e.g. for a struct
+        # whose fields were converted to the array's byte order
+        chunk_ndarray = _to_numcodec(
+            chunk_ndarray, self._numcodec_encoded_dtype(chunk_ndarray.dtype)
+        )
         out = _from_numcodec(self._codec.decode(chunk_ndarray), chunk_spec.dtype.to_native_dtype())
         return chunk_spec.prototype.nd_buffer.from_ndarray_like(out.reshape(chunk_spec.shape))
 
@@ -325,26 +327,27 @@ class _NumcodecsDtypeAstypeCodec(_NumcodecsArrayArrayCodec):
         return self._codec.astype  # type: ignore[attr-defined,no-any-return]
 
     def resolve_metadata(self, chunk_spec: ArraySpec) -> ArraySpec:
-        # numcodecs encodes into `astype`, which defaults to `dtype`. For numeric
-        # data, declaring it (not the input's dtype) hands the next codec the
-        # kind of values the filter computed, e.g. the integer deltas of
-        # `Delta(dtype="<i4")` on float32 rather than those integers' bits read
-        # as floats. Raw bytes, strings and structs keep their own dtype, which
-        # the filter's output bits are viewed back as, and so does data of
-        # another item size than `dtype`, which the filter cannot encode (see
-        # `_check_encodable`): declaring a multi-byte dtype there would make
-        # `bytes` require an `endian` their stored metadata need not have,
-        # and such arrays could no longer be opened.
-        dtype = self.codec_config.get("dtype")
-        received = chunk_spec.dtype.to_native_dtype()
-        if (
-            dtype is None
-            or received.kind not in _NUMERIC_KINDS
-            or np.dtype(dtype).itemsize != received.itemsize  # type: ignore[call-overload]
-        ):
-            return chunk_spec
+        # numcodecs encodes into `astype`, which defaults to `dtype`. A configured
+        # `astype` is declared whatever the input, as it always was. Otherwise,
+        # for numeric data, declaring `dtype` (not the input's dtype) hands the
+        # next codec the kind of values the filter computed, e.g. the integer
+        # deltas of `Delta(dtype="<i4")` on float32 rather than those integers'
+        # bits read as floats. Raw bytes, strings and structs keep their own
+        # dtype, which the filter's output bits are viewed back as, and so does
+        # data of another item size than `dtype`, which the filter cannot
+        # encode (see `_check_encodable`): declaring a multi-byte dtype there
+        # would make `bytes` require an `endian` their stored metadata need
+        # not have, and such arrays could no longer be opened.
         astype = self.codec_config.get("astype")
         if astype is None:
+            dtype = self.codec_config.get("dtype")
+            received = chunk_spec.dtype.to_native_dtype()
+            if (
+                dtype is None
+                or received.kind not in _NUMERIC_KINDS
+                or np.dtype(dtype).itemsize != received.itemsize  # type: ignore[call-overload]
+            ):
+                return chunk_spec
             astype = dtype
         return replace(chunk_spec, dtype=parse_dtype(np.dtype(astype), zarr_format=3))  # type: ignore[call-overload]
 
@@ -352,13 +355,15 @@ class _NumcodecsDtypeAstypeCodec(_NumcodecsArrayArrayCodec):
 class Delta(_NumcodecsDtypeAstypeCodec, codec_name="delta"):
     def _check_encodable(self, received: np.dtype[Any], viewed: np.dtype[Any]) -> None:
         super()._check_encodable(received, viewed)
-        # numcodecs Delta cannot sum datetime64 deltas back up (timedelta64 is fine)
+        # numcodecs Delta cannot sum datetime64 deltas back up, and in
+        # timedelta64 arithmetic a NaT (the default fill value) turns every value
+        # after it into NaT, losing data; integers of the same width wrap instead
         for name, dtype in (("dtype", viewed), ("astype", self._numcodec_encoded_dtype(viewed))):
-            if dtype.kind == "M":
+            if dtype.kind in "mM":
                 raise ValueError(
                     f"The {self.codec_name} filter's {name} is {dtype.str!r}, but it cannot "
-                    "decode datetime64 data; configure it with the integer data type of the "
-                    "same width, e.g. '<i8'."
+                    "round-trip datetime64 or timedelta64 data; configure it with the "
+                    "integer data type of the same width, e.g. '<i8'."
                 )
 
 

@@ -18,6 +18,7 @@ has cases here too.
 from __future__ import annotations
 
 import asyncio
+import re
 import sys
 from typing import Literal
 
@@ -75,12 +76,20 @@ CASES = [
         id="delta-raw-bytes",
         marks=pytest.mark.filterwarnings("ignore::zarr.errors.UnstableSpecificationWarning"),
     ),
+    pytest.param(
+        zn.Delta(dtype=f"{N}i4"),
+        [("a", f"{X}i2"), ("b", f"{X}i2")],
+        id="delta-struct-array-nonnative",
+        marks=pytest.mark.filterwarnings("ignore::zarr.errors.UnstableSpecificationWarning"),
+    ),
+    pytest.param(
+        zn.Delta(dtype=f"{N}i8"),
+        f"{X}U2",
+        id="delta-unicode-array-nonnative",
+        marks=pytest.mark.filterwarnings("ignore::zarr.errors.UnstableSpecificationWarning"),
+    ),
     pytest.param(zn.Delta(dtype=f"{N}i8"), f"{X}M8[s]", id="delta-datetime-array-nonnative"),
     pytest.param(zn.Delta(dtype=f"{X}i8"), f"{N}m8[s]", id="delta-timedelta-filter-nonnative"),
-    pytest.param(zn.Delta(dtype=f"{N}m8[s]"), f"{X}m8[s]", id="delta-timedelta-dtype"),
-    pytest.param(
-        zn.Delta(dtype=f"{N}i8", astype=f"{X}m8[s]"), f"{N}i8", id="delta-timedelta-astype"
-    ),
     pytest.param(zn.Delta(dtype=f"{N}i4", astype=f"{X}i4"), f"{N}i4", id="delta-astype-nonnative"),
     pytest.param(
         zn.Delta(dtype=f"{X}i8", astype=f"{N}i4"), f"{N}i8", id="delta-astype-filter-nonnative"
@@ -226,8 +235,13 @@ def _sample(dtype: np.dtype[np.generic], shape: tuple[int, ...], seed: int) -> n
         return (values / 8).astype(dtype)
     if dtype.kind == "c":
         return (values + 1j * values[::-1]).astype(dtype)
-    if dtype.kind == "V":
+    if dtype.kind == "V" and dtype.fields is None:
         return values.astype("<i4").view(dtype)
+    if dtype.kind == "V":
+        return np.rec.fromarrays([values, values[::-1]], names="a,b").astype(dtype)
+    if dtype.kind == "U":
+        letters = np.array([chr(ord("a") + v % 26) for v in values.ravel()])
+        return np.asarray(np.char.add(letters, letters[::-1]), dtype=dtype).reshape(shape)
     if dtype.kind in "mM":
         return values.astype(np.dtype("i8")).view(dtype.newbyteorder("=")).astype(dtype)
     return values.astype(dtype)
@@ -378,40 +392,52 @@ def test_filter_on_float_bits_reads_existing_chunks(
     assert written.to_bytes() == stored
 
 
-def test_filter_dtype_of_another_width_rejected_on_write() -> None:
+@pytest.mark.parametrize(
+    ("filter_", "dtype"),
+    [
+        (zn.Delta(dtype="<i8"), "|u1"),
+        (zn.FixedScaleOffset(offset=0, scale=1, dtype="<f4", astype="|u1"), "<f8"),
+    ],
+    ids=["delta", "fixedscaleoffset-astype"],
+)
+def test_filter_dtype_of_another_width_rejected_on_write(
+    filter_: ArrayArrayCodec, dtype: str
+) -> None:
     """A filter configured for a data type of another item size than the one
     it receives cannot encode it, and says so on write. The array, which no
     write could have filled, still opens: its `bytes` codec needs no `endian`
-    for the 1-byte data the filter would have received."""
+    for the 1-byte data the filter declares (its `astype`, or, without one,
+    the data it receives)."""
     array = zarr.create_array(
         MemoryStore(),
         shape=(8,),
         chunks=(4,),
-        dtype="|u1",
-        filters=[zn.Delta(dtype="<i8")],
+        dtype=dtype,
+        filters=[filter_],
         serializer=BytesCodec(endian=None),
         compressors=None,
     )
-    with pytest.raises(
-        ValueError,
-        match="configured for data type '<i8', whose item size differs from that of the '\\|u1'",
-    ):
+    with pytest.raises(ValueError, match="whose item size differs from that of the"):
         array[...] = 1
 
 
-def test_delta_datetime_dtype_rejected_on_write() -> None:
-    """numcodecs Delta cannot decode datetime64 data, so a Delta whose dtype is
-    datetime64 refuses to write it."""
+@pytest.mark.parametrize("dtype", ["<M8[s]", "<m8[s]"])
+def test_delta_datetime_dtype_rejected_on_write(dtype: str) -> None:
+    """numcodecs Delta cannot decode datetime64 data, and loses every
+    timedelta64 value after a NaT, so a Delta whose dtype is either refuses
+    to write."""
     array = zarr.create_array(
         MemoryStore(),
         shape=(8,),
         chunks=(4,),
-        dtype="<M8[s]",
-        filters=[zn.Delta(dtype="<M8[s]")],
+        dtype=dtype,
+        filters=[zn.Delta(dtype=dtype)],
         compressors=None,
     )
-    with pytest.raises(ValueError, match="dtype is '<M8\\[s\\]', but it cannot decode datetime64"):
-        array[...] = np.datetime64(1, "s")
+    with pytest.raises(
+        ValueError, match=f"dtype is '{re.escape(dtype)}', but it cannot round-trip"
+    ):
+        array[...] = np.ones((), dtype=dtype)
 
 
 def test_delta_datetime_astype_rejected_on_write() -> None:
@@ -425,5 +451,5 @@ def test_delta_datetime_astype_rejected_on_write() -> None:
         filters=[zn.Delta(dtype="<i8", astype="<M8[s]")],
         compressors=None,
     )
-    with pytest.raises(ValueError, match="astype is '<M8\\[s\\]', but it cannot decode datetime64"):
+    with pytest.raises(ValueError, match="astype is '<M8\\[s\\]', but it cannot round-trip"):
         array[...] = 1
