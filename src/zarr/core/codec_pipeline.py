@@ -19,8 +19,6 @@ from zarr.abc.codec import (
     CodecPipeline,
     GetResult,
 )
-from zarr.core.array_spec import ArrayConfig, ArraySpec
-from zarr.core.buffer import default_buffer_prototype
 from zarr.core.chunk_utils import (
     ChunkTransform,
     _merge_chunk_array,
@@ -41,6 +39,7 @@ if TYPE_CHECKING:
     from typing import Self
 
     from zarr.abc.store import ByteGetter, ByteSetter
+    from zarr.core.array_spec import ArraySpec
     from zarr.core.buffer import Buffer, BufferPrototype, NDBuffer
     from zarr.core.dtype.wrapper import TBaseDType, TBaseScalar, ZDType
     from zarr.core.indexing import SelectorTuple
@@ -587,27 +586,6 @@ class AsyncChunkTransform:
         return bb_data
 
 
-def _validate_codecs(
-    codecs: Iterable[Codec],
-    *,
-    shape: tuple[int, ...],
-    dtype: ZDType[TBaseDType, TBaseScalar],
-    chunk_grid: ChunkGridMetadata,
-) -> None:
-    """Validate each codec against the data type and shape the codecs before it
-    hand on, as array metadata does, not against the array's own."""
-    spec = ArraySpec(
-        shape=shape,
-        dtype=dtype,
-        fill_value=dtype.default_scalar(),
-        config=ArrayConfig.from_dict({}),
-        prototype=default_buffer_prototype(),
-    )
-    for codec in codecs:
-        codec.validate(shape=spec.shape, dtype=spec.dtype, chunk_grid=chunk_grid)
-        spec = codec.resolve_metadata(spec)
-
-
 @dataclass(frozen=True)
 class BatchedCodecPipeline(CodecPipeline):
     """Default codec pipeline.
@@ -680,7 +658,8 @@ class BatchedCodecPipeline(CodecPipeline):
         dtype: ZDType[TBaseDType, TBaseScalar],
         chunk_grid: ChunkGridMetadata,
     ) -> None:
-        _validate_codecs(tuple(self), shape=shape, dtype=dtype, chunk_grid=chunk_grid)
+        for codec in self:
+            codec.validate(shape=shape, dtype=dtype, chunk_grid=chunk_grid)
 
     def compute_encoded_size(self, byte_length: int, array_spec: ArraySpec) -> int:
         for codec in self:
@@ -1090,7 +1069,8 @@ class FusedCodecPipeline(CodecPipeline):
         dtype: ZDType[TBaseDType, TBaseScalar],
         chunk_grid: ChunkGridMetadata,
     ) -> None:
-        _validate_codecs(self.codecs, shape=shape, dtype=dtype, chunk_grid=chunk_grid)
+        for codec in self.codecs:
+            codec.validate(shape=shape, dtype=dtype, chunk_grid=chunk_grid)
 
     def compute_encoded_size(self, byte_length: int, array_spec: ArraySpec) -> int:
         for codec in self:
