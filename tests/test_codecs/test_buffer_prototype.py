@@ -101,7 +101,7 @@ class DeviceBuffer(core.Buffer):
 
     @classmethod
     def from_buffer(cls, buffer: core.Buffer) -> Self:
-        if not isinstance(buffer, DeviceBuffer):
+        if not isinstance(buffer.as_array_like(), DeviceArray):
             # As `zarr.core.buffer.gpu.Buffer.from_buffer` does, by way of its constructor.
             warnings.warn(
                 "a buffer from host memory takes the slow path", ZarrUserWarning, stacklevel=2
@@ -118,7 +118,7 @@ class DeviceBuffer(core.Buffer):
     def combine(self, others: Iterable[core.Buffer]) -> Self:
         data: list[Any] = [self._data]
         for other in others:
-            if not isinstance(other, DeviceBuffer):
+            if not isinstance(other.as_array_like(), DeviceArray):
                 # As `zarr.core.buffer.gpu.Buffer.combine` does, by way of its constructor.
                 warnings.warn(
                     "combining host memory takes the slow path", ZarrUserWarning, stacklevel=2
@@ -588,17 +588,14 @@ def test_codecs_use_the_given_prototype(
             assert {"encode", "decode"} <= set(codec.calls), codec
 
 
-@pytest.mark.parametrize(
-    "direction",
-    [d for d in DIRECTIONS if d.prototype is cpu.buffer_prototype],
-    ids=lambda d: d.name,
-)
+@pytest.mark.parametrize("direction", DIRECTIONS, ids=lambda d: d.name)
 def test_v2_codec_decodes_into_the_given_prototype(direction: Direction) -> None:
     """`V2Codec` returns the spec's prototype's array kind, not the configured one.
 
     The pipeline copies a decoded chunk into an output buffer of the call's kind,
-    so an array read alone would not show a decoded chunk of the wrong kind.
-    `V2Codec` runs numcodecs, which works on host memory only.
+    so an array read alone would not show a decoded chunk of the wrong kind. No
+    filters or compressor: numcodecs runs on host memory only, and a GPU v2 array
+    without them is a real case.
     """
     zdtype = get_data_type_from_native_dtype(np.dtype("int32"))
     spec = ArraySpec(
@@ -608,7 +605,7 @@ def test_v2_codec_decodes_into_the_given_prototype(direction: Direction) -> None
         config=ArrayConfig.from_dict({}),
         prototype=direction.prototype,
     )
-    codec = V2Codec(filters=(numcodecs.Delta(dtype="<i4"),), compressor=numcodecs.Zlib())
+    codec = V2Codec(filters=None, compressor=None)
     data = np.arange(4, dtype="int32").reshape(2, 2)
     chunk = direction.prototype.nd_buffer.from_numpy_array(data)
     with config.set(direction.buffer_config):
@@ -815,11 +812,17 @@ class RawFilterCodec(ArrayArrayCodec):
     def compute_encoded_size(self, input_byte_length: int, _chunk_spec: ArraySpec) -> int:
         return input_byte_length
 
-    async def _encode_single(self, chunk_array: NDBuffer, chunk_spec: ArraySpec) -> NDBuffer:
+    def _encode_sync(self, chunk_array: NDBuffer, chunk_spec: ArraySpec) -> NDBuffer:
         return chunk_array
 
-    async def _decode_single(self, chunk_array: Any, chunk_spec: ArraySpec) -> Any:
+    def _decode_sync(self, chunk_array: Any, chunk_spec: ArraySpec) -> Any:
         return np.asarray(chunk_array)
+
+    async def _encode_single(self, chunk_array: NDBuffer, chunk_spec: ArraySpec) -> NDBuffer:
+        return self._encode_sync(chunk_array, chunk_spec)
+
+    async def _decode_single(self, chunk_array: Any, chunk_spec: ArraySpec) -> Any:
+        return self._decode_sync(chunk_array, chunk_spec)
 
 
 @dataclass(frozen=True)
@@ -834,13 +837,19 @@ class RawSerializerCodec(ArrayBytesCodec):
     def compute_encoded_size(self, input_byte_length: int, _chunk_spec: ArraySpec) -> int:
         return input_byte_length
 
-    async def _encode_single(self, chunk_array: NDBuffer, chunk_spec: ArraySpec) -> Buffer:
+    def _encode_sync(self, chunk_array: NDBuffer, chunk_spec: ArraySpec) -> Buffer:
         return chunk_spec.prototype.buffer.from_bytes(chunk_array.as_numpy_array().tobytes())
 
-    async def _decode_single(self, chunk_bytes: Any, chunk_spec: ArraySpec) -> Any:
+    def _decode_sync(self, chunk_bytes: Any, chunk_spec: ArraySpec) -> Any:
         raw = chunk_bytes if isinstance(chunk_bytes, bytes) else chunk_bytes.to_bytes()
         dtype = chunk_spec.dtype.to_native_dtype()
         return np.frombuffer(raw, dtype=dtype).reshape(chunk_spec.shape)
+
+    async def _encode_single(self, chunk_array: NDBuffer, chunk_spec: ArraySpec) -> Buffer:
+        return self._encode_sync(chunk_array, chunk_spec)
+
+    async def _decode_single(self, chunk_bytes: Any, chunk_spec: ArraySpec) -> Any:
+        return self._decode_sync(chunk_bytes, chunk_spec)
 
 
 @dataclass(frozen=True)
@@ -855,11 +864,17 @@ class RawBytesCodec(BytesBytesCodec):
     def compute_encoded_size(self, input_byte_length: int, _chunk_spec: ArraySpec) -> int:
         return input_byte_length
 
-    async def _encode_single(self, chunk_bytes: Buffer, chunk_spec: ArraySpec) -> Buffer:
+    def _encode_sync(self, chunk_bytes: Buffer, chunk_spec: ArraySpec) -> Buffer:
         return chunk_bytes
 
-    async def _decode_single(self, chunk_bytes: Buffer, chunk_spec: ArraySpec) -> Any:
+    def _decode_sync(self, chunk_bytes: Buffer, chunk_spec: ArraySpec) -> Any:
         return chunk_bytes.to_bytes()
+
+    async def _encode_single(self, chunk_bytes: Buffer, chunk_spec: ArraySpec) -> Buffer:
+        return self._encode_sync(chunk_bytes, chunk_spec)
+
+    async def _decode_single(self, chunk_bytes: Buffer, chunk_spec: ArraySpec) -> Any:
+        return self._decode_sync(chunk_bytes, chunk_spec)
 
 
 @pytest.mark.parametrize("pipeline", PIPELINES)

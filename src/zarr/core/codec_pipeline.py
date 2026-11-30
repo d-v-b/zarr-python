@@ -542,8 +542,9 @@ class AsyncChunkTransform:
     correctly-evolved per-stage spec (via the shared `resolve_aa_specs`).
 
     Unlike ChunkTransform it places no `SupportsSyncCodec` requirement on the
-    codecs, so it works for async-only codecs. Like ChunkTransform it passes
-    every codec's input and output as the kind `chunk_spec.prototype` names. Unlike the batched codec API it
+    codecs, so it works for async-only codecs. Like ChunkTransform it gives
+    every codec its input as the kind its own spec names, and returns the
+    chain's output as the kind `chunk_spec.prototype` names. Unlike the batched codec API it
     operates on one chunk at a time — the mini-batch fan-out is a
     BatchedCodecPipeline concern and deliberately not reintroduced here.
     """

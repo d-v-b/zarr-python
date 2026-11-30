@@ -230,9 +230,10 @@ class ChunkTransform:
     All codecs must implement `SupportsSyncCodec`. Construction will
     raise `TypeError` if any codec does not.
 
-    Every codec gets its input, and every codec's output is passed on, as the
-    buffer kind `chunk_spec.prototype` names (see `_as_prototype_buffer`), so a
-    codec that ignores the prototype cannot mix buffer kinds in the chain.
+    Every codec gets its input as the buffer kind its own spec's prototype
+    names, and the chain's output is returned as the kind `chunk_spec.prototype`
+    names (see `_as_prototype_buffer`), so a codec that ignores the prototype
+    cannot mix buffer kinds in the chain.
     """
 
     codecs: tuple[Codec, ...]
