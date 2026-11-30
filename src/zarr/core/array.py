@@ -2172,11 +2172,6 @@ class AsyncZarrArrayIO:
         return self._metadata.shape
 
     @property
-    def store(self) -> Store:
-        """The store that holds the array."""
-        return self._store_path.store
-
-    @property
     def path(self) -> str:
         """The array's path in its store."""
         return self._store_path.path
@@ -2611,11 +2606,6 @@ class ZarrArrayIO:
     def shape(self) -> tuple[int, ...]:
         """See `AsyncZarrArrayIO.shape`."""
         return self._async_io.shape
-
-    @property
-    def store(self) -> Store:
-        """See `AsyncZarrArrayIO.store`."""
-        return self._async_io.store
 
     @property
     def path(self) -> str:
