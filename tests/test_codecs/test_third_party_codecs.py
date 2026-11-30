@@ -329,16 +329,6 @@ def _store(pipeline: str, tmp_path: Path) -> Store:
     return RecordingStore()
 
 
-def _require(case: Case) -> None:
-    for module in case.requires:
-        pytest.importorskip(module)
-
-
-def _pipeline_config(pipeline: str) -> dict[str, Any]:
-    # zarrs falls back to zarr's own pipeline for arrays it cannot handle, unless strict.
-    return {"codec_pipeline.path": pipeline, "codec_pipeline.strict": True}
-
-
 def _round_trip_case(
     case: Case, layout: Layout, pipeline: str, direction: Direction, tmp_path: Path
 ) -> None:
