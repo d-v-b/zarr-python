@@ -9,10 +9,10 @@ so the codecs are the packages' own, not stand-ins.
 The fake device array is an `np.ndarray` subclass in host memory, so it
 refuses to be mixed with host arrays in NumPy calls, but C or Rust code that
 reads its buffer takes it as host memory. With CuPy, numcodecs codecs and
-zarrs fail where they read a device array directly: a passing device
-direction here does not mean the package works on a GPU, only that zarr hands
-it the kinds it should. zarrs ignores the prototype, so its cases check that
-it stays compatible with zarr's `CodecPipeline` interface.
+zarrs fail where they read a device array directly, so those cases run with a
+host prototype only (`Case.host_only`); imagecodecs' zarr 3 codecs copy to the
+host themselves and run in every direction. zarrs ignores the prototype, so
+its cases check that it stays compatible with zarr's `CodecPipeline` interface.
 
 The packages are optional: a case is skipped when its package is not
 installed. The `third-party-codecs` hatch environment installs them.
@@ -29,16 +29,15 @@ import pytest
 
 import zarr
 from zarr.codecs import BytesCodec, Crc32cCodec, ShardingCodec, TransposeCodec, ZstdCodec
-from zarr.core.buffer import BufferPrototype, cpu
+from zarr.core.buffer import cpu
 from zarr.core.config import config
 from zarr.registry import get_pipeline_class
 from zarr.storage import LocalStore
 
 from .buffer_kinds import (
-    DEVICE_PROTOTYPE,
     DIRECTIONS,
     PIPELINES,
-    UNUSABLE_CONFIG,
+    UNUSABLE_CONFIG_DIRECTIONS,
     Direction,
     RecordingStore,
     host,
@@ -47,7 +46,7 @@ from .buffer_kinds import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterable
     from pathlib import Path
 
     from zarr.abc.codec import ArrayArrayCodec, ArrayBytesCodec, BytesBytesCodec, Codec
@@ -91,7 +90,10 @@ class Case:
     `requires` names the modules the case imports; it is skipped if one is
     missing. `v3` and `v2` build the codecs for each format; `None` means the
     case has no codecs of that format. `pipelines` are the codec pipelines to
-    run it under.
+    run it under. A `host_only` case reads device arrays directly (numcodecs
+    codecs, zarrs' Rust code), which fails on CuPy whatever zarr does; the fake
+    device array is host memory underneath and would let it pass, so it runs
+    with a host prototype only.
     """
 
     name: str
@@ -100,6 +102,7 @@ class Case:
     v3: Callable[[], V3Chain] | None
     v2: Callable[[], V2Codecs] | None
     pipelines: tuple[str, ...] = PIPELINES
+    host_only: bool = False
 
     def layouts(self) -> tuple[Layout, ...]:
         return (*(V3_LAYOUTS if self.v3 else ()), *(("v2",) if self.v2 else ()))
@@ -237,21 +240,49 @@ CASES = (
         ("imagecodecs",),
         "int32",
         _imagecodecs_filters_and_compressors,
-        _imagecodecs_numcodecs,
+        None,
     ),
     Case("imagecodecs-pcodec", ("imagecodecs",), "int32", _imagecodecs_pcodec, None),
     Case("imagecodecs-zfp", ("imagecodecs",), "float32", _imagecodecs_zfp, None),
     Case("imagecodecs-png", ("imagecodecs",), "uint8", _imagecodecs_png, None),
-    Case("numcodecs-pcodec", ("pcodec",), "int32", _pcodec_v3, _pcodec_v2),
-    Case("numcodecs-zfpy", ("zfpy",), "float64", _zfpy_v3, _zfpy_v2),
-    Case("zarrs", ("zarrs",), "int32", _zarrs_v3, _zarrs_v2, pipelines=(ZARRS_PIPELINE,)),
+    Case(
+        "imagecodecs-numcodecs",
+        ("imagecodecs",),
+        "int32",
+        None,
+        _imagecodecs_numcodecs,
+        host_only=True,
+    ),
+    Case("numcodecs-pcodec", ("pcodec",), "int32", _pcodec_v3, _pcodec_v2, host_only=True),
+    Case("numcodecs-zfpy", ("zfpy",), "float64", _zfpy_v3, _zfpy_v2, host_only=True),
+    Case(
+        "zarrs",
+        ("zarrs",),
+        "int32",
+        _zarrs_v3,
+        _zarrs_v2,
+        pipelines=(ZARRS_PIPELINE,),
+        host_only=True,
+    ),
 )
-CASE_LAYOUT_PIPELINES = [
-    pytest.param(case, layout, pipeline, id=f"{case.name}-{layout}-{pipeline.rsplit('.', 1)[-1]}")
-    for case in CASES
-    for layout in case.layouts()
-    for pipeline in case.pipelines
-]
+
+
+def _cases(directions: Iterable[Direction]) -> list[Any]:
+    """The (case, layout, pipeline, direction) combinations each case can run in."""
+    return [
+        pytest.param(
+            case,
+            layout,
+            pipeline,
+            direction,
+            id=f"{case.name}-{layout}-{pipeline.rsplit('.', 1)[-1]}-{direction.name}",
+        )
+        for case in CASES
+        for layout in case.layouts()
+        for pipeline in case.pipelines
+        for direction in directions
+        if not case.host_only or direction.prototype is cpu.buffer_prototype
+    ]
 
 
 def _create(store: Store, layout: Layout, case: Case) -> zarr.Array[Any]:
@@ -308,23 +339,25 @@ def _pipeline_config(pipeline: str) -> dict[str, Any]:
     return {"codec_pipeline.path": pipeline, "codec_pipeline.strict": True}
 
 
-@pytest.mark.parametrize("direction", DIRECTIONS, ids=lambda d: d.name)
-@pytest.mark.parametrize(("case", "layout", "pipeline"), CASE_LAYOUT_PIPELINES)
-def test_third_party_codecs_use_the_given_prototype(
+def _round_trip_case(
     case: Case, layout: Layout, pipeline: str, direction: Direction, tmp_path: Path
 ) -> None:
-    """Reads and writes through another package's codecs produce the given prototype's kind.
+    """Create the case's array, then run the round trip in `direction` and check what it returns.
 
-    The read results must be the given prototype's array kind and hold the
-    written values; the values a `RecordingStore` receives must be the given
-    prototype's buffer kind.
+    The read results must be the direction's array kind and hold the written
+    values; the values a `RecordingStore` receives must be its buffer kind.
     """
-    _require(case)
+    for module in case.requires:
+        pytest.importorskip(module)
     store = _store(pipeline, tmp_path)
-    with config.set({**direction.buffer_config, **_pipeline_config(pipeline)}):
+    # zarrs falls back to zarr's own pipeline for arrays it cannot handle, unless strict.
+    pipeline_config = {"codec_pipeline.path": pipeline, "codec_pipeline.strict": True}
+    # The array's metadata is written with the configured kind, so create it first.
+    with config.set(pipeline_config):
         array = _create(store, layout, case)
         # A misspelled path would leave zarr's default pipeline in place.
         assert type(array._async_array.codec_pipeline) is get_pipeline_class()
+    with config.set({**direction.buffer_config, **pipeline_config}):
         results = asyncio.run(round_trip(array, direction.prototype))
     for got, expected in results:
         assert type(got) is direction.array_type
@@ -333,24 +366,24 @@ def test_third_party_codecs_use_the_given_prototype(
         assert store.chunk_value_types == {direction.prototype.buffer}
 
 
+@pytest.mark.parametrize(("case", "layout", "pipeline", "direction"), _cases(DIRECTIONS))
+def test_third_party_codecs_use_the_given_prototype(
+    case: Case, layout: Layout, pipeline: str, direction: Direction, tmp_path: Path
+) -> None:
+    """Reads and writes through another package's codecs produce the given prototype's kind."""
+    _round_trip_case(case, layout, pipeline, direction, tmp_path)
+
+
 @pytest.mark.parametrize(
-    "prototype", [cpu.buffer_prototype, DEVICE_PROTOTYPE], ids=["host", "device"]
+    ("case", "layout", "pipeline", "direction"), _cases(UNUSABLE_CONFIG_DIRECTIONS)
 )
-@pytest.mark.parametrize(("case", "layout", "pipeline"), CASE_LAYOUT_PIPELINES)
 def test_third_party_codecs_read_no_buffer_config(
-    case: Case, layout: Layout, pipeline: str, prototype: BufferPrototype, tmp_path: Path
+    case: Case, layout: Layout, pipeline: str, direction: Direction, tmp_path: Path
 ) -> None:
     """With a prototype given, no buffer is built from `zarr.config`.
 
-    `zarr.config` names a buffer kind that cannot be built; reads and writes
-    still work. The other test cannot see a buffer zarr builds from
-    `zarr.config` when the pipeline converts it to the given kind afterwards.
+    `zarr.config` names a buffer kind that cannot be built. The other test
+    cannot see a buffer zarr builds from `zarr.config` when the pipeline
+    converts it to the given kind afterwards.
     """
-    _require(case)
-    store = _store(pipeline, tmp_path)
-    with config.set(_pipeline_config(pipeline)):
-        array = _create(store, layout, case)
-    with config.set({**UNUSABLE_CONFIG, **_pipeline_config(pipeline)}):
-        results = asyncio.run(round_trip(array, prototype))
-    for got, expected in results:
-        np.testing.assert_array_equal(host(got), expected)
+    _round_trip_case(case, layout, pipeline, direction, tmp_path)
