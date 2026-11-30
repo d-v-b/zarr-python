@@ -99,8 +99,13 @@ class TransposeCodec(ArrayArrayCodec):
     def resolve_chunk_grid(self, chunk_grid: ChunkGridMetadata) -> ChunkGridMetadata:
         """Permute the grid's dimensions as `resolve_metadata` permutes the chunk shape.
 
-        A rectilinear grid's edge lists move with their dimensions.
+        A rectilinear grid's edge lists move with their dimensions. A grid with another
+        number of dimensions than `order` is returned unchanged: a codec before this
+        one changed the number of dimensions of a chunk without declaring its grid, so
+        the grid no longer describes the chunks.
         """
+        if chunk_grid.ndim != len(self.order):
+            return chunk_grid
         if isinstance(chunk_grid, RegularChunkGridMetadata):
             return replace(
                 chunk_grid, chunk_shape=tuple(chunk_grid.chunk_shape[i] for i in self.order)

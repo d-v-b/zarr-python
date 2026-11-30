@@ -24,7 +24,7 @@ from zarr.codecs import (
     ShardingCodec,
     TransposeCodec,
 )
-from zarr.codecs.numcodecs import CRC32
+from zarr.codecs.numcodecs import CRC32, PackBits
 from zarr.codecs.sharding import (
     INDEX_LOCATION,
     MAX_UINT_64,
@@ -1500,6 +1500,28 @@ def test_sharding_codec_rejects_inner_chunk_size_zero(chunk_shape: Any) -> None:
     codec or stored document can hold one."""
     with pytest.raises(ValueError, match=r"Dimension \d: chunk edge length must be >= 1, got"):
         ShardingCodec(chunk_shape=chunk_shape)
+
+
+@pytest.mark.filterwarnings(
+    "ignore:Combining a `sharding_indexed` codec:zarr.errors.ZarrUserWarning"
+)
+@pytest.mark.parametrize("inner_chunk_shape", [(13,), (1,)])
+def test_sharding_after_flattening_filter(inner_chunk_shape: tuple[int, ...]) -> None:
+    """A sharding codec after a filter that flattens each chunk is used with the
+    flattened shard shape: `PackBits` turns a chunk of 8 * 12 booleans into 13 bytes,
+    which the inner chunk shape divides."""
+    data = np.arange(96).reshape(8, 12) % 3 == 0
+    array = zarr.create_array(
+        MemoryStore(),
+        shape=(8, 12),
+        chunks=(8, 12),
+        dtype=bool,
+        filters=[PackBits()],
+        serializer=ShardingCodec(chunk_shape=inner_chunk_shape),
+        compressors=None,
+    )
+    array[...] = data
+    assert np.array_equal(array[...], data)
 
 
 # Each case pairs codecs that zarr stores with codecs that differ only in a sharding

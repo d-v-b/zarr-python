@@ -1423,7 +1423,7 @@ def test_sharding_rejects_non_divisible_rectilinear() -> None:
     grid_meta = RectilinearChunkGridMetadata(chunk_shapes=((10, 20, 17), (50, 50)))
 
     with pytest.raises(ValueError, match="divisible"):
-        codec.check_chunk_grid(grid_meta)
+        codec._check_chunk_grid(grid_meta)
 
 
 def test_sharding_accepts_divisible_rectilinear() -> None:
@@ -1434,7 +1434,7 @@ def test_sharding_accepts_divisible_rectilinear() -> None:
     codec = ShardingCodec(chunk_shape=(5, 5))
     grid_meta = RectilinearChunkGridMetadata(chunk_shapes=((10, 20, 30), (50, 50)))
 
-    codec.check_chunk_grid(grid_meta)
+    codec._check_chunk_grid(grid_meta)
 
 
 def test_sharding_rejects_non_divisible_among_repeated_edges() -> None:
@@ -1446,7 +1446,7 @@ def test_sharding_rejects_non_divisible_among_repeated_edges() -> None:
     codec = ShardingCodec(chunk_shape=(5,))
     grid_meta = RectilinearChunkGridMetadata(chunk_shapes=((10, 10, 7),))
     with pytest.raises(ValueError, match="divisible"):
-        codec.check_chunk_grid(grid_meta)
+        codec._check_chunk_grid(grid_meta)
 
 
 def test_sharding_accepts_all_repeated_divisible_edges() -> None:
@@ -1457,7 +1457,7 @@ def test_sharding_accepts_all_repeated_divisible_edges() -> None:
     # edges (10, 10, 20, 10) — unique values {10, 20}, both divisible by 5
     codec = ShardingCodec(chunk_shape=(5,))
     grid_meta = RectilinearChunkGridMetadata(chunk_shapes=((10, 10, 20, 10),))
-    codec.check_chunk_grid(grid_meta)
+    codec._check_chunk_grid(grid_meta)
 
 
 # ---------------------------------------------------------------------------

@@ -280,7 +280,8 @@ def test_bytes_fill_value_as_integers() -> None:
 
 
 def test_sharding_behind_transpose() -> None:
-    """A sharding codec after a `transpose` is read against the transposed chunk."""
+    """A sharding codec after a `transpose` is checked against the transposed chunk,
+    so its metadata is stored."""
     # The transposed chunk is (4, 2), which inner chunks of (4, 1) divide.
     sharding = {
         "name": "sharding_indexed",
@@ -291,7 +292,8 @@ def test_sharding_behind_transpose() -> None:
         },
     }
     transpose = {"name": "transpose", "configuration": {"order": (1, 0)}}
-    ArrayV3Metadata.from_dict(_document("uint8", 0, [transpose, sharding], chunk_shape=(2, 4)))
+    document = _document("uint8", 0, [transpose, sharding], chunk_shape=(2, 4))
+    ArrayV3Metadata.from_dict(document).to_buffer_dict(zarr.core.buffer.default_buffer_prototype())
 
 
 @pytest.mark.skipif(not _HAS_CAST_VALUE_RS, reason="cast-value-rs not installed")

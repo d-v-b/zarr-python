@@ -409,7 +409,8 @@ def check_storable(metadata: ArrayV3Metadata) -> None:
 
     Every serialization of array metadata for a store calls this, before the store is
     touched: `ArrayV3Metadata.to_buffer_dict` and, for the arrays in a group's
-    consolidated metadata, `GroupMetadata.to_buffer_dict`.
+    consolidated metadata, `GroupMetadata.to_buffer_dict`. `ArrayV3Metadata.to_buffer_dict`
+    also checks the shards of its sharding codecs.
     """
     if isinstance(metadata.chunk_grid, RectilinearChunkGridMetadata):
         _check_rectilinear_chunks_enabled()
@@ -669,15 +670,16 @@ class ArrayV3Metadata(Metadata):
         ------
         ValueError
             If the metadata may not be stored (see `check_storable`), or if a sharding
-            codec's inner chunk shape does not divide the shards it receives. An array
-            stored that way can be opened, but its shards cannot be read or written, so
-            zarr does not store its metadata. Consolidated metadata copies the documents
-            of arrays already stored, so it does not check this.
+            codec's inner chunk shape does not divide the shards it receives, as the
+            codecs before it leave the chunk grid (see `BaseCodec.resolve_chunk_grid`).
+            An array stored that way can be opened, but its shards cannot be read or
+            written. The arrays in a group's consolidated metadata are not checked for
+            this, so a group that holds such an array can still be consolidated.
         """
-        from zarr.codecs.sharding import check_shard_chunk_grids
+        from zarr.codecs.sharding import _check_shard_chunk_grids
 
         check_storable(self)
-        check_shard_chunk_grids(self.codecs, self.chunk_grid)
+        _check_shard_chunk_grids(self.codecs, self.chunk_grid)
         indent = config.get("json_indent")
         return {ZARR_JSON: json_to_buffer(self.to_dict(), prototype=prototype, indent=indent)}
 
