@@ -14,7 +14,12 @@ implementation, such as one built on zarrs, can provide without zarr-python's
 internals:
 
 - A selection is an array subset: slices with a step of 1 and `Ellipsis`, and the
-  data read or written has the subset's shape. Integers are not selections, because
+  data read or written has the subset's shape. Slice bounds mean what they mean to
+  NumPy: a negative bound counts from the end, a bound past the end is clipped, and a
+  slice that ends before it starts is empty. A tuple with fewer entries than
+  dimensions selects all of the trailing ones. The type of the error an
+  implementation raises for a selection it refuses is not part of the interface.
+  Integers are not selections, because
   implementations differ on whether an integer keeps its axis; select one element of
   an axis with `slice(i, i + 1)`. NumPy indexing (integers that drop axes, steps,
   index arrays) belongs to a layer above, such as `zarr.Array`.

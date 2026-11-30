@@ -409,7 +409,9 @@ def test_store_array_subset_writes_what_array_writes(dtype: Any, selection: Any,
     np.testing.assert_array_equal(io[:], array[:])
 
 
-@pytest.mark.parametrize("selection", [1, np.int64(1), (slice(None), 0), None, [0]])
+@pytest.mark.parametrize(
+    "selection", [1, np.int64(1), True, (slice(None), 0), None, [0], ((slice(None),),)]
+)
 def test_selections_refuse_anything_but_slices_and_ellipsis(selection: Any) -> None:
     """Integers are not selections, for reads or writes: implementations differ on
     whether one keeps its axis."""
@@ -420,12 +422,41 @@ def test_selections_refuse_anything_but_slices_and_ellipsis(selection: Any) -> N
         io.store_array_subset(selection, 0)
 
 
-def test_selections_refuse_slices_with_a_step() -> None:
+@pytest.mark.parametrize("step", [2, 0, -1])
+def test_selections_refuse_slices_with_a_step(step: int) -> None:
     io = ZarrArrayIO.of(zarr.create_array(MemoryStore(), shape=(4,), dtype="int64"))
     with pytest.raises(ValueError, match="step of 1"):
-        io.retrieve_array_subset(slice(0, 4, 2))
+        io.retrieve_array_subset(slice(0, 4, step))
     with pytest.raises(ValueError, match="step of 1"):
-        io.store_array_subset(slice(0, 4, 2), 0)
+        io.store_array_subset(slice(0, 4, step), 0)
+
+
+@pytest.mark.parametrize(
+    "selection",
+    [
+        (slice(-2, None),),
+        (slice(None, -1), slice(1, 2)),
+        slice(2, 100),
+        slice(3, 1),
+        (Ellipsis, slice(-1, None)),
+        slice(None, None, 1),
+        (),
+    ],
+)
+def test_slice_bounds_mean_what_they_mean_to_numpy(selection: Any) -> None:
+    """Negative bounds count from the end, bounds past the end are clipped, a reversed
+    slice is empty and missing trailing entries select whole dimensions, for reads and
+    writes alike."""
+    expected = np.arange(12).reshape(4, 3)
+    io = ZarrArrayIO.of(
+        zarr.create_array(MemoryStore(), shape=(4, 3), chunks=(2, 2), dtype="int64")
+    )
+    io[...] = expected
+
+    np.testing.assert_array_equal(io[selection], expected[selection])
+    io[selection] = -1
+    expected[selection] = -1
+    np.testing.assert_array_equal(io[...], expected)
 
 
 def test_store_array_subset_refuses_an_out_of_range_number() -> None:
