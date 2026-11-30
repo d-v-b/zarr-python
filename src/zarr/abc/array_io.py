@@ -28,9 +28,13 @@ internals:
   `from_dlpack`. Data written is an array that exports through DLPack (`ArrayData`),
   with exactly the selected region's shape and the array's data type: nothing is
   broadcast or cast, so that the same data means the same values to every
-  implementation. An implementation may refuse data on a device it cannot read, or
-  of a data type it cannot import (DLPack has no strings, for example).
-- Chunk indices are non-negative integers, one for each dimension.
+  implementation. Byte order is not part of the data type; DLPack carries native
+  byte order, which every implementation reads. An implementation may refuse data it
+  cannot import: on a device it cannot read, of a data type or byte order it does not
+  take (DLPack has no strings, for example), or not in C order. Refusals differ
+  between implementations; values written do not.
+- Chunk indices are non-negative integers, one for each dimension. Reading or
+  writing a chunk outside the chunk grid is not part of the interface.
 - Runtime choices are per operation: `read_missing_chunks` on reads,
   `store_empty_chunks` on writes. Implementations may take more keyword options.
 """

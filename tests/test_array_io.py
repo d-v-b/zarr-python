@@ -391,7 +391,7 @@ def test_store_array_subset_refuses_data_that_is_not_a_dlpack_array(data: Any) -
         ("int64", 3, np.asarray([1.0, 2.0])),
         ("int64", 3, np.asarray([1, 2], dtype="int32")),
         ("uint8", 3, np.asarray([1, 300])),
-        (">i4", 2, np.asarray([1, 2], dtype="<i4")),
+        (">i4", 2, np.asarray([1, 2], dtype=">i8")),
         (str, 3, np.asarray(["a", "b"])),
     ],
 )
@@ -404,6 +404,38 @@ def test_store_array_subset_refuses_data_of_another_data_type(
     )
     with pytest.raises(TypeError, match="does not match the array's data type"):
         io[:] = data
+
+
+@pytest.mark.parametrize("zarr_format", [2, 3])
+@pytest.mark.parametrize("made_by", ["of", "open"])
+@pytest.mark.parametrize(
+    ("array_dtype", "data"),
+    [
+        (">i4", np.asarray([1, 2], dtype="<i4")),
+        ("<i4", np.asarray([1, 2], dtype=">i4")),
+        (">i4", np.asarray([1, 2], dtype=">i4")),
+        (">f8", np.asarray([1.5, 2.5], dtype="<f8")),
+        (">U2", np.asarray(["ab", "c"], dtype="<U2")),
+        (
+            [("x", ">i4"), ("y", "<f8")],
+            np.asarray([(1, 2.5), (3, 4.5)], dtype=[("x", "<i4"), ("y", ">f8")]),
+        ),
+    ],
+)
+def test_store_array_subset_writes_data_in_either_byte_order(
+    zarr_format: Literal[2, 3], made_by: str, array_dtype: Any, data: Any
+) -> None:
+    """Byte order is not part of the data type, however the value was made: data in
+    either order writes the same values, and what one value reads another writes."""
+    store = MemoryStore()
+    array = zarr.create_array(store, shape=(2,), dtype=array_dtype, zarr_format=zarr_format)
+    io = ZarrArrayIO.of(array) if made_by == "of" else ZarrArrayIO.open(store)
+
+    io[:] = data
+    ZarrArrayIO.open(store)[:] = np.asarray(ZarrArrayIO.of(array)[:])
+
+    np.testing.assert_array_equal(np.asarray(io[:]), data)
+    np.testing.assert_array_equal(array[:], data)
 
 
 @pytest.mark.parametrize(

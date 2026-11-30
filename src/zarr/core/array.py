@@ -1970,16 +1970,24 @@ _DLPACK_CPU: Final = 1
 """DLPack's device type for host memory (`kDLCPU`)."""
 
 
+def _in_native_byte_order(dtype: np.dtype[Any]) -> np.dtype[Any]:
+    """`dtype` in native byte order, fields included."""
+    return dtype if dtype.isnative else dtype.newbyteorder("=")
+
+
 def _exact_data(data: ArrayData, dtype: TBaseDType, shape: tuple[int, ...]) -> Any:
     """`data` to write to a region of `shape` of an array of `dtype`: an array that
     exports through DLPack, as every NumPy array does, with exactly that shape and data
-    type. Nothing is broadcast or cast. Raises `TypeError` for other data or another
-    data type, and `ValueError` for another shape.
+    type. Byte order is not part of the data type: it changes no value, and DLPack
+    carries only native byte order, so data in either order is written. Nothing is
+    broadcast or cast. Raises `TypeError` for other data or another data type, and
+    `ValueError` for another shape.
 
-    Host data with `__array__` (NumPy, pyarrow) is read with `numpy.asarray`, since some
-    of it (strings, pyarrow with nulls) cannot export through DLPack; host data without
-    it is viewed through `numpy.from_dlpack`. Device data with `__array__` (CuPy) is
-    passed on as it is, for a device prototype to write."""
+    Host data with `__array__` is read with `numpy.asarray`, as that data's own NumPy
+    view, since some of it (NumPy string and record arrays, non-native byte order)
+    cannot export through DLPack; host data without it is viewed through
+    `numpy.from_dlpack`. Device data with `__array__` (CuPy) is passed on as it is, for a
+    device prototype to write."""
     if not isinstance(data, SupportsDLPack):
         raise TypeError(
             f"Data to write must be an array that exports through DLPack, such as a NumPy "
@@ -2000,7 +2008,14 @@ def _exact_data(data: ArrayData, dtype: TBaseDType, shape: tuple[int, ...]) -> A
         raise ValueError(
             f"Data of shape {tuple(array.shape)} does not match the region's shape {shape}."
         )
-    if np.dtype(array.dtype) != dtype:
+    try:
+        given = np.dtype(array.dtype)
+    except TypeError:
+        raise TypeError(
+            f"Data of data type {array.dtype}, which NumPy cannot read, does not match the "
+            f"array's data type {dtype}."
+        ) from None
+    if _in_native_byte_order(given) != _in_native_byte_order(np.dtype(dtype)):
         raise TypeError(
             f"Data of data type {array.dtype} does not match the array's data type "
             f"{dtype}; cast it first."
