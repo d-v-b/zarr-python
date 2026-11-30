@@ -123,6 +123,12 @@ test = [
     "pytest-codspeed==5.0.4",
     "uv==0.13.7",
 ]
+# tests/test_array_io_zarrista.py checks ZarrArrayIO against zarrista. Only machines
+# with zarrista wheels (elsewhere it builds from source, in Rust); not in min_deps,
+# whose NumPy 2.0 and typing_extensions 4.14 zarrista does not support.
+zarrista-tests = [
+    "zarrista==0.1.0; platform_machine == 'x86_64' or platform_machine == 'AMD64' or platform_machine == 'arm64' or platform_machine == 'aarch64'",
+]
 remote-tests = [
     {include-group = "test"},
     "fsspec>=2023.10.0",
@@ -157,6 +163,7 @@ docs = [
 dev = [
     {include-group = "test"},
     {include-group = "remote-tests"},
+    {include-group = "zarrista-tests"},
     {include-group = "docs"},
     "universal-pathlib",
     "mypy==2.4.1",
@@ -205,6 +212,7 @@ matrix.deps.features = [
 ]
 matrix.deps.dependency-groups = [
   {value = "remote-tests", if = ["optional"]},
+  {value = "zarrista-tests", if = ["optional"]},
 ]
 
 [tool.hatch.envs.gputest]
