@@ -22,6 +22,7 @@ import zarr.api.asynchronous
 import zarr.api.synchronous as sync_api
 from tests.conftest import json_attributes, skip_object_dtype
 from zarr import Array, Group
+from zarr.abc.codec import ArrayArrayCodec
 from zarr.abc.store import Store
 from zarr.codecs import (
     BytesCodec,
@@ -47,8 +48,14 @@ from zarr.core.array import (
     default_filters_v2,
     default_serializer_v3,
 )
-from zarr.core.array_spec import ArrayConfig, ArrayConfigParams
-from zarr.core.buffer import NDArrayLike, NDArrayLikeOrScalar, cpu, default_buffer_prototype
+from zarr.core.array_spec import ArrayConfig, ArrayConfigParams, ArraySpec
+from zarr.core.buffer import (
+    NDArrayLike,
+    NDArrayLikeOrScalar,
+    NDBuffer,
+    cpu,
+    default_buffer_prototype,
+)
 from zarr.core.chunk_grids import (
     SHARDED_INNER_CHUNK_MAX_BYTES,
     guess_chunks,
@@ -2763,3 +2770,106 @@ def test_write_structured_to_unstructured_void_array_raises(zarr_format: ZarrFor
     with pytest.raises(TypeError, match="Cannot cast array data"):
         arr[:] = np.array([(1, 2.0), (3, 4.0)], dtype=_RECORD)
     assert np.asarray(arr[:]).tobytes() == bytes(16)
+
+
+@dataclasses.dataclass(frozen=True)
+class _RecordEncodedDtype(ArrayArrayCodec):
+    """
+    Test-only identity codec that records the dtype of every array it encodes, next to the
+    native dtype of the chunk spec it was given.
+    """
+
+    is_fixed_size = True
+    # (received dtype, chunk spec native dtype) pairs, one per encoded array.
+    seen: list[tuple[np.dtype[Any], np.dtype[Any]]] = dataclasses.field(
+        default_factory=list, compare=False
+    )
+
+    def to_dict(self) -> dict[str, JSON]:
+        return {"name": "_record_encoded_dtype"}
+
+    def resolve_metadata(self, chunk_spec: ArraySpec) -> ArraySpec:
+        return chunk_spec
+
+    def compute_encoded_size(self, input_byte_length: int, _spec: ArraySpec) -> int:
+        return input_byte_length
+
+    def _record(self, chunk_array: NDBuffer, chunk_spec: ArraySpec) -> NDBuffer:
+        self.seen.append((chunk_array.as_ndarray_like().dtype, chunk_spec.dtype.to_native_dtype()))
+        return chunk_array
+
+    def _encode_sync(self, chunk_array: NDBuffer, chunk_spec: ArraySpec) -> NDBuffer:
+        return self._record(chunk_array, chunk_spec)
+
+    def _decode_sync(self, chunk_array: NDBuffer, chunk_spec: ArraySpec) -> NDBuffer:
+        return chunk_array
+
+    async def _encode_single(self, chunk_array: NDBuffer, chunk_spec: ArraySpec) -> NDBuffer:
+        return self._record(chunk_array, chunk_spec)
+
+    async def _decode_single(self, chunk_array: NDBuffer, chunk_spec: ArraySpec) -> NDBuffer:
+        return chunk_array
+
+
+@pytest.mark.parametrize(
+    "codec_pipeline",
+    [
+        "zarr.core.codec_pipeline.BatchedCodecPipeline",
+        "zarr.core.codec_pipeline.FusedCodecPipeline",
+    ],
+)
+@pytest.mark.parametrize("sharded", [False, True], ids=["unsharded", "sharded"])
+@pytest.mark.parametrize(
+    "selection",
+    [slice(0, 4), slice(1, 2), slice(0, 3)],
+    ids=["whole-chunks", "partial-chunk", "whole-and-partial-chunks"],
+)
+# "<" is little-endian and ">" is big-endian, so each pair of byte orders covers a value in
+# the array's byte order and a value in the opposite one, on hosts of either byte order.
+@pytest.mark.parametrize("value_byteorder", ["<", ">"], ids=["little-value", "big-value"])
+@pytest.mark.parametrize("array_byteorder", ["<", ">"], ids=["little-array", "big-array"])
+@pytest.mark.parametrize("kind", ["i4", "f8", "c8", "U3", "M8[s]"])
+def test_written_values_reach_codecs_in_array_byte_order(
+    codec_pipeline: str,
+    sharded: bool,
+    selection: slice,
+    value_byteorder: str,
+    array_byteorder: str,
+    kind: str,
+) -> None:
+    """
+    Every array an array-to-array codec encodes has the native dtype of its chunk spec,
+    in that dtype's byte order, and the written values read back unchanged.
+
+    Regression test: values whose dtype differed from the array's only in byte order were
+    not converted when the write covered whole chunks, because the check compared
+    `dtype.name`, which ignores byte order. The codecs then received the value's bytes in
+    the wrong byte order. A test-only codec observes this whatever real codecs tolerate.
+    """
+    array_dtype = np.dtype(f"{array_byteorder}{kind}")
+    # Chunks of 2 elements, in shards of 4 when sharded: "whole-chunks" covers one whole
+    # shard and "whole-and-partial-chunks" covers one whole inner chunk. "partial-chunk"
+    # is a control: merging into an existing chunk already casts to the array's dtype.
+    chunk_len = 2
+    shards = (4,) if sharded else None
+    # Start at 1, so no written chunk equals the fill value and skips encoding.
+    value = np.arange(1, selection.stop - selection.start + 1).astype(f"{value_byteorder}{kind}")
+    chunks_touched = len(range(selection.start // chunk_len, (selection.stop - 1) // chunk_len + 1))
+    recorder = _RecordEncodedDtype()
+    with zarr.config.set({"codec_pipeline.path": codec_pipeline}):
+        arr = zarr.create_array(
+            {},
+            shape=(8,),
+            chunks=(chunk_len,),
+            shards=shards,
+            dtype=array_dtype,
+            filters=[recorder],
+        )
+        expected = np.asarray(arr[:])
+        expected[selection] = value
+        arr[selection] = value
+        actual = np.asarray(arr[:])
+    assert len(recorder.seen) >= chunks_touched
+    assert [received for received, _ in recorder.seen] == [native for _, native in recorder.seen]
+    assert all(native == array_dtype for _, native in recorder.seen)
+    np.testing.assert_array_equal(actual, expected)
