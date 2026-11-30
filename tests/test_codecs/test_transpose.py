@@ -151,6 +151,7 @@ def test_sharding_after_transpose(
         assert np.array_equal(a[...], data)
 
 
+@pytest.mark.filterwarnings("ignore:Combining a `sharding_indexed` codec")
 @pytest.mark.parametrize(
     ("shape", "chunks", "filters", "inner_chunks"),
     [

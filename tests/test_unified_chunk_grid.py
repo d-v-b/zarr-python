@@ -1417,59 +1417,47 @@ def test_sharding_accepts_rectilinear_outer_grid() -> None:
 def test_sharding_rejects_non_divisible_rectilinear() -> None:
     """Rectilinear shard sizes not divisible by inner chunk_shape should raise."""
     from zarr.codecs.sharding import ShardingCodec
-    from zarr.core.dtype import Float32
     from zarr.core.metadata.v3 import RectilinearChunkGridMetadata
 
     codec = ShardingCodec(chunk_shape=(5, 5))
     grid_meta = RectilinearChunkGridMetadata(chunk_shapes=((10, 20, 17), (50, 50)))
 
     with pytest.raises(ValueError, match="divisible"):
-        codec.validate(
-            shape=(47, 100),
-            dtype=Float32(),
-            chunk_grid=grid_meta,
-        )
+        codec.check_chunk_grid(grid_meta)
 
 
 def test_sharding_accepts_divisible_rectilinear() -> None:
     """Rectilinear shard sizes all divisible by inner chunk_shape should pass."""
     from zarr.codecs.sharding import ShardingCodec
-    from zarr.core.dtype import Float32
     from zarr.core.metadata.v3 import RectilinearChunkGridMetadata
 
     codec = ShardingCodec(chunk_shape=(5, 5))
     grid_meta = RectilinearChunkGridMetadata(chunk_shapes=((10, 20, 30), (50, 50)))
 
-    codec.validate(
-        shape=(60, 100),
-        dtype=Float32(),
-        chunk_grid=grid_meta,
-    )
+    codec.check_chunk_grid(grid_meta)
 
 
 def test_sharding_rejects_non_divisible_among_repeated_edges() -> None:
     """Shard validation catches a non-divisible edge even among many repeated valid ones."""
     from zarr.codecs.sharding import ShardingCodec
-    from zarr.core.dtype import Float32
     from zarr.core.metadata.v3 import RectilinearChunkGridMetadata
 
     # edges (10, 10, 7) — 7 is not divisible by 5
     codec = ShardingCodec(chunk_shape=(5,))
     grid_meta = RectilinearChunkGridMetadata(chunk_shapes=((10, 10, 7),))
     with pytest.raises(ValueError, match="divisible"):
-        codec.validate(shape=(27,), dtype=Float32(), chunk_grid=grid_meta)
+        codec.check_chunk_grid(grid_meta)
 
 
 def test_sharding_accepts_all_repeated_divisible_edges() -> None:
     """Shard validation passes when all distinct edges are divisible by inner chunk size."""
     from zarr.codecs.sharding import ShardingCodec
-    from zarr.core.dtype import Float32
     from zarr.core.metadata.v3 import RectilinearChunkGridMetadata
 
     # edges (10, 10, 20, 10) — unique values {10, 20}, both divisible by 5
     codec = ShardingCodec(chunk_shape=(5,))
     grid_meta = RectilinearChunkGridMetadata(chunk_shapes=((10, 10, 20, 10),))
-    codec.validate(shape=(50,), dtype=Float32(), chunk_grid=grid_meta)
+    codec.check_chunk_grid(grid_meta)
 
 
 # ---------------------------------------------------------------------------
