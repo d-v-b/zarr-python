@@ -163,6 +163,7 @@ docs = [
 dev = [
     {include-group = "test"},
     {include-group = "remote-tests"},
+    {include-group = "zarrista-tests"},
     {include-group = "docs"},
     "universal-pathlib",
     "mypy==2.4.1",
