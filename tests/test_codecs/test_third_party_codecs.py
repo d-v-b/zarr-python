@@ -1,0 +1,344 @@
+"""Codecs and codec pipelines from other packages, given a prototype `zarr.config` does not name.
+
+Each case runs codecs or a codec pipeline from a package outside zarr through
+the round trip in `tests.test_codecs.buffer_kinds`, with the fake device
+buffer kind on one side of the call's prototype and `zarr.config`'s buffer
+kind, or on both. The aim is to catch zarr changes that break those packages,
+so the codecs are the packages' own, not stand-ins.
+
+The packages are optional: a case is skipped when its package is not
+installed. The `third-party-codecs` hatch environment installs them.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Literal
+
+import numpy as np
+import pytest
+
+import zarr
+from zarr.codecs import BytesCodec, Crc32cCodec, GzipCodec, ShardingCodec, TransposeCodec, ZstdCodec
+from zarr.core.config import config
+from zarr.registry import get_pipeline_class
+from zarr.storage import LocalStore
+
+from .buffer_kinds import (
+    DIRECTIONS,
+    PIPELINES,
+    Direction,
+    RecordingStore,
+    host,
+    install_fake_device_kind,
+    round_trip,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path
+
+    from zarr.abc.codec import ArrayArrayCodec, ArrayBytesCodec, BytesBytesCodec, Codec
+    from zarr.abc.store import Store
+
+
+@pytest.fixture(autouse=True)
+def _host_refuses_device_arrays(monkeypatch: pytest.MonkeyPatch) -> None:
+    install_fake_device_kind(monkeypatch)
+
+
+Layout = Literal["v3", "v3-sharded", "v3-nested-sharded", "v2"]
+V3_LAYOUTS: tuple[Layout, ...] = ("v3", "v3-sharded", "v3-nested-sharded")
+ZARRS_PIPELINE = "zarrs.ZarrsCodecPipeline"
+
+
+@dataclass(frozen=True)
+class V3Chain:
+    """A v3 codec chain, split as `create_array` takes it."""
+
+    filters: tuple[ArrayArrayCodec, ...]
+    serializer: ArrayBytesCodec
+    compressors: tuple[BytesBytesCodec, ...]
+
+    def codecs(self) -> list[Codec]:
+        return [*self.filters, self.serializer, *self.compressors]
+
+
+@dataclass(frozen=True)
+class V2Codecs:
+    """A v2 array's numcodecs filters and compressor."""
+
+    filters: tuple[Any, ...]
+    compressor: Any
+
+
+@dataclass(frozen=True)
+class Case:
+    """Codecs from another package, or another package's codec pipeline, to run a round trip through.
+
+    `requires` names the modules the case imports; it is skipped if one is
+    missing. `v3` and `v2` build the codecs for each format; `None` means the
+    case has no codecs of that format. `pipelines` are the codec pipelines to
+    run it under.
+    """
+
+    name: str
+    requires: tuple[str, ...]
+    dtype: str
+    v3: Callable[[], V3Chain] | None
+    v2: Callable[[], V2Codecs] | None
+    pipelines: tuple[str, ...] = PIPELINES
+
+    def layouts(self) -> tuple[Layout, ...]:
+        return (*(V3_LAYOUTS if self.v3 else ()), *(("v2",) if self.v2 else ()))
+
+
+# --- imagecodecs ------------------------------------------------------------------
+# `imagecodecs.zarr` holds zarr 3 codecs, registered with `zarr.registry.register_codec`
+# by `imagecodecs.zarr.register_codecs`; `imagecodecs.numcodecs` holds numcodecs codecs,
+# registered with numcodecs by `imagecodecs.numcodecs.register_codecs`.
+
+IMAGECODECS_ZARR_CODECS = (
+    "delta",
+    "xor",
+    "byteshuffle",
+    "zstd",
+    "lz4",
+    "checksum",
+    "pcodec",
+    "zfp",
+    "blosc2",
+    "png",
+)
+
+
+def _register_imagecodecs() -> None:
+    import imagecodecs.numcodecs
+    import imagecodecs.zarr
+
+    imagecodecs.zarr.register_codecs(IMAGECODECS_ZARR_CODECS, verbose=False)
+    imagecodecs.numcodecs.register_codecs(verbose=False)
+
+
+def _imagecodecs_filters_and_compressors() -> V3Chain:
+    """Array-to-array and bytes-to-bytes codecs, around imagecodecs' byte shuffle."""
+    from imagecodecs import zarr as icz
+
+    _register_imagecodecs()
+    return V3Chain(
+        filters=(icz.Delta(), icz.Xor()),
+        serializer=icz.Byteshuffle(),
+        compressors=(icz.Zstd(), icz.Lz4(), icz.Checksum()),
+    )
+
+
+def _imagecodecs_pcodec() -> V3Chain:
+    from imagecodecs import zarr as icz
+
+    _register_imagecodecs()
+    return V3Chain(filters=(), serializer=icz.Pcodec(), compressors=())
+
+
+def _imagecodecs_zfp() -> V3Chain:
+    from imagecodecs import zarr as icz
+
+    _register_imagecodecs()
+    return V3Chain(filters=(), serializer=icz.Zfp(mode="reversible"), compressors=(icz.Blosc2(),))
+
+
+def _imagecodecs_png() -> V3Chain:
+    """An image codec, which encodes each 2-D chunk as an image."""
+    from imagecodecs import zarr as icz
+
+    _register_imagecodecs()
+    return V3Chain(filters=(), serializer=icz.Png(), compressors=())
+
+
+def _imagecodecs_numcodecs() -> V2Codecs:
+    """An imagecodecs numcodecs filter, for the 2x2 int32 chunks of a v2 array.
+
+    It decodes a flat buffer, so it needs the chunk's data type and shape. One
+    filter only: imagecodecs' numcodecs filters encode to `bytes`, which a second
+    filter with a shape refuses.
+    """
+    from imagecodecs import numcodecs as icn
+
+    _register_imagecodecs()
+    return V2Codecs(filters=(icn.Delta(dtype="<i4", shape=(2, 2)),), compressor=icn.Zstd())
+
+
+# --- numcodecs codecs backed by other packages -------------------------------------
+
+
+def _pcodec_v3() -> V3Chain:
+    from zarr.codecs.numcodecs import PCodec
+
+    return V3Chain(filters=(), serializer=PCodec(), compressors=())
+
+
+def _pcodec_v2() -> V2Codecs:
+    import numcodecs
+
+    return V2Codecs(filters=(), compressor=numcodecs.PCodec())
+
+
+def _zfpy_config() -> dict[str, Any]:
+    """zfpy at full precision: lossless for the small integers in the round trip."""
+    import zfpy
+
+    return {"mode": zfpy.mode_fixed_precision, "precision": 64}
+
+
+def _zfpy_v3() -> V3Chain:
+    from zarr.codecs.numcodecs import ZFPY
+
+    return V3Chain(filters=(), serializer=ZFPY(**_zfpy_config()), compressors=())
+
+
+def _zfpy_v2() -> V2Codecs:
+    import numcodecs
+
+    return V2Codecs(filters=(), compressor=numcodecs.ZFPY(**_zfpy_config()))
+
+
+# --- zarrs, a codec pipeline -------------------------------------------------------
+
+
+def _zarrs_v3() -> V3Chain:
+    """zarr's codecs, which zarrs implements itself."""
+    return V3Chain(
+        filters=(TransposeCodec(order=(1, 0)),),
+        serializer=BytesCodec(),
+        compressors=(ZstdCodec(), Crc32cCodec()),
+    )
+
+
+def _zarrs_v2() -> V2Codecs:
+    import numcodecs
+
+    return V2Codecs(filters=(), compressor=numcodecs.Zlib())
+
+
+CASES = (
+    Case(
+        "imagecodecs-filters-compressors",
+        ("imagecodecs",),
+        "int32",
+        _imagecodecs_filters_and_compressors,
+        _imagecodecs_numcodecs,
+    ),
+    Case("imagecodecs-pcodec", ("imagecodecs",), "int32", _imagecodecs_pcodec, None),
+    Case("imagecodecs-zfp", ("imagecodecs",), "float32", _imagecodecs_zfp, None),
+    Case("imagecodecs-png", ("imagecodecs",), "uint8", _imagecodecs_png, None),
+    Case("numcodecs-pcodec", ("pcodec",), "int32", _pcodec_v3, _pcodec_v2),
+    Case("numcodecs-zfpy", ("zfpy",), "float64", _zfpy_v3, _zfpy_v2),
+    Case("zarrs", ("zarrs",), "int32", _zarrs_v3, _zarrs_v2, pipelines=(ZARRS_PIPELINE,)),
+)
+CASE_LAYOUT_PIPELINES = [
+    pytest.param(case, layout, pipeline, id=f"{case.name}-{layout}-{pipeline.rsplit('.', 1)[-1]}")
+    for case in CASES
+    for layout in case.layouts()
+    for pipeline in case.pipelines
+]
+
+
+def _create(store: Store, layout: Layout, case: Case) -> zarr.Array[Any]:
+    """An (8, 8) array of the given layout, with 2x2 chunks inside 4x4 shards."""
+    common: dict[str, Any] = {"shape": (8, 8), "dtype": case.dtype, "fill_value": 0}
+    if layout == "v2":
+        assert case.v2 is not None
+        v2 = case.v2()
+        return zarr.create_array(
+            store,
+            zarr_format=2,
+            chunks=(2, 2),
+            filters=list(v2.filters) or None,
+            compressors=v2.compressor,
+            **common,
+        )
+    assert case.v3 is not None
+    chain = case.v3()
+    if layout == "v3":
+        return zarr.create_array(
+            store,
+            chunks=(2, 2),
+            filters=list(chain.filters),
+            serializer=chain.serializer,
+            compressors=list(chain.compressors),
+            **common,
+        )
+    inner = chain.codecs()
+    if layout == "v3-nested-sharded":
+        inner = [ShardingCodec(chunk_shape=(1, 1), codecs=inner)]
+    return zarr.create_array(
+        store,
+        chunks=(4, 4),
+        serializer=ShardingCodec(chunk_shape=(2, 2), codecs=inner),
+        compressors=None,
+        **common,
+    )
+
+
+def _store(pipeline: str, tmp_path: Path) -> Store:
+    """A store the pipeline reads and writes itself: zarrs takes a local directory."""
+    if pipeline == ZARRS_PIPELINE:
+        return LocalStore(tmp_path)
+    return RecordingStore()
+
+
+@pytest.mark.parametrize("direction", DIRECTIONS, ids=lambda d: d.name)
+@pytest.mark.parametrize(("case", "layout", "pipeline"), CASE_LAYOUT_PIPELINES)
+def test_third_party_codecs_use_the_given_prototype(
+    case: Case, layout: Layout, pipeline: str, direction: Direction, tmp_path: Path
+) -> None:
+    """Reads and writes through another package's codecs produce the given prototype's kind.
+
+    The read results must be the given prototype's array kind and hold the
+    written values; the values a `RecordingStore` receives must be the given
+    prototype's buffer kind.
+    """
+    for module in case.requires:
+        pytest.importorskip(module)
+    store = _store(pipeline, tmp_path)
+    # zarrs falls back to zarr's own pipeline for arrays it cannot handle, unless strict.
+    with config.set(
+        {**direction.buffer_config, "codec_pipeline.path": pipeline, "codec_pipeline.strict": True}
+    ):
+        array = _create(store, layout, case)
+        # A misspelled path would leave zarr's default pipeline in place.
+        assert type(array._async_array.codec_pipeline) is get_pipeline_class()
+        results = asyncio.run(round_trip(array, direction.prototype))
+    for got, expected in results:
+        assert type(got) is direction.array_type
+        np.testing.assert_array_equal(host(got), expected)
+    if isinstance(store, RecordingStore):
+        assert store.chunk_value_types == {direction.prototype.buffer}
+
+
+@pytest.mark.parametrize("direction", DIRECTIONS, ids=lambda d: d.name)
+@pytest.mark.parametrize("pipeline", PIPELINES)
+def test_kvikio_gds_store_uses_the_given_prototype(
+    pipeline: str, direction: Direction, tmp_path: Path
+) -> None:
+    """kvikio's `GDSStore` reads into the given prototype's buffer kind.
+
+    kvikio needs CUDA, so this runs only where kvikio installs.
+    """
+    kvikio_zarr = pytest.importorskip("kvikio.zarr")
+    store = kvikio_zarr.GDSStore(tmp_path)
+    codecs: list[Codec] = [BytesCodec(), GzipCodec(), Crc32cCodec()]
+    with config.set({**direction.buffer_config, "codec_pipeline.path": pipeline}):
+        array = zarr.create_array(
+            store,
+            shape=(8, 8),
+            dtype="int32",
+            fill_value=0,
+            chunks=(4, 4),
+            serializer=ShardingCodec(chunk_shape=(2, 2), codecs=codecs),
+            compressors=None,
+        )
+        results = asyncio.run(round_trip(array, direction.prototype))
+    for got, expected in results:
+        assert type(got) is direction.array_type
+        np.testing.assert_array_equal(host(got), expected)

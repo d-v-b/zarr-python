@@ -221,6 +221,22 @@ features = ["gpu"]
 [[tool.hatch.envs.gputest.matrix]]
 python = ["3.12", "3.13"]
 
+[tool.hatch.envs.third-party-codecs]
+description = """Codecs and codec pipelines from other packages, for tests/test_codecs/test_third_party_codecs.py
+
+Not in the default test environments, so zarr's own tests gain no dependencies.
+"""
+template = "test"
+# zarrs publishes no wheels for Python 3.14.
+python = "3.13"
+extra-dependencies = [
+    "imagecodecs",
+    "pcodec",
+    # zfpy 1.0.1.post0 breaks `import numcodecs`: zarr-developers/numcodecs#893.
+    "zfpy!=1.0.1.post0",
+    "zarrs",
+]
+
 [tool.hatch.envs.upstream]
 template = 'test'
 python = "3.14"
