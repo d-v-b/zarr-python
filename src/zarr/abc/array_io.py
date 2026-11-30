@@ -36,9 +36,10 @@ internals:
 - Chunk indices are non-negative integers, one for each dimension. Reading or
   writing a chunk outside the chunk grid is not part of the interface. A chunk is
   read and written in its full shape, as zarrs reads and writes it: a chunk at the
-  array's edge includes the part past the array's shape. What that part reads as
-  for a stored chunk is not part of the interface (a missing chunk reads as the fill
-  value there as everywhere).
+  array's edge includes the part past the array's shape. That part's values are not
+  part of the interface: what it reads as for a stored chunk, and whether data
+  written there counts when deciding if a chunk holds only the fill value and is not
+  stored (a missing chunk reads as the fill value there as everywhere).
 - Runtime choices are per operation: `read_missing_chunks` on reads,
   `store_empty_chunks` on writes. Implementations may take more keyword options.
 """

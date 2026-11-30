@@ -7,12 +7,14 @@ import json
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal, cast
 
+import numcodecs
 import numpy as np
 import pytest
 from typing_extensions import CapsuleType
 
 import zarr
 from zarr.abc.array_io import ArrayIO, ArrayResult, AsyncArrayIO, SupportsDLPack
+from zarr.codecs.numcodecs import Delta as NumcodecsDelta
 from zarr.core.array import AsyncArray, AsyncZarrArrayIO, ZarrArrayIO
 from zarr.core.sync import SyncContext, sync
 from zarr.errors import ChunkNotFoundError, MetadataRepairRequiredError, ZarrUserWarning
@@ -452,26 +454,39 @@ def test_store_array_subset_refuses_data_of_another_data_type(
 @pytest.mark.parametrize("zarr_format", [2, 3])
 @pytest.mark.parametrize("made_by", ["of", "open"])
 @pytest.mark.parametrize(
-    ("array_dtype", "data"),
+    ("array_dtype", "data", "delta"),
     [
-        (">i4", np.asarray([1, 2], dtype="<i4")),
-        ("<i4", np.asarray([1, 2], dtype=">i4")),
-        (">i4", np.asarray([1, 2], dtype=">i4")),
-        (">f8", np.asarray([1.5, 2.5], dtype="<f8")),
-        (">U2", np.asarray(["ab", "c"], dtype="<U2")),
+        (">i4", np.asarray([1, 2], dtype="<i4"), False),
+        ("<i4", np.asarray([1, 2], dtype=">i4"), False),
+        ("<i4", np.asarray([1, 400], dtype=">i4"), True),
+        (">i4", np.asarray([1, 2], dtype=">i4"), False),
+        (">f8", np.asarray([1.5, 2.5], dtype="<f8"), False),
+        (">U2", np.asarray(["ab", "c"], dtype="<U2"), False),
         (
             [("x", ">i4"), ("y", "<f8")],
             np.asarray([(1, 2.5), (3, 4.5)], dtype=[("x", "<i4"), ("y", ">f8")]),
+            False,
         ),
     ],
 )
 def test_store_array_subset_writes_data_in_either_byte_order(
-    zarr_format: Literal[2, 3], made_by: str, array_dtype: Any, data: Any
+    zarr_format: Literal[2, 3], made_by: str, array_dtype: Any, data: Any, delta: bool
 ) -> None:
     """Byte order is not part of the data type, however the value was made: data in
-    either order writes the same values, and what one value reads another writes."""
+    either order writes the same values, through filters that read the data's bytes
+    as the array's data type (numcodecs' `Delta`) too, and what one value reads
+    another writes."""
     store = MemoryStore()
-    array = zarr.create_array(store, shape=(2,), dtype=array_dtype, zarr_format=zarr_format)
+    filters: Any = "auto"
+    if delta:
+        filters = (
+            [numcodecs.Delta(dtype=array_dtype)]
+            if zarr_format == 2
+            else [NumcodecsDelta(dtype=array_dtype)]
+        )
+    array = zarr.create_array(
+        store, shape=(2,), dtype=array_dtype, zarr_format=zarr_format, filters=filters
+    )
     io = ZarrArrayIO.of(array) if made_by == "of" else ZarrArrayIO.open(store)
 
     io[:] = data

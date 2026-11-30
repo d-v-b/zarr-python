@@ -1971,17 +1971,23 @@ _DLPACK_CPU: Final = 1
 
 
 def _in_native_byte_order(dtype: np.dtype[Any]) -> np.dtype[Any]:
-    """`dtype` in native byte order, fields included."""
-    return dtype if dtype.isnative else dtype.newbyteorder("=")
+    """`dtype` in native byte order, fields and subarrays included; a data type without
+    a byte order (`StringDType`) as it is."""
+    try:
+        return dtype.newbyteorder("=")
+    except TypeError:
+        return dtype
 
 
 def _exact_data(data: ArrayData, dtype: TBaseDType, shape: tuple[int, ...]) -> Any:
     """`data` to write to a region of `shape` of an array of `dtype`: an array that
     exports through DLPack, as every NumPy array does, with exactly that shape and data
     type. Byte order is not part of the data type: it changes no value, and DLPack
-    carries only native byte order, so data in either order is written. Nothing is
-    broadcast or cast. Raises `TypeError` for other data or another data type, and
-    `ValueError` for another shape.
+    carries only native byte order, so data in either order is written, converted to
+    the array's byte order here (codecs such as numcodecs filters read the bytes of
+    the data as the array's data type). Nothing is broadcast or cast. Raises
+    `TypeError` for other data or another data type, and `ValueError` for another
+    shape.
 
     Host data with `__array__` is read with `numpy.asarray`, as that data's own NumPy
     view, since some of it (NumPy string and record arrays, non-native byte order)
@@ -2020,7 +2026,7 @@ def _exact_data(data: ArrayData, dtype: TBaseDType, shape: tuple[int, ...]) -> A
             f"Data of data type {array.dtype} does not match the array's data type "
             f"{dtype}; cast it first."
         )
-    return array
+    return array if given == dtype else array.astype(dtype)
 
 
 @final
@@ -2378,6 +2384,7 @@ class AsyncZarrArrayIO:
         out = prototype.nd_buffer.create(
             shape=full_shape,
             dtype=self._metadata.dtype.to_native_dtype(),
+            order=self._metadata.order if isinstance(self._metadata, ArrayV2Metadata) else "C",
             fill_value=self._fill_value(),
         )
         await self._get_selection(
