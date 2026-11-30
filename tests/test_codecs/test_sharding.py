@@ -1558,6 +1558,9 @@ def test_sharding_after_flattening_filter(
     [
         pytest.param((96,), [PackBits()], ShardingCodec(chunk_shape=(12,)), id="1d"),
         pytest.param((8, 12), [PackBits()], ShardingCodec(chunk_shape=(5,)), id="2d"),
+        # The grid still lists 96 booleans per chunk, so only the first shard of 13
+        # bytes is checked.
+        pytest.param([[96, 96]], [PackBits()], ShardingCodec(chunk_shape=(5,)), id="rectilinear"),
         pytest.param(
             (96,),
             [],
@@ -1567,15 +1570,19 @@ def test_sharding_after_flattening_filter(
     ],
 )
 def test_sharding_after_flattening_filter_indivisible(
-    chunks: tuple[int, ...], filters: list[Any], serializer: ShardingCodec
+    chunks: tuple[int, ...] | list[list[int]], filters: list[Any], serializer: ShardingCodec
 ) -> None:
     """A sharding codec after a filter that flattens each chunk, whose inner chunk shape
     does not divide the flattened shard, is refused and nothing is stored."""
     store = MemoryStore()
-    with pytest.raises(ValueError, match="is not divisible by the shard's inner chunk size"):
+    shape = (sum(chunks[0]),) if isinstance(chunks, list) else chunks
+    with (
+        zarr.config.set({"array.rectilinear_chunks": True}),
+        pytest.raises(ValueError, match="is not divisible by the shard's inner chunk size"),
+    ):
         zarr.create_array(
             store,
-            shape=chunks,
+            shape=shape,
             chunks=chunks,
             dtype=bool,
             filters=filters,

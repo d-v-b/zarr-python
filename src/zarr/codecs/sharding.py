@@ -1701,9 +1701,13 @@ class ShardingCodec(
             divide its shards (see `_check_shards`), but such a stored array can
             still be opened.
         """
-        if len(shard_spec.shape) != len(self.chunk_shape) or any(
-            s % c for s, c in zip(shard_spec.shape, self.chunk_shape, strict=False)
-        ):
+        if len(shard_spec.shape) != len(self.chunk_shape):
+            raise ValueError(
+                f"The shard shape {shard_spec.shape} and the inner chunk shape "
+                f"{self.chunk_shape} of the sharding codec have different numbers of "
+                "dimensions, so the shard cannot be read or written."
+            )
+        if any(s % c for s, c in zip(shard_spec.shape, self.chunk_shape, strict=True)):
             raise ValueError(
                 f"The shard shape {shard_spec.shape} is not divisible by the inner chunk "
                 f"shape {self.chunk_shape} of the sharding codec, so the shard cannot be "
