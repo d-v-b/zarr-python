@@ -380,17 +380,21 @@ def test_filter_on_float_bits_reads_existing_chunks(
 
 def test_filter_dtype_of_another_width_rejected_on_write() -> None:
     """A filter configured for a data type of another item size than the one
-    it receives cannot encode it."""
+    it receives cannot encode it, and says so on write. The array, which no
+    write could have filled, still opens: its `bytes` codec needs no `endian`
+    for the 1-byte data the filter would have received."""
     array = zarr.create_array(
         MemoryStore(),
         shape=(8,),
         chunks=(4,),
-        dtype="<i4",
+        dtype="|u1",
         filters=[zn.Delta(dtype="<i8")],
+        serializer=BytesCodec(endian=None),
         compressors=None,
     )
     with pytest.raises(
-        ValueError, match="configured for data type '<i8', whose item size differs from"
+        ValueError,
+        match="configured for data type '<i8', whose item size differs from that of the '\\|u1'",
     ):
         array[...] = 1
 

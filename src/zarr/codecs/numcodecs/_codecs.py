@@ -330,14 +330,22 @@ class _NumcodecsDtypeAstypeCodec(_NumcodecsArrayArrayCodec):
         # kind of values the filter computed, e.g. the integer deltas of
         # `Delta(dtype="<i4")` on float32 rather than those integers' bits read
         # as floats. Raw bytes, strings and structs keep their own dtype, which
-        # the filter's output bits are viewed back as; declaring an integer
-        # there would make `bytes` require an `endian` their stored metadata
-        # need not have.
+        # the filter's output bits are viewed back as, and so does data of
+        # another item size than `dtype`, which the filter cannot encode (see
+        # `_check_encodable`): declaring a multi-byte dtype there would make
+        # `bytes` require an `endian` their stored metadata need not have,
+        # and such arrays could no longer be opened.
+        dtype = self.codec_config.get("dtype")
+        received = chunk_spec.dtype.to_native_dtype()
+        if (
+            dtype is None
+            or received.kind not in _NUMERIC_KINDS
+            or np.dtype(dtype).itemsize != received.itemsize  # type: ignore[call-overload]
+        ):
+            return chunk_spec
         astype = self.codec_config.get("astype")
         if astype is None:
-            astype = self.codec_config.get("dtype")
-        if astype is None or chunk_spec.dtype.to_native_dtype().kind not in _NUMERIC_KINDS:
-            return chunk_spec
+            astype = dtype
         return replace(chunk_spec, dtype=parse_dtype(np.dtype(astype), zarr_format=3))  # type: ignore[call-overload]
 
 
