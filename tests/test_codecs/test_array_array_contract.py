@@ -9,19 +9,21 @@ only when a dtype-aware neighbor or a read-modify-write meets it.
 
 The cases deliberately include array dtypes in both byte orders and codec
 configurations whose byte order, or encoded dtype, differs from the array's,
-and the data is random integers so arithmetic carries across bytes.
+and the data is random integers so arithmetic carries across bytes. A filter
+whose configured dtype differs from the array's in kind or width, not just byte
+order, is out of scope: the wrappers pass such arrays through unchanged.
 """
 
 from __future__ import annotations
 
 import asyncio
 import sys
-from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
 
 import zarr
+from zarr.abc.codec import ArrayArrayCodec
 from zarr.codecs import numcodecs as zn
 from zarr.codecs.cast_value import CastValue
 from zarr.codecs.scale_offset import ScaleOffset
@@ -30,9 +32,6 @@ from zarr.core.array_spec import ArrayConfig, ArraySpec
 from zarr.core.buffer import default_buffer_prototype
 from zarr.core.dtype import get_data_type_from_native_dtype
 from zarr.storage import MemoryStore
-
-if TYPE_CHECKING:
-    from zarr.abc.codec import ArrayArrayCodec
 
 try:
     import cast_value_rs  # noqa: F401
@@ -62,6 +61,7 @@ CASES = [
     pytest.param(zn.Delta(dtype=f"{X}i4"), f"{N}i4", id="delta-filter-nonnative"),
     pytest.param(zn.Delta(dtype=f"{N}i4"), f"{X}i4", id="delta-array-nonnative"),
     pytest.param(zn.Delta(dtype=f"{N}i8", astype=f"{N}i4"), f"{N}i8", id="delta-astype"),
+    pytest.param(zn.Delta(dtype=f"{N}i4", astype=f"{X}i4"), f"{N}i4", id="delta-astype-nonnative"),
     pytest.param(
         zn.Delta(dtype=f"{X}i8", astype=f"{N}i4"), f"{N}i8", id="delta-astype-filter-nonnative"
     ),
@@ -89,6 +89,11 @@ CASES = [
     ),
     pytest.param(zn.Quantize(digits=3), f"{X}f8", id="quantize-evolved"),
     pytest.param(zn.AsType(encode_dtype=f"{N}f4", decode_dtype=f"{N}f8"), f"{N}f8", id="astype"),
+    pytest.param(
+        zn.AsType(encode_dtype=f"{X}f8", decode_dtype=f"{N}f8"),
+        f"{N}f8",
+        id="astype-byte-order-only",
+    ),
     pytest.param(
         zn.AsType(encode_dtype=f"{X}f4", decode_dtype=f"{N}f8"),
         f"{N}f8",
@@ -143,6 +148,25 @@ CHAINS = [
         id="quantize-filter-nonnative-then-scale_offset",
     ),
 ]
+
+
+def _subclasses(cls: type) -> set[type]:
+    found: set[type] = set()
+    direct: type
+    for direct in cls.__subclasses__():
+        found |= {direct, *_subclasses(direct)}
+    return found
+
+
+def test_every_array_array_codec_has_a_case() -> None:
+    """A new array-to-array codec in zarr gets a case in `CASES`."""
+    covered = {type(case.values[0]) for case in CASES}
+    public = {
+        cls
+        for cls in _subclasses(ArrayArrayCodec)
+        if cls.__module__.startswith("zarr.") and not cls.__name__.startswith("_")
+    }
+    assert public - covered == set()
 
 
 def _sample(dtype: np.dtype[np.generic], shape: tuple[int, ...], seed: int) -> np.ndarray:
@@ -230,14 +254,16 @@ def test_array_array_codec_contract(codec: ArrayArrayCodec, dtype: str) -> None:
 def test_array_array_codec_writes(
     filters: tuple[ArrayArrayCodec, ...], dtype: str, pipeline: str
 ) -> None:
-    """A full write and then a partial write across chunk boundaries read back
-    as written, through every codec pipeline."""
+    """A full write and then a partial write across chunk boundaries, with
+    values in the other byte order, read back as written through every codec
+    pipeline, both from the array and after reopening it."""
     native = np.dtype(dtype)
     expected = _sample(native, (8, 12), seed=1)
     patch = _sample(native, (4, 6), seed=2)
+    store = MemoryStore()
     with zarr.config.set({"codec_pipeline.path": pipeline}):
         array = zarr.create_array(
-            MemoryStore(),
+            store,
             shape=expected.shape,
             chunks=(4, 6),
             dtype=native,
@@ -248,6 +274,7 @@ def test_array_array_codec_writes(
         array[...] = expected
         np.testing.assert_array_equal(array[...], expected)
 
-        array[2:6, 3:9] = patch
+        array[2:6, 3:9] = patch.astype(patch.dtype.newbyteorder())
         expected[2:6, 3:9] = patch
         np.testing.assert_array_equal(array[...], expected)
+        np.testing.assert_array_equal(zarr.open_array(store, mode="r")[...], expected)
