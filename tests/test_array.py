@@ -2848,7 +2848,8 @@ def test_written_values_reach_codecs_in_array_byte_order(
     """
     array_dtype = np.dtype(f"{array_byteorder}{kind}")
     # Chunks of 2 elements, in shards of 4 when sharded: "whole-chunks" covers one whole
-    # shard and "whole-and-partial-chunks" covers one whole inner chunk.
+    # shard and "whole-and-partial-chunks" covers one whole inner chunk. "partial-chunk"
+    # is a control: merging into an existing chunk already casts to the array's dtype.
     chunk_len = 2
     shards = (4,) if sharded else None
     # Start at 1, so no written chunk equals the fill value and skips encoding.
