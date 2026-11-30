@@ -203,9 +203,10 @@ jobs:
     - name: Check the packages import
       run: |
         hatch run third-party-codecs:python -c "
-        import importlib, os, zarr
+        import importlib, os, pathlib, zarr
+        src = pathlib.Path(os.environ['GITHUB_WORKSPACE'], 'src').resolve()
+        assert pathlib.Path(zarr.__file__).resolve().is_relative_to(src), zarr.__file__
         from tests.test_codecs.test_third_party_codecs import CASES
-        assert zarr.__file__.startswith(os.environ['GITHUB_WORKSPACE']), zarr.__file__
         for case in CASES:
             for module in case.requires:
                 importlib.import_module(module)

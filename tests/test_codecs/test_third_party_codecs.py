@@ -8,11 +8,11 @@ so the codecs are the packages' own, not stand-ins.
 
 The fake device array is an `np.ndarray` subclass in host memory, so it
 refuses to be mixed with host arrays in NumPy calls, but C or Rust code that
-reads its buffer (numcodecs codecs, zarrs) takes it as host memory. With
-CuPy those codecs, and zarrs, fail: a passing device direction here does not
-mean the package works on a GPU, only that zarr hands it the kinds it should.
-For zarrs, which never sees the prototype, the cases check that it stays
-compatible with zarr's `CodecPipeline` interface.
+reads its buffer takes it as host memory. With CuPy, numcodecs codecs and
+zarrs fail where they read a device array directly: a passing device
+direction here does not mean the package works on a GPU, only that zarr hands
+it the kinds it should. zarrs ignores the prototype, so its cases check that
+it stays compatible with zarr's `CodecPipeline` interface.
 
 The packages are optional: a case is skipped when its package is not
 installed. The `third-party-codecs` hatch environment installs them.
