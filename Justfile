@@ -60,6 +60,10 @@ hypothesis *args:
     hatch run {{ quote(hatch_env) }}:coverage run --source=src -m pytest -nauto --run-slow-hypothesis tests/test_properties.py tests/test_store/test_stateful* tests/test_array_stateful.py "$@"
     hatch run {{ quote(hatch_env) }}:coverage xml
 
+# Run codecs and codec pipelines from other packages through zarr, in their own environment
+third-party-codecs *args:
+    hatch run third-party-codecs:pytest tests/test_codecs/test_third_party_codecs.py "$@"
+
 # Validate executable documentation code blocks
 doctest *args:
     hatch run doctest:pytest tests/test_docs.py -v "$@"
