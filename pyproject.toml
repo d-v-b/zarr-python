@@ -122,6 +122,8 @@ test = [
     "pytest-benchmark==5.3.1",
     "pytest-codspeed==5.0.4",
     "uv==0.13.7",
+    # tests/test_array_io_zarrista.py checks ZarrArrayIO against it; wheels only.
+    "zarrista==0.1.0; platform_machine in 'x86_64 AMD64 arm64 aarch64'",
 ]
 remote-tests = [
     {include-group = "test"},
