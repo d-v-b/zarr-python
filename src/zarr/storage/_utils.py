@@ -19,12 +19,12 @@ import sys
 from typing import TYPE_CHECKING, NamedTuple
 
 from zarr.abc.store import OffsetByteRequest, RangeByteRequest, SuffixByteRequest
+from zarr.core.buffer import Buffer
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
     from zarr.abc.store import ByteRequest
-    from zarr.core.buffer import Buffer
 
 
 class ParsedStoreUrl(NamedTuple):
@@ -160,6 +160,33 @@ def _normalize_byte_range_index(data: Buffer, byte_range: ByteRequest | None) ->
     else:
         raise ValueError(f"Unexpected byte_range, got {byte_range}.")
     return (start, stop)
+
+
+def _check_buffer_value(value: object, *, store_name: str) -> None:
+    """
+    Raise a `TypeError` if `value`, passed to a store's `set` method, is not a `Buffer`.
+
+    `store_name` is the name of the store class that defines the calling method, such as
+    `"LocalStore"`. Callers pass it as a literal rather than `type(self).__name__`, so a
+    subclass of a built-in store reports the same message as the store it extends.
+
+    Parameters
+    ----------
+    value : object
+        The value to check.
+    store_name : str
+        The store class name used as the prefix of the error message.
+
+    Raises
+    ------
+    TypeError
+        If `value` is not a `Buffer` instance.
+    """
+    if not isinstance(value, Buffer):
+        raise TypeError(
+            f"{store_name}.set(): `value` must be a Buffer instance. "
+            f"Got an instance of {type(value)} instead."
+        )
 
 
 def _join_paths(paths: Iterable[str]) -> str:
