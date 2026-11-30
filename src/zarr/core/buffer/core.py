@@ -598,6 +598,32 @@ class BufferPrototype(NamedTuple):
     nd_buffer: type[NDBuffer]
 
 
+def _as_prototype_buffer(buffer: Buffer, prototype: BufferPrototype) -> Buffer:
+    """Return `buffer` as an instance of `prototype.buffer`, converting only on a mismatch.
+
+    The codec pipelines pass every codec's input and output through this (and
+    `_as_prototype_nd_buffer`), so a codec that builds its buffers some other
+    way than from `chunk_spec.prototype`, for instance from `zarr.config`,
+    cannot hand a buffer of another kind (host or device memory) to the next
+    codec, the store, or the caller.
+    """
+    if isinstance(buffer, prototype.buffer):
+        return buffer
+    return prototype.buffer.from_buffer(buffer)
+
+
+def _as_prototype_nd_buffer(nd_buffer: NDBuffer, prototype: BufferPrototype) -> NDBuffer:
+    """Return `nd_buffer` as an instance of `prototype.nd_buffer`, converting only on a mismatch.
+
+    `NDBuffer` has no `from_buffer`; the conversion goes through a NumPy array
+    in host memory. It only runs for a codec that ignores `chunk_spec.prototype`.
+    See `_as_prototype_buffer`.
+    """
+    if isinstance(nd_buffer, prototype.nd_buffer):
+        return nd_buffer
+    return prototype.nd_buffer.from_numpy_array(nd_buffer.as_numpy_array())
+
+
 # The default buffer prototype used throughout the Zarr codebase.
 def default_buffer_prototype() -> BufferPrototype:
     from zarr.registry import (

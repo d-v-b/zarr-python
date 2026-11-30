@@ -144,33 +144,6 @@ def _parse_index_location(data: object) -> IndexLocation:
     raise ValueError(f"index_location must be one of {list(INDEX_LOCATION)!r}. Got {data!r}.")
 
 
-def _as_prototype_buffer(buffer: Buffer, prototype: BufferPrototype) -> Buffer:
-    """Return `buffer` as an instance of `prototype.buffer`, converting only on a mismatch.
-
-    The bytes inside a shard come from the shard read (made with the call's
-    prototype) or from the inner codecs (asked to use it). A codec that ignores
-    `chunk_spec.prototype` and builds its buffers some other way, for instance
-    from `zarr.config`, can still hand back a buffer of another kind; converting
-    here keeps that buffer from reaching the caller or the shard blob.
-    """
-    if isinstance(buffer, prototype.buffer):
-        return buffer
-    return prototype.buffer.from_buffer(buffer)
-
-
-def _host_buffer(buffer: Buffer) -> Buffer:
-    """Return `buffer` in host memory as a `zarr.core.buffer.cpu.Buffer`.
-
-    The shard index is decoded into a NumPy array (`_ShardIndex` holds one), so
-    its bytes are moved to the host before the index codecs see them, whatever
-    prototype the shard itself was read with.
-    """
-    host_buffer = numpy_buffer_prototype().buffer
-    if isinstance(buffer, host_buffer):
-        return buffer
-    return host_buffer.from_buffer(buffer)
-
-
 @dataclass(frozen=True)
 class _ShardingByteGetter(ByteGetter):
     """In-memory byte getter for one inner chunk of a shard.
@@ -179,6 +152,10 @@ class _ShardingByteGetter(ByteGetter):
     synchronous codec pipeline takes its sync fast path on inner chunks
     instead of scheduling one coroutine per chunk; the async `get` simply
     delegates to `get_sync`.
+
+    `prototype` is not used: the buffers are slices of the shard, in the buffer
+    kind it was read or encoded with, and the codec chains convert their input
+    to the kind their chunk spec names (see `_as_prototype_buffer`).
     """
 
     shard_dict: ShardMapping
@@ -190,12 +167,10 @@ class _ShardingByteGetter(ByteGetter):
         value = self.shard_dict.get(self.chunk_coords)
         if value is None:
             return None
-        if byte_range is not None:
-            start, stop = _normalize_byte_range_index(value, byte_range)
-            value = value[start:stop]
-        if prototype is None:
+        if byte_range is None:
             return value
-        return _as_prototype_buffer(value, prototype)
+        start, stop = _normalize_byte_range_index(value, byte_range)
+        return value[start:stop]
 
     async def get(
         self, prototype: BufferPrototype, byte_range: ByteRequest | None = None
@@ -720,7 +695,6 @@ class ShardingCodec(
     ) -> _ShardIndex:
         """Decode shard index synchronously using ChunkTransform."""
         self._check_shard_index_size(index_bytes, chunks_per_shard)
-        index_bytes = _host_buffer(index_bytes)
         index_transform = self._get_index_chunk_transform(chunks_per_shard)
         index_spec = self._get_index_chunk_spec(chunks_per_shard)
         index_array = index_transform.decode_chunk(index_bytes, index_spec)
@@ -1037,7 +1011,6 @@ class ShardingCodec(
         # and a host-to-device `from_buffer` warns about taking the slow path.
         if not isinstance(index_bytes, buffer_prototype.buffer):
             index_bytes = buffer_prototype.buffer.from_bytes(index_bytes.to_bytes())
-        buffers = [_as_prototype_buffer(buffer, buffer_prototype) for buffer in buffers]
         if self.index_location == "start":
             buffers.insert(0, index_bytes)
         else:
@@ -1609,7 +1582,6 @@ class ShardingCodec(
         if self._index_codecs_sync_capable():
             return self._decode_shard_index_sync(index_bytes, chunks_per_shard)
         self._check_shard_index_size(index_bytes, chunks_per_shard)
-        index_bytes = _host_buffer(index_bytes)
         index_array = next(
             iter(
                 await get_pipeline_class()
@@ -1682,8 +1654,9 @@ class ShardingCodec(
             ),  # Note: this is hard-coded for simplicity -- it is not surfaced into user code,
             # The index lives in host memory whatever prototype the shard data uses:
             # it is a few bytes per chunk, and it is consumed as a NumPy array
-            # (`_ShardIndex.offsets_and_lengths`). `_assemble_shard` converts the
-            # encoded index to the shard's prototype when writing.
+            # (`_ShardIndex.offsets_and_lengths`). The index codec chain moves index
+            # bytes read with the shard's prototype to the host, and
+            # `_assemble_shard` converts the encoded index to the shard's prototype.
             prototype=numpy_buffer_prototype(),
         )
 
