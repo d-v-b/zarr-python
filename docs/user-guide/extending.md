@@ -54,8 +54,9 @@ A codec receives the chunk's buffer kind (host or GPU memory, for instance) in
 [`zarr.config`][]: a read or write may ask for a different kind than the one configured.
 The codec pipelines hand each codec its input as the kind its `chunk_spec.prototype`
 names, and convert a `Buffer` or `NDBuffer` of another kind that a codec returns,
-which copies the data when it has to move between host and device memory. A cross-kind `NDBuffer` conversion goes through
-`as_numpy_array` and `from_numpy_array`, so a custom array buffer class must support both.
+which copies the data when it moves between host and device memory. A cross-kind
+`NDBuffer` conversion goes through `as_numpy_array` and `from_numpy_array`, so a
+custom array buffer class must support both.
 Codecs should return `Buffer` and `NDBuffer` instances; any other value is passed on
 unchanged.
 

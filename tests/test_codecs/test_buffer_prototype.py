@@ -801,8 +801,8 @@ def test_codec_chains_give_each_codec_its_own_specs_kind(
 
 
 @dataclass(frozen=True)
-class RawFilterCodec(ArrayArrayCodec):
-    """A no-op codec whose decode returns a NumPy array, not an `NDBuffer`."""
+class AsyncOnlyRawFilterCodec(ArrayArrayCodec):
+    """A no-op codec whose decode returns a NumPy array, not an `NDBuffer`; async interface only."""
 
     is_fixed_size = True
 
@@ -812,22 +812,22 @@ class RawFilterCodec(ArrayArrayCodec):
     def compute_encoded_size(self, input_byte_length: int, _chunk_spec: ArraySpec) -> int:
         return input_byte_length
 
-    def _encode_sync(self, chunk_array: NDBuffer, chunk_spec: ArraySpec) -> NDBuffer:
+    def _encode_raw(self, chunk_array: NDBuffer, chunk_spec: ArraySpec) -> NDBuffer:
         return chunk_array
 
-    def _decode_sync(self, chunk_array: Any, chunk_spec: ArraySpec) -> Any:
+    def _decode_raw(self, chunk_array: Any, chunk_spec: ArraySpec) -> Any:
         return np.asarray(chunk_array)
 
     async def _encode_single(self, chunk_array: NDBuffer, chunk_spec: ArraySpec) -> NDBuffer:
-        return self._encode_sync(chunk_array, chunk_spec)
+        return self._encode_raw(chunk_array, chunk_spec)
 
     async def _decode_single(self, chunk_array: Any, chunk_spec: ArraySpec) -> Any:
-        return self._decode_sync(chunk_array, chunk_spec)
+        return self._decode_raw(chunk_array, chunk_spec)
 
 
 @dataclass(frozen=True)
-class RawSerializerCodec(ArrayBytesCodec):
-    """A codec whose decode takes `bytes` or a `Buffer` and returns a NumPy array."""
+class AsyncOnlyRawSerializerCodec(ArrayBytesCodec):
+    """A codec whose decode takes `bytes` or a `Buffer` and returns a NumPy array; async only."""
 
     is_fixed_size = True
 
@@ -837,24 +837,24 @@ class RawSerializerCodec(ArrayBytesCodec):
     def compute_encoded_size(self, input_byte_length: int, _chunk_spec: ArraySpec) -> int:
         return input_byte_length
 
-    def _encode_sync(self, chunk_array: NDBuffer, chunk_spec: ArraySpec) -> Buffer:
+    def _encode_raw(self, chunk_array: NDBuffer, chunk_spec: ArraySpec) -> Buffer:
         return chunk_spec.prototype.buffer.from_bytes(chunk_array.as_numpy_array().tobytes())
 
-    def _decode_sync(self, chunk_bytes: Any, chunk_spec: ArraySpec) -> Any:
+    def _decode_raw(self, chunk_bytes: Any, chunk_spec: ArraySpec) -> Any:
         raw = chunk_bytes if isinstance(chunk_bytes, bytes) else chunk_bytes.to_bytes()
         dtype = chunk_spec.dtype.to_native_dtype()
         return np.frombuffer(raw, dtype=dtype).reshape(chunk_spec.shape)
 
     async def _encode_single(self, chunk_array: NDBuffer, chunk_spec: ArraySpec) -> Buffer:
-        return self._encode_sync(chunk_array, chunk_spec)
+        return self._encode_raw(chunk_array, chunk_spec)
 
     async def _decode_single(self, chunk_bytes: Any, chunk_spec: ArraySpec) -> Any:
-        return self._decode_sync(chunk_bytes, chunk_spec)
+        return self._decode_raw(chunk_bytes, chunk_spec)
 
 
 @dataclass(frozen=True)
-class RawBytesCodec(BytesBytesCodec):
-    """A no-op codec whose decode returns `bytes`, not a `Buffer`."""
+class AsyncOnlyRawBytesCodec(BytesBytesCodec):
+    """A no-op codec whose decode returns `bytes`, not a `Buffer`; async interface only."""
 
     is_fixed_size = True
 
@@ -864,30 +864,72 @@ class RawBytesCodec(BytesBytesCodec):
     def compute_encoded_size(self, input_byte_length: int, _chunk_spec: ArraySpec) -> int:
         return input_byte_length
 
-    def _encode_sync(self, chunk_bytes: Buffer, chunk_spec: ArraySpec) -> Buffer:
+    def _encode_raw(self, chunk_bytes: Buffer, chunk_spec: ArraySpec) -> Buffer:
         return chunk_bytes
 
-    def _decode_sync(self, chunk_bytes: Buffer, chunk_spec: ArraySpec) -> Any:
+    def _decode_raw(self, chunk_bytes: Buffer, chunk_spec: ArraySpec) -> Any:
         return chunk_bytes.to_bytes()
 
     async def _encode_single(self, chunk_bytes: Buffer, chunk_spec: ArraySpec) -> Buffer:
-        return self._encode_sync(chunk_bytes, chunk_spec)
+        return self._encode_raw(chunk_bytes, chunk_spec)
 
     async def _decode_single(self, chunk_bytes: Buffer, chunk_spec: ArraySpec) -> Any:
-        return self._decode_sync(chunk_bytes, chunk_spec)
+        return self._decode_raw(chunk_bytes, chunk_spec)
+
+
+@dataclass(frozen=True)
+class RawFilterCodec(AsyncOnlyRawFilterCodec):
+    """`AsyncOnlyRawFilterCodec` with the sync interface too."""
+
+    def _encode_sync(self, chunk: Any, chunk_spec: ArraySpec) -> Any:
+        return self._encode_raw(chunk, chunk_spec)
+
+    def _decode_sync(self, chunk: Any, chunk_spec: ArraySpec) -> Any:
+        return self._decode_raw(chunk, chunk_spec)
+
+
+@dataclass(frozen=True)
+class RawSerializerCodec(AsyncOnlyRawSerializerCodec):
+    """`AsyncOnlyRawSerializerCodec` with the sync interface too."""
+
+    def _encode_sync(self, chunk: Any, chunk_spec: ArraySpec) -> Any:
+        return self._encode_raw(chunk, chunk_spec)
+
+    def _decode_sync(self, chunk: Any, chunk_spec: ArraySpec) -> Any:
+        return self._decode_raw(chunk, chunk_spec)
+
+
+@dataclass(frozen=True)
+class RawBytesCodec(AsyncOnlyRawBytesCodec):
+    """`AsyncOnlyRawBytesCodec` with the sync interface too."""
+
+    def _encode_sync(self, chunk: Any, chunk_spec: ArraySpec) -> Any:
+        return self._encode_raw(chunk, chunk_spec)
+
+    def _decode_sync(self, chunk: Any, chunk_spec: ArraySpec) -> Any:
+        return self._decode_raw(chunk, chunk_spec)
 
 
 @pytest.mark.parametrize("pipeline", PIPELINES)
 @pytest.mark.parametrize("sharded", [False, True], ids=["v3", "v3-sharded"])
-def test_codecs_that_return_raw_arrays_and_bytes_keep_working(pipeline: str, sharded: bool) -> None:
+@pytest.mark.parametrize("sync", [True, False], ids=["sync", "async-only"])
+def test_codecs_that_return_raw_arrays_and_bytes_keep_working(
+    pipeline: str, sharded: bool, sync: bool
+) -> None:
     """Decoded values that are not `Buffer`/`NDBuffer` pass through the chain unchanged.
 
     The codec contract asks for `Buffer`/`NDBuffer`, but codecs outside zarr
     whose decode returns a NumPy array or `bytes` could be written and read
     before the pipelines converted buffers, and still can. (A partial write
     through them failed before and still does: it merges into the raw array.)
+    The sync-capable codecs run through the sync chain runner in the fused
+    pipeline; the async-only ones through the async runner.
     """
-    codecs: list[Codec] = [RawFilterCodec(), RawSerializerCodec(), RawBytesCodec()]
+    codecs: list[Codec] = (
+        [RawFilterCodec(), RawSerializerCodec(), RawBytesCodec()]
+        if sync
+        else [AsyncOnlyRawFilterCodec(), AsyncOnlyRawSerializerCodec(), AsyncOnlyRawBytesCodec()]
+    )
     common: dict[str, Any] = {"shape": (8, 8), "dtype": "int32", "fill_value": 0}
     with config.set({"codec_pipeline.path": pipeline}):
         if sharded:
