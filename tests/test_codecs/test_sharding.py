@@ -1502,26 +1502,76 @@ def test_sharding_codec_rejects_inner_chunk_size_zero(chunk_shape: Any) -> None:
         ShardingCodec(chunk_shape=chunk_shape)
 
 
+# `PackBits` packs a chunk of 96 booleans into 13 bytes, a chunk of 16 into 3.
+_FLATTENED_SHARDING_CASES = [
+    pytest.param((96,), [PackBits()], ShardingCodec(chunk_shape=(13,)), id="1d"),
+    pytest.param((8, 12), [PackBits()], ShardingCodec(chunk_shape=(13,)), id="2d"),
+    pytest.param((8, 12), [PackBits()], ShardingCodec(chunk_shape=(1,)), id="2d-unit"),
+    pytest.param(
+        (96,),
+        [],
+        ShardingCodec(chunk_shape=(16,), codecs=(PackBits(), ShardingCodec(chunk_shape=(3,)))),
+        id="nested",
+    ),
+]
+
+
 @pytest.mark.filterwarnings(
     "ignore:Combining a `sharding_indexed` codec:zarr.errors.ZarrUserWarning"
 )
-@pytest.mark.parametrize("inner_chunk_shape", [(13,), (1,)])
-def test_sharding_after_flattening_filter(inner_chunk_shape: tuple[int, ...]) -> None:
-    """A sharding codec after a filter that flattens each chunk is used with the
-    flattened shard shape: `PackBits` turns a chunk of 8 * 12 booleans into 13 bytes,
-    which the inner chunk shape divides."""
-    data = np.arange(96).reshape(8, 12) % 3 == 0
+@pytest.mark.parametrize(("chunks", "filters", "serializer"), _FLATTENED_SHARDING_CASES)
+def test_sharding_after_flattening_filter(
+    chunks: tuple[int, ...], filters: list[Any], serializer: ShardingCodec
+) -> None:
+    """A sharding codec after a filter that flattens each chunk is checked against the
+    flattened shard, and the array round-trips."""
+    data = np.arange(np.prod(chunks)).reshape(chunks) % 3 == 0
     array = zarr.create_array(
         MemoryStore(),
-        shape=(8, 12),
-        chunks=(8, 12),
+        shape=chunks,
+        chunks=chunks,
         dtype=bool,
-        filters=[PackBits()],
-        serializer=ShardingCodec(chunk_shape=inner_chunk_shape),
+        filters=filters,
+        serializer=serializer,
         compressors=None,
     )
     array[...] = data
     assert np.array_equal(array[...], data)
+
+
+@pytest.mark.filterwarnings(
+    "ignore:Combining a `sharding_indexed` codec:zarr.errors.ZarrUserWarning"
+)
+@pytest.mark.parametrize(
+    ("chunks", "filters", "serializer"),
+    [
+        pytest.param((96,), [PackBits()], ShardingCodec(chunk_shape=(12,)), id="1d"),
+        pytest.param((8, 12), [PackBits()], ShardingCodec(chunk_shape=(5,)), id="2d"),
+        pytest.param(
+            (96,),
+            [],
+            ShardingCodec(chunk_shape=(16,), codecs=(PackBits(), ShardingCodec(chunk_shape=(2,)))),
+            id="nested",
+        ),
+    ],
+)
+def test_sharding_after_flattening_filter_indivisible(
+    chunks: tuple[int, ...], filters: list[Any], serializer: ShardingCodec
+) -> None:
+    """A sharding codec after a filter that flattens each chunk, whose inner chunk shape
+    does not divide the flattened shard, is refused and nothing is stored."""
+    store = MemoryStore()
+    with pytest.raises(ValueError, match="is not divisible by the shard's inner chunk size"):
+        zarr.create_array(
+            store,
+            shape=chunks,
+            chunks=chunks,
+            dtype=bool,
+            filters=filters,
+            serializer=serializer,
+            compressors=None,
+        )
+    assert store._store_dict == {}
 
 
 # Each case pairs codecs that zarr stores with codecs that differ only in a sharding

@@ -153,11 +153,12 @@ class BaseCodec[CI: CodecInput, CO: CodecOutput](Metadata):
 
         A codec that changes the shape of a chunk returns the grid of the chunks it
         encodes to, as `resolve_metadata` returns their spec. Array metadata validates
-        each of its codecs against the grid the codecs before it leave, and checks that
-        a sharding codec's inner chunk shape divides the shards of that grid before the
-        metadata is stored. The default returns `chunk_grid` unchanged, which holds for
-        any codec that keeps a chunk's shape. A codec that changes the shape of a chunk
-        and keeps the default passes on a grid that does not describe its chunks.
+        each of its codecs against the grid the codecs before it leave, and, for a
+        rectilinear grid, checks against it that a sharding codec's inner chunk shape
+        divides its shards before the metadata is stored. The default returns
+        `chunk_grid` unchanged, which holds for any codec that keeps a chunk's shape. A
+        codec that changes the shape of a chunk and keeps the default passes on a grid
+        that does not describe its chunks.
 
         Parameters
         ----------

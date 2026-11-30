@@ -663,6 +663,20 @@ class ArrayV3Metadata(Metadata):
     def encode_chunk_key(self, chunk_coords: tuple[int, ...]) -> str:
         return self.chunk_key_encoding.encode_chunk_key(chunk_coords)
 
+    def _first_chunk_spec(self) -> ArraySpec:
+        """The spec of the array's first chunk, as its codecs receive it."""
+        if isinstance(self.chunk_grid, RegularChunkGridMetadata):
+            shape = self.chunk_grid.chunk_shape
+        else:
+            shape = tuple(s if isinstance(s, int) else s[0] for s in self.chunk_grid.chunk_shapes)
+        return ArraySpec(
+            shape=shape,
+            dtype=self.data_type,
+            fill_value=self.fill_value,
+            config=ArrayConfig.from_dict({}),
+            prototype=default_buffer_prototype(),
+        )
+
     def to_buffer_dict(self, prototype: BufferPrototype) -> dict[str, Buffer]:
         """Encode this array's `zarr.json` document for a store.
 
@@ -671,15 +685,15 @@ class ArrayV3Metadata(Metadata):
         ValueError
             If the metadata may not be stored (see `check_storable`), or if a sharding
             codec's inner chunk shape does not divide the shards it receives, as the
-            codecs before it leave the chunk grid (see `BaseCodec.resolve_chunk_grid`).
+            codecs before it leave the chunks (see `zarr.codecs.sharding._check_shards`).
             An array stored that way can be opened, but its shards cannot be read or
             written. The arrays in a group's consolidated metadata are not checked for
             this, so a group that holds such an array can still be consolidated.
         """
-        from zarr.codecs.sharding import _check_shard_chunk_grids
+        from zarr.codecs.sharding import _check_shards
 
         check_storable(self)
-        _check_shard_chunk_grids(self.codecs, self.chunk_grid)
+        _check_shards(self.codecs, self._first_chunk_spec(), self.chunk_grid)
         indent = config.get("json_indent")
         return {ZARR_JSON: json_to_buffer(self.to_dict(), prototype=prototype, indent=indent)}
 

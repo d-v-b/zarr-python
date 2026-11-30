@@ -46,6 +46,7 @@ from zarr_metadata.v3.definition import ChunkGridDefinition, CodecDefinition, Da
 
 import zarr
 from zarr.abc.codec import ArrayArrayCodec
+from zarr.core.buffer import default_buffer_prototype
 from zarr.core.metadata.v3 import ArrayV3Metadata
 from zarr.registry import get_codec_class
 
@@ -198,11 +199,12 @@ def _spliced(codecs: tuple[Any, ...]) -> list[Any]:
 
 
 def _verdict(document: dict[str, Any]) -> Exception | None:
-    """The error zarr-python refuses `document` with, or None if it accepts it."""
+    """The error zarr-python refuses to read or to store `document` with, or None if it
+    accepts it."""
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            ArrayV3Metadata.from_dict(document)
+            ArrayV3Metadata.from_dict(document).to_buffer_dict(default_buffer_prototype())
     except Exception as error:  # noqa: BLE001
         return error
     return None
@@ -293,7 +295,7 @@ def test_sharding_behind_transpose() -> None:
     }
     transpose = {"name": "transpose", "configuration": {"order": (1, 0)}}
     document = _document("uint8", 0, [transpose, sharding], chunk_shape=(2, 4))
-    ArrayV3Metadata.from_dict(document).to_buffer_dict(zarr.core.buffer.default_buffer_prototype())
+    ArrayV3Metadata.from_dict(document).to_buffer_dict(default_buffer_prototype())
 
 
 @pytest.mark.skipif(not _HAS_CAST_VALUE_RS, reason="cast-value-rs not installed")
