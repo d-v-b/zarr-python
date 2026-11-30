@@ -1504,10 +1504,14 @@ def test_sharding_codec_rejects_inner_chunk_size_zero(chunk_shape: Any) -> None:
 
 # `PackBits` packs a chunk of 96 booleans into 13 bytes, a chunk of 16 into 3.
 _FLATTENED_SHARDING_CASES = [
-    pytest.param((96,), [PackBits()], ShardingCodec(chunk_shape=(13,)), id="1d"),
-    pytest.param((8, 12), [PackBits()], ShardingCodec(chunk_shape=(13,)), id="2d"),
-    pytest.param((8, 12), [PackBits()], ShardingCodec(chunk_shape=(1,)), id="2d-unit"),
+    pytest.param((96,), (96,), [PackBits()], ShardingCodec(chunk_shape=(13,)), id="1d"),
+    pytest.param((8, 12), (8, 12), [PackBits()], ShardingCodec(chunk_shape=(13,)), id="2d"),
+    pytest.param((8, 12), (8, 12), [PackBits()], ShardingCodec(chunk_shape=(1,)), id="2d-unit"),
     pytest.param(
+        (192,), [[96, 96]], [PackBits()], ShardingCodec(chunk_shape=(13,)), id="rectilinear"
+    ),
+    pytest.param(
+        (96,),
         (96,),
         [],
         ShardingCodec(chunk_shape=(16,), codecs=(PackBits(), ShardingCodec(chunk_shape=(3,)))),
@@ -1519,24 +1523,28 @@ _FLATTENED_SHARDING_CASES = [
 @pytest.mark.filterwarnings(
     "ignore:Combining a `sharding_indexed` codec:zarr.errors.ZarrUserWarning"
 )
-@pytest.mark.parametrize(("chunks", "filters", "serializer"), _FLATTENED_SHARDING_CASES)
+@pytest.mark.parametrize(("shape", "chunks", "filters", "serializer"), _FLATTENED_SHARDING_CASES)
 def test_sharding_after_flattening_filter(
-    chunks: tuple[int, ...], filters: list[Any], serializer: ShardingCodec
+    shape: tuple[int, ...],
+    chunks: tuple[int, ...] | list[list[int]],
+    filters: list[Any],
+    serializer: ShardingCodec,
 ) -> None:
     """A sharding codec after a filter that flattens each chunk is checked against the
     flattened shard, and the array round-trips."""
-    data = np.arange(np.prod(chunks)).reshape(chunks) % 3 == 0
-    array = zarr.create_array(
-        MemoryStore(),
-        shape=chunks,
-        chunks=chunks,
-        dtype=bool,
-        filters=filters,
-        serializer=serializer,
-        compressors=None,
-    )
-    array[...] = data
-    assert np.array_equal(array[...], data)
+    data = np.arange(np.prod(shape)).reshape(shape) % 3 == 0
+    with zarr.config.set({"array.rectilinear_chunks": True}):
+        array = zarr.create_array(
+            MemoryStore(),
+            shape=shape,
+            chunks=chunks,
+            dtype=bool,
+            filters=filters,
+            serializer=serializer,
+            compressors=None,
+        )
+        array[...] = data
+        assert np.array_equal(array[...], data)
 
 
 @pytest.mark.filterwarnings(

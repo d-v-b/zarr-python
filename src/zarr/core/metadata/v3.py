@@ -384,6 +384,13 @@ class RectilinearChunkGridMetadata(Metadata):
 ChunkGridMetadata = RegularChunkGridMetadata | RectilinearChunkGridMetadata
 
 
+def first_chunk_shape(chunk_grid: ChunkGridMetadata) -> tuple[int, ...]:
+    """The shape of the first chunk of `chunk_grid`."""
+    if isinstance(chunk_grid, RegularChunkGridMetadata):
+        return chunk_grid.chunk_shape
+    return tuple(s if isinstance(s, int) else s[0] for s in chunk_grid.chunk_shapes)
+
+
 class RectilinearChunksDisabledError(ValueError):
     """Rectilinear chunk grids are used while the `array.rectilinear_chunks` flag is off."""
 
@@ -665,12 +672,8 @@ class ArrayV3Metadata(Metadata):
 
     def _first_chunk_spec(self) -> ArraySpec:
         """The spec of the array's first chunk, as its codecs receive it."""
-        if isinstance(self.chunk_grid, RegularChunkGridMetadata):
-            shape = self.chunk_grid.chunk_shape
-        else:
-            shape = tuple(s if isinstance(s, int) else s[0] for s in self.chunk_grid.chunk_shapes)
         return ArraySpec(
-            shape=shape,
+            shape=first_chunk_shape(self.chunk_grid),
             dtype=self.data_type,
             fill_value=self.fill_value,
             config=ArrayConfig.from_dict({}),

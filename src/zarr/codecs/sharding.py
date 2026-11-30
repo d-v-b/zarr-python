@@ -71,6 +71,7 @@ from zarr.core.metadata.v3 import (
     ChunkGridMetadata,
     RectilinearChunkGridMetadata,
     RegularChunkGridMetadata,
+    first_chunk_shape,
     parse_codecs,
 )
 from zarr.registry import get_ndbuffer_class, get_pipeline_class
@@ -665,12 +666,6 @@ class ShardingCodec(
         """Raise if the inner chunk shape does not divide every shard of `chunk_grid`,
         the grid of the shards this codec receives.
 
-        A grid with another number of dimensions than the inner chunk shape is not
-        checked: a codec before this one changed the number of dimensions of a chunk
-        without declaring its grid (see `BaseCodec.resolve_chunk_grid`), so the grid
-        does not describe the shards. Reading or writing a shard checks the shard
-        itself (see `_get_chunks_per_shard`).
-
         Parameters
         ----------
         chunk_grid
@@ -688,8 +683,6 @@ class ShardingCodec(
             edges_per_dim = tuple(
                 (s,) if isinstance(s, int) else s for s in chunk_grid.chunk_shapes
             )
-        if len(edges_per_dim) != len(self.chunk_shape):
-            return
         for i, (edges, inner) in enumerate(zip(edges_per_dim, self.chunk_shape, strict=True)):
             for edge in set(edges):
                 if edge % inner != 0:
@@ -1931,7 +1924,11 @@ def _check_shards(
     (`resolve_metadata`, `resolve_chunk_grid`). A regular grid has one chunk shape, so
     its shards are those of the spec, which is exact for any codec; so are the inner
     chunks of a shard. The shards of a rectilinear grid differ in shape, so they are
-    checked against the grid (see `ShardingCodec._check_chunk_grid`).
+    checked against the grid (see `ShardingCodec._check_chunk_grid`), unless a codec
+    before the sharding codec changed the shape of a chunk without declaring its grid
+    (see `BaseCodec.resolve_chunk_grid`): the grid's first chunk then differs from
+    the spec, and the grid does not describe the shards. Reading or writing a shard
+    checks the shard itself (see `ShardingCodec._get_chunks_per_shard`).
 
     Parameters
     ----------
@@ -1953,7 +1950,7 @@ def _check_shards(
         if isinstance(codec, ShardingCodec):
             if isinstance(chunk_grid, RegularChunkGridMetadata):
                 codec._check_chunk_grid(RegularChunkGridMetadata(chunk_shape=chunk_spec.shape))
-            else:
+            elif first_chunk_shape(chunk_grid) == chunk_spec.shape:
                 codec._check_chunk_grid(chunk_grid)
             inner_spec = codec._get_chunk_spec(chunk_spec)
             _check_shards(
