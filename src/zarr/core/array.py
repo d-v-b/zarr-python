@@ -2362,19 +2362,31 @@ class AsyncZarrArrayIO:
         read_missing_chunks: bool = True,
         prototype: BufferPrototype | None = None,
     ) -> ArrayResult:
-        """The decoded values of the chunk at `chunk_indices`, within the array: a chunk
-        at the array's edge gives only the part inside the array's shape. A missing
-        chunk is handled as `retrieve_array_subset` handles it."""
-        indexer = BlockIndexer(
-            self._chunk_indices(chunk_indices, in_grid=True),
-            self._metadata.shape,
-            self._chunk_grid,
+        """The decoded values of the chunk at `chunk_indices`, in the chunk's full shape,
+        as zarrs reads it: a chunk at the array's edge includes the part past the array's
+        shape, which reads as the fill value. A missing chunk is handled as
+        `retrieve_array_subset` handles it."""
+        indices = self._chunk_indices(chunk_indices, in_grid=True)
+        prototype = default_buffer_prototype() if prototype is None else prototype
+        indexer = BlockIndexer(indices, self._metadata.shape, self._chunk_grid)
+        inside = self._chunk_inside(indices)
+        if inside is None:
+            return await self._retrieve(
+                indexer, prototype=prototype, read_missing_chunks=read_missing_chunks
+            )
+        full_shape, region = inside
+        out = prototype.nd_buffer.create(
+            shape=full_shape,
+            dtype=self._metadata.dtype.to_native_dtype(),
+            fill_value=self._fill_value(),
         )
-        return await self._retrieve(
+        await self._get_selection(
             indexer,
-            prototype=default_buffer_prototype() if prototype is None else prototype,
-            read_missing_chunks=read_missing_chunks,
+            prototype=prototype,
+            out=out[region],
+            config=_read_config(read_missing_chunks),
         )
+        return cast("ArrayResult", out.as_ndarray_like())
 
     async def store_chunk(
         self,
@@ -2385,21 +2397,42 @@ class AsyncZarrArrayIO:
         store_empty_chunks: bool = False,
         prototype: BufferPrototype | None = None,
     ) -> None:
-        """Encode `data` as the chunk at `chunk_indices` and write it. For a chunk at
-        the array's edge, `data` covers only the part inside the array's shape, as
-        `retrieve_chunk` gives it. The data's requirements, `store_empty_chunks` and
+        """Encode `data` as the chunk at `chunk_indices` and write it. `data` has the
+        chunk's full shape, as `retrieve_chunk` gives it and as zarrs takes it; for a
+        chunk at the array's edge, the part past the array's shape is not stored (it
+        reads as the fill value). The data's requirements, `store_empty_chunks` and
         errors are as for `store_array_subset`."""
-        indexer = BlockIndexer(
-            self._chunk_indices(chunk_indices, in_grid=True),
-            self._metadata.shape,
-            self._chunk_grid,
-        )
+        indices = self._chunk_indices(chunk_indices, in_grid=True)
+        indexer = BlockIndexer(indices, self._metadata.shape, self._chunk_grid)
+        inside = self._chunk_inside(indices)
+        dtype = self._metadata.dtype.to_native_dtype()
+        if inside is None:
+            value = _exact_data(data, dtype, indexer.shape)
+        else:
+            full_shape, region = inside
+            value = _exact_data(data, dtype, full_shape)[region]
         await self._set_selection(
             indexer,
-            _exact_data(data, self._metadata.dtype.to_native_dtype(), indexer.shape),
+            value,
             prototype=default_buffer_prototype() if prototype is None else prototype,
             config=_write_config(store_empty_chunks),
         )
+
+    def _chunk_inside(
+        self, indices: tuple[int, ...]
+    ) -> tuple[tuple[int, ...], tuple[slice, ...]] | None:
+        """For a chunk that extends past the array's shape, its full shape and the
+        region of it inside the array; `None` for a chunk wholly inside."""
+        spec = self._chunk_grid[indices]
+        if spec is None or not spec.is_boundary:
+            return None
+        return spec.codec_shape, tuple(slice(0, extent) for extent in spec.shape)
+
+    def _fill_value(self) -> Any:
+        """The array's fill value as a scalar of its data type; a Zarr format 2 array
+        without one reads as the data type's default."""
+        fill_value = self._metadata.fill_value
+        return self._metadata.dtype.default_scalar() if fill_value is None else fill_value
 
     async def __getitem__(self, selection: ArraySubsetSelection, /) -> ArrayResult:
         """`retrieve_array_subset(selection)`."""

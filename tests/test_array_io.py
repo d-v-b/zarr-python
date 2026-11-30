@@ -364,10 +364,53 @@ def test_store_array_subset_refuses_data_of_another_shape(region: slice, data: A
         io[region] = data
 
 
-def test_store_chunk_refuses_data_beyond_an_edge_chunk() -> None:
+def test_store_chunk_refuses_data_of_only_the_inside_of_an_edge_chunk() -> None:
     io = ZarrArrayIO.of(zarr.create_array(MemoryStore(), shape=(5,), chunks=(2,), dtype="int64"))
     with pytest.raises(ValueError, match="does not match the region's shape"):
-        io.store_chunk([2], np.asarray([1, 2]))
+        io.store_chunk([2], np.asarray([1]))
+
+
+@pytest.mark.parametrize(
+    ("layout", "chunk", "full_shape"),
+    [
+        ({"chunks": (2, 2)}, (2, 1), (2, 2)),
+        ({"chunks": (2, 2)}, (1, 0), (2, 2)),
+        ({"shards": (4, 4), "chunks": (2, 2)}, (1, 0), (4, 4)),
+        (
+            {
+                "chunks": (2, 2),
+                "filters": [{"name": "transpose", "configuration": {"order": [1, 0]}}],
+            },
+            (2, 1),
+            (2, 2),
+        ),
+    ],
+    ids=["edge", "inside", "sharded-edge", "transposed-edge"],
+)
+def test_chunks_are_read_and_written_in_their_full_shape(
+    layout: dict[str, Any], chunk: tuple[int, int], full_shape: tuple[int, int]
+) -> None:
+    """A chunk has its full shape, as zarrs gives it: past the array's edge it reads as
+    the fill value, and data written there is not stored."""
+    io = ZarrArrayIO.of(
+        zarr.create_array(MemoryStore(), shape=(5, 3), dtype="int64", fill_value=-1, **layout)
+    )
+    io[...] = np.arange(15).reshape(5, 3)
+    region = tuple(
+        slice(i * n, min((i + 1) * n, extent))
+        for i, n, extent in zip(chunk, full_shape, (5, 3), strict=True)
+    )
+    expected = np.full(full_shape, -1)
+    inside = tuple(slice(0, s.stop - s.start) for s in region)
+    expected[inside] = np.arange(15).reshape(5, 3)[region]
+
+    read = np.asarray(io.retrieve_chunk(chunk))
+    io.store_chunk(chunk, np.full(full_shape, 7))
+
+    np.testing.assert_array_equal(read, expected)
+    np.testing.assert_array_equal(np.asarray(io[region]), np.full(expected[inside].shape, 7))
+    expected[inside] = 7
+    np.testing.assert_array_equal(np.asarray(io.retrieve_chunk(chunk)), expected)
 
 
 @pytest.mark.parametrize(

@@ -34,7 +34,11 @@ internals:
   take (DLPack has no strings, for example), or not in C order. Refusals differ
   between implementations; values written do not.
 - Chunk indices are non-negative integers, one for each dimension. Reading or
-  writing a chunk outside the chunk grid is not part of the interface.
+  writing a chunk outside the chunk grid is not part of the interface. A chunk is
+  read and written in its full shape, as zarrs reads and writes it: a chunk at the
+  array's edge includes the part past the array's shape. What that part reads as
+  for a stored chunk is not part of the interface (a missing chunk reads as the fill
+  value there as everywhere).
 - Runtime choices are per operation: `read_missing_chunks` on reads,
   `store_empty_chunks` on writes. Implementations may take more keyword options.
 """
@@ -171,7 +175,7 @@ class AsyncArrayIO(Protocol):
     async def retrieve_chunk(
         self, chunk_indices: Sequence[int], /, *, read_missing_chunks: bool = True
     ) -> ArrayResult:
-        """The values of the chunk at `chunk_indices`."""
+        """The values of the chunk at `chunk_indices`, in the chunk's full shape."""
         ...
 
     async def store_chunk(
@@ -182,7 +186,7 @@ class AsyncArrayIO(Protocol):
         *,
         store_empty_chunks: bool = False,
     ) -> None:
-        """Write `data` as the chunk at `chunk_indices`."""
+        """Write `data`, in the chunk's full shape, as the chunk at `chunk_indices`."""
         ...
 
     async def __getitem__(self, selection: Selection, /) -> ArrayResult:
