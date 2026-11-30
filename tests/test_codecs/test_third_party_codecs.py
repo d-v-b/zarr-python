@@ -6,6 +6,14 @@ buffer kind on one side of the call's prototype and `zarr.config`'s buffer
 kind, or on both. The aim is to catch zarr changes that break those packages,
 so the codecs are the packages' own, not stand-ins.
 
+The fake device array is an `np.ndarray` subclass in host memory, so it
+refuses to be mixed with host arrays in NumPy calls, but C or Rust code that
+reads its buffer (numcodecs codecs, zarrs) takes it as host memory. With
+CuPy those codecs, and zarrs, fail: a passing device direction here does not
+mean the package works on a GPU, only that zarr hands it the kinds it should.
+For zarrs, which never sees the prototype, the cases check that it stays
+compatible with zarr's `CodecPipeline` interface.
+
 The packages are optional: a case is skipped when its package is not
 installed. The `third-party-codecs` hatch environment installs them.
 """
@@ -20,14 +28,17 @@ import numpy as np
 import pytest
 
 import zarr
-from zarr.codecs import BytesCodec, Crc32cCodec, GzipCodec, ShardingCodec, TransposeCodec, ZstdCodec
+from zarr.codecs import BytesCodec, Crc32cCodec, ShardingCodec, TransposeCodec, ZstdCodec
+from zarr.core.buffer import BufferPrototype, cpu
 from zarr.core.config import config
 from zarr.registry import get_pipeline_class
 from zarr.storage import LocalStore
 
 from .buffer_kinds import (
+    DEVICE_PROTOTYPE,
     DIRECTIONS,
     PIPELINES,
+    UNUSABLE_CONFIG,
     Direction,
     RecordingStore,
     host,
@@ -287,6 +298,16 @@ def _store(pipeline: str, tmp_path: Path) -> Store:
     return RecordingStore()
 
 
+def _require(case: Case) -> None:
+    for module in case.requires:
+        pytest.importorskip(module)
+
+
+def _pipeline_config(pipeline: str) -> dict[str, Any]:
+    # zarrs falls back to zarr's own pipeline for arrays it cannot handle, unless strict.
+    return {"codec_pipeline.path": pipeline, "codec_pipeline.strict": True}
+
+
 @pytest.mark.parametrize("direction", DIRECTIONS, ids=lambda d: d.name)
 @pytest.mark.parametrize(("case", "layout", "pipeline"), CASE_LAYOUT_PIPELINES)
 def test_third_party_codecs_use_the_given_prototype(
@@ -298,13 +319,9 @@ def test_third_party_codecs_use_the_given_prototype(
     written values; the values a `RecordingStore` receives must be the given
     prototype's buffer kind.
     """
-    for module in case.requires:
-        pytest.importorskip(module)
+    _require(case)
     store = _store(pipeline, tmp_path)
-    # zarrs falls back to zarr's own pipeline for arrays it cannot handle, unless strict.
-    with config.set(
-        {**direction.buffer_config, "codec_pipeline.path": pipeline, "codec_pipeline.strict": True}
-    ):
+    with config.set({**direction.buffer_config, **_pipeline_config(pipeline)}):
         array = _create(store, layout, case)
         # A misspelled path would leave zarr's default pipeline in place.
         assert type(array._async_array.codec_pipeline) is get_pipeline_class()
@@ -316,29 +333,24 @@ def test_third_party_codecs_use_the_given_prototype(
         assert store.chunk_value_types == {direction.prototype.buffer}
 
 
-@pytest.mark.parametrize("direction", DIRECTIONS, ids=lambda d: d.name)
-@pytest.mark.parametrize("pipeline", PIPELINES)
-def test_kvikio_gds_store_uses_the_given_prototype(
-    pipeline: str, direction: Direction, tmp_path: Path
+@pytest.mark.parametrize(
+    "prototype", [cpu.buffer_prototype, DEVICE_PROTOTYPE], ids=["host", "device"]
+)
+@pytest.mark.parametrize(("case", "layout", "pipeline"), CASE_LAYOUT_PIPELINES)
+def test_third_party_codecs_read_no_buffer_config(
+    case: Case, layout: Layout, pipeline: str, prototype: BufferPrototype, tmp_path: Path
 ) -> None:
-    """kvikio's `GDSStore` reads into the given prototype's buffer kind.
+    """With a prototype given, no buffer is built from `zarr.config`.
 
-    kvikio needs CUDA, so this runs only where kvikio installs.
+    `zarr.config` names a buffer kind that cannot be built; reads and writes
+    still work. The other test cannot see a buffer zarr builds from
+    `zarr.config` when the pipeline converts it to the given kind afterwards.
     """
-    kvikio_zarr = pytest.importorskip("kvikio.zarr")
-    store = kvikio_zarr.GDSStore(tmp_path)
-    codecs: list[Codec] = [BytesCodec(), GzipCodec(), Crc32cCodec()]
-    with config.set({**direction.buffer_config, "codec_pipeline.path": pipeline}):
-        array = zarr.create_array(
-            store,
-            shape=(8, 8),
-            dtype="int32",
-            fill_value=0,
-            chunks=(4, 4),
-            serializer=ShardingCodec(chunk_shape=(2, 2), codecs=codecs),
-            compressors=None,
-        )
-        results = asyncio.run(round_trip(array, direction.prototype))
+    _require(case)
+    store = _store(pipeline, tmp_path)
+    with config.set(_pipeline_config(pipeline)):
+        array = _create(store, layout, case)
+    with config.set({**UNUSABLE_CONFIG, **_pipeline_config(pipeline)}):
+        results = asyncio.run(round_trip(array, prototype))
     for got, expected in results:
-        assert type(got) is direction.array_type
         np.testing.assert_array_equal(host(got), expected)

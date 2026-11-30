@@ -198,10 +198,18 @@ jobs:
     - name: Set Up Hatch Env
       run: |
         HATCH_ENV=third-party-codecs just setup
-    # The tests skip a package that is missing; here a missing package fails the job.
+    # The tests skip a package that is missing; here a missing package fails the job,
+    # as does a zarr from PyPI in place of this checkout (zarrs requires zarr).
     - name: Check the packages import
       run: |
-        hatch run third-party-codecs:python -c "import imagecodecs, pcodec, zfpy, zarrs"
+        hatch run third-party-codecs:python -c "
+        import importlib, os, zarr
+        from tests.test_codecs.test_third_party_codecs import CASES
+        assert zarr.__file__.startswith(os.environ['GITHUB_WORKSPACE']), zarr.__file__
+        for case in CASES:
+            for module in case.requires:
+                importlib.import_module(module)
+        "
     - name: Run Tests
       run: |
         just third-party-codecs -n auto -rs
