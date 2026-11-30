@@ -1,9 +1,11 @@
 """`ZarrArrayIO` against zarrista, a zarrs-based implementation of the same interface.
 
-The same calls on the same stored array must give the same values, store the same
-chunk keys, and refuse the same data. zarrista's `store_chunk` takes `ArrayBytes`
-and its chunk indices are lists, so the test translates those two; everything else
-is called as the interface has it.
+The same reads and writes on the same stored array must give bit-identical values,
+store the same chunk keys and chunks each can read, and refuse the same data. It
+covers subset and chunk reads and writes, `store_empty_chunks` and `erase_chunk`;
+the metadata members differ between the two (see the PR's table) and are not
+compared. zarrista's `store_chunk` takes `ArrayBytes` and its chunk indices are
+lists, so the test translates those two.
 """
 
 from __future__ import annotations
@@ -21,6 +23,8 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 zarrista = pytest.importorskip("zarrista")
+if np.lib.NumpyVersion(np.__version__) < "2.1.0":
+    pytest.skip("zarrista exports through DLPack 1.0, from NumPy 2.1", allow_module_level=True)
 
 _SHAPE = (5, 3)
 _BYTES = {"name": "bytes", "configuration": {"endian": "little"}}
@@ -69,11 +73,24 @@ class _Zarrista:
     def __setitem__(self, selection: Any, data: Any) -> None:
         self._array[selection] = data
 
+    def store_array_subset(self, selection: Any, data: Any, *, store_empty_chunks: bool) -> None:
+        self._array.store_array_subset(selection, data, store_empty_chunks=store_empty_chunks)
+
     def retrieve_chunk(self, indices: tuple[int, ...]) -> Any:
         return self._array.retrieve_chunk(list(indices))
 
-    def store_chunk(self, indices: tuple[int, ...], data: np.ndarray[Any, Any]) -> None:
-        self._array.store_chunk(list(indices), zarrista.ArrayBytes(data.tobytes()))
+    def store_chunk(
+        self,
+        indices: tuple[int, ...],
+        data: np.ndarray[Any, Any],
+        *,
+        store_empty_chunks: bool = False,
+    ) -> None:
+        self._array.store_chunk(
+            list(indices),
+            zarrista.ArrayBytes(data.tobytes()),
+            store_empty_chunks=store_empty_chunks,
+        )
 
     def erase_chunk(self, indices: tuple[int, ...]) -> None:
         self._array.erase_chunk(list(indices))
@@ -94,14 +111,20 @@ def _metadata(dtype: str, fill_value: Any, layout: str) -> dict[str, Any]:
     }
 
 
+def _ours(root: Path) -> ZarrArrayIO:
+    return ZarrArrayIO.open(LocalStore(root), "a")
+
+
+def _theirs(root: Path) -> _Zarrista:
+    return _Zarrista(zarrista.Array.open(zarrista.store.FilesystemStore(str(root)), "/a"))
+
+
 def _open_both(tmp_path: Path, metadata: dict[str, Any]) -> tuple[Any, Any, Path, Path]:
     roots = (tmp_path / "zarr-python", tmp_path / "zarrista")
     for root in roots:
         (root / "a").mkdir(parents=True)
         (root / "a" / "zarr.json").write_text(json.dumps(metadata))
-    ours = ZarrArrayIO.open(LocalStore(roots[0]), "a")
-    theirs = _Zarrista(zarrista.Array.open(zarrista.store.FilesystemStore(str(roots[1])), "/a"))
-    return ours, theirs, *roots
+    return _ours(roots[0]), _theirs(roots[1]), *roots
 
 
 def _chunk_keys(root: Path) -> list[str]:
@@ -121,18 +144,25 @@ def _values(rng: np.random.Generator, dtype: str, shape: tuple[int, ...]) -> np.
     return rng.integers(info.min, info.max, size=shape, dtype=dtype, endpoint=True)
 
 
+def _assert_bits_equal(first: Any, second: Any) -> None:
+    """Equal data types, shapes and bytes: `-0.0` is not `0.0`, nor one NaN another."""
+    first, second = np.ascontiguousarray(first), np.ascontiguousarray(second)
+    assert (first.dtype, first.shape) == (second.dtype, second.shape)
+    assert first.tobytes() == second.tobytes()
+
+
 def _assert_same(ours: Any, theirs: Any, roots: tuple[Path, Path], grid: tuple[int, ...]) -> None:
-    np.testing.assert_array_equal(np.asarray(ours[...]), np.asarray(theirs[...]), strict=True)
-    for selection in [(slice(1, 3), slice(-2, None)), (slice(3, 100),), (slice(2, 2),), ()]:
-        np.testing.assert_array_equal(
-            np.asarray(ours[selection]), np.asarray(theirs[selection]), strict=True
-        )
+    """Both read the same values, subsets and chunks from their own stores, each reads
+    the other's store the same way, and both stored the same chunk keys."""
+    readers = [ours, theirs, _theirs(roots[0]), _ours(roots[1])]
+    for selection in [..., (slice(1, 3), slice(-2, None)), (slice(3, 100),), (slice(2, 2),), ()]:
+        expected = np.asarray(ours[selection])
+        for reader in readers[1:]:
+            _assert_bits_equal(expected, np.asarray(reader[selection]))
     for indices in np.ndindex(*grid):
-        np.testing.assert_array_equal(
-            np.asarray(ours.retrieve_chunk(indices)),
-            np.asarray(theirs.retrieve_chunk(indices)),
-            strict=True,
-        )
+        expected = np.asarray(ours.retrieve_chunk(indices))
+        for reader in readers[1:]:
+            _assert_bits_equal(expected, np.asarray(reader.retrieve_chunk(indices)))
     assert _chunk_keys(roots[0]) == _chunk_keys(roots[1])
 
 
@@ -142,8 +172,9 @@ def test_writes_and_reads_match_zarrista(
     tmp_path: Path, layout: str, dtype: str, fill_value: Any
 ) -> None:
     """After each write (whole array, partial, clipped and empty subsets, a full edge
-    chunk, an all-fill chunk, an erase), both read the same values, subsets and chunks,
-    and store the same chunk keys."""
+    chunk, all-fill chunks with and without `store_empty_chunks`, an erase), both read
+    the same values, subsets and chunks, read each other's stores, and store the same
+    chunk keys."""
     ours, theirs, *roots = _open_both(tmp_path, _metadata(dtype, fill_value, layout))
     chunk_shape = tuple(_LAYOUTS[layout][0])
     grid = tuple(-(-extent // size) for extent, size in zip(_SHAPE, chunk_shape, strict=True))
@@ -175,7 +206,23 @@ def test_writes_and_reads_match_zarrista(
     edge_chunk[tuple(slice(0, n) for n in edge_inside)] = _values(rng, dtype, edge_inside)
     write_chunk(edge, edge_chunk)
     _assert_same(ours, theirs, (roots[0], roots[1]), grid)
-    write_chunk((0,) * len(grid), np.full(chunk_shape, fill, dtype=dtype))
+    first = (0,) * len(grid)
+    write_chunk(first, np.full(chunk_shape, fill, dtype=dtype))
+    _assert_same(ours, theirs, (roots[0], roots[1]), grid)
+    for target in (ours, theirs):
+        target.store_chunk(first, np.full(chunk_shape, fill, dtype=dtype), store_empty_chunks=True)
+    _assert_same(ours, theirs, (roots[0], roots[1]), grid)
+    # The whole of the first chunk, through a subset, with and without the option.
+    region = tuple(slice(0, n) for n in chunk_shape)
+    region_shape = tuple(min(n, extent) for n, extent in zip(chunk_shape, _SHAPE, strict=True))
+    for store_empty_chunks in (False, True):
+        for target in (ours, theirs):
+            target.store_array_subset(
+                region,
+                np.full(region_shape, fill, dtype=dtype),
+                store_empty_chunks=store_empty_chunks,
+            )
+        _assert_same(ours, theirs, (roots[0], roots[1]), grid)
     ours.erase_chunk(edge)
     theirs.erase_chunk(edge)
     _assert_same(ours, theirs, (roots[0], roots[1]), grid)
