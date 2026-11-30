@@ -84,7 +84,7 @@ class DeviceBuffer(core.Buffer):
 
     @classmethod
     def from_buffer(cls, buffer: core.Buffer) -> Self:
-        if not isinstance(buffer, DeviceBuffer):
+        if not isinstance(buffer.as_array_like(), DeviceArray):
             # As `zarr.core.buffer.gpu.Buffer.from_buffer` does, by way of its constructor.
             warnings.warn(
                 "a buffer from host memory takes the slow path", ZarrUserWarning, stacklevel=2
@@ -101,7 +101,7 @@ class DeviceBuffer(core.Buffer):
     def combine(self, others: Iterable[core.Buffer]) -> Self:
         data: list[Any] = [self._data]
         for other in others:
-            if not isinstance(other, DeviceBuffer):
+            if not isinstance(other.as_array_like(), DeviceArray):
                 # As `zarr.core.buffer.gpu.Buffer.combine` does, by way of its constructor.
                 warnings.warn(
                     "combining host memory takes the slow path", ZarrUserWarning, stacklevel=2
