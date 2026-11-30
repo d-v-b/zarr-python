@@ -33,7 +33,6 @@ from zarr.core.buffer import (
     Buffer,
     BufferPrototype,
     NDBuffer,
-    default_buffer_prototype,
     numpy_buffer_prototype,
 )
 from zarr.core.chunk_grids import ChunkGrid
@@ -73,7 +72,7 @@ from zarr.core.metadata.v3 import (
     RegularChunkGridMetadata,
     parse_codecs,
 )
-from zarr.registry import get_ndbuffer_class, get_pipeline_class
+from zarr.registry import get_pipeline_class
 from zarr.storage._common import StorePath
 from zarr.storage._utils import _normalize_byte_range_index
 
@@ -145,6 +144,33 @@ def _parse_index_location(data: object) -> IndexLocation:
     raise ValueError(f"index_location must be one of {list(INDEX_LOCATION)!r}. Got {data!r}.")
 
 
+def _as_prototype_buffer(buffer: Buffer, prototype: BufferPrototype) -> Buffer:
+    """Return `buffer` as an instance of `prototype.buffer`, converting only on a mismatch.
+
+    The bytes inside a shard come from the shard read (made with the call's
+    prototype) or from the inner codecs (asked to use it). A codec that ignores
+    `chunk_spec.prototype` and builds its buffers some other way, for instance
+    from `zarr.config`, can still hand back a buffer of another kind; converting
+    here keeps that buffer from reaching the caller or the shard blob.
+    """
+    if isinstance(buffer, prototype.buffer):
+        return buffer
+    return prototype.buffer.from_buffer(buffer)
+
+
+def _host_buffer(buffer: Buffer) -> Buffer:
+    """Return `buffer` in host memory as a `zarr.core.buffer.cpu.Buffer`.
+
+    The shard index is decoded into a NumPy array (`_ShardIndex` holds one), so
+    its bytes are moved to the host before the index codecs see them, whatever
+    prototype the shard itself was read with.
+    """
+    host_buffer = numpy_buffer_prototype().buffer
+    if isinstance(buffer, host_buffer):
+        return buffer
+    return host_buffer.from_buffer(buffer)
+
+
 @dataclass(frozen=True)
 class _ShardingByteGetter(ByteGetter):
     """In-memory byte getter for one inner chunk of a shard.
@@ -161,18 +187,15 @@ class _ShardingByteGetter(ByteGetter):
     def get_sync(
         self, prototype: BufferPrototype | None = None, byte_range: ByteRequest | None = None
     ) -> Buffer | None:
-        if prototype is not None and prototype != default_buffer_prototype():
-            raise ValueError(
-                "Non-default buffer prototypes are not supported within shards. "
-                f"Got {prototype}, expected {default_buffer_prototype()}."
-            )
         value = self.shard_dict.get(self.chunk_coords)
         if value is None:
             return None
-        if byte_range is None:
+        if byte_range is not None:
+            start, stop = _normalize_byte_range_index(value, byte_range)
+            value = value[start:stop]
+        if prototype is None:
             return value
-        start, stop = _normalize_byte_range_index(value, byte_range)
-        return value[start:stop]
+        return _as_prototype_buffer(value, prototype)
 
     async def get(
         self, prototype: BufferPrototype, byte_range: ByteRequest | None = None
@@ -344,10 +367,8 @@ class _ShardReader(ShardMapping):
 
     @classmethod
     def create_empty(
-        cls, chunks_per_shard: tuple[int, ...], buffer_prototype: BufferPrototype | None = None
+        cls, chunks_per_shard: tuple[int, ...], buffer_prototype: BufferPrototype
     ) -> _ShardReader:
-        if buffer_prototype is None:
-            buffer_prototype = default_buffer_prototype()
         index = _ShardIndex.create_empty(chunks_per_shard)
         obj = cls()
         obj.buf = buffer_prototype.buffer.create_zero_length()
@@ -655,7 +676,9 @@ class ShardingCodec(
             dtype=dtype,
             fill_value=dtype.default_scalar(),
             config=ArrayConfig.from_dict({}),
-            prototype=default_buffer_prototype(),
+            # Validation builds no buffers, so any prototype will do; a fixed one
+            # keeps validation from reading `zarr.config`.
+            prototype=numpy_buffer_prototype(),
         )
         for codec in self.codecs:
             codec.validate(
@@ -697,6 +720,7 @@ class ShardingCodec(
     ) -> _ShardIndex:
         """Decode shard index synchronously using ChunkTransform."""
         self._check_shard_index_size(index_bytes, chunks_per_shard)
+        index_bytes = _host_buffer(index_bytes)
         index_transform = self._get_index_chunk_transform(chunks_per_shard)
         index_spec = self._get_index_chunk_spec(chunks_per_shard)
         index_array = index_transform.decode_chunk(index_bytes, index_spec)
@@ -706,7 +730,7 @@ class ShardingCodec(
         """Encode shard index synchronously using ChunkTransform."""
         index_transform = self._get_index_chunk_transform(index.chunks_per_shard)
         index_spec = self._get_index_chunk_spec(index.chunks_per_shard)
-        index_nd = get_ndbuffer_class().from_numpy_array(index.offsets_and_lengths)
+        index_nd = index_spec.prototype.nd_buffer.from_numpy_array(index.offsets_and_lengths)
         result: Buffer | None = index_transform.encode_chunk(index_nd, index_spec)
         if result is None:
             raise RuntimeError("Encoding the shard index produced no bytes.")
@@ -841,7 +865,7 @@ class ShardingCodec(
         return self._encode_shard_dict_sync(
             shard_builder,
             chunks_per_shard=chunks_per_shard,
-            buffer_prototype=default_buffer_prototype(),
+            buffer_prototype=shard_spec.prototype,
         )
 
     def _encode_partial_sync(
@@ -943,7 +967,7 @@ class ShardingCodec(
         blob = self._encode_shard_dict_sync(
             shard_dict,
             chunks_per_shard=chunks_per_shard,
-            buffer_prototype=default_buffer_prototype(),
+            buffer_prototype=shard_spec.prototype,
         )
         if blob is None:
             byte_setter.delete_sync()
@@ -1008,6 +1032,12 @@ class ShardingCodec(
                 "encoded shard index size does not match _shard_index_size; "
                 "variable-size index codecs are not supported"
             )
+        # The index is encoded in host memory (see `_get_index_chunk_spec`). Copy it
+        # through bytes rather than `from_buffer`: it is a few bytes per chunk,
+        # and a host-to-device `from_buffer` warns about taking the slow path.
+        if not isinstance(index_bytes, buffer_prototype.buffer):
+            index_bytes = buffer_prototype.buffer.from_bytes(index_bytes.to_bytes())
+        buffers = [_as_prototype_buffer(buffer, buffer_prototype) for buffer in buffers]
         if self.index_location == "start":
             buffers.insert(0, index_bytes)
         else:
@@ -1410,7 +1440,7 @@ class ShardingCodec(
         return await self._encode_shard_dict(
             shard_builder,
             chunks_per_shard=chunks_per_shard,
-            buffer_prototype=default_buffer_prototype(),
+            buffer_prototype=shard_spec.prototype,
         )
 
     async def _encode_partial_single(
@@ -1434,7 +1464,7 @@ class ShardingCodec(
                 chunks_per_shard=chunks_per_shard,
             )
             if shard_reader is None:
-                shard_reader = _ShardReader.create_empty(chunks_per_shard)
+                shard_reader = _ShardReader.create_empty(chunks_per_shard, chunk_spec.prototype)
             # Use vectorized lookup for better performance. The lexicographic
             # coordinate array and keys are cached, so neither is rebuilt on
             # every write.
@@ -1456,7 +1486,7 @@ class ShardingCodec(
         buf = await self._encode_shard_dict(
             shard_dict,
             chunks_per_shard=chunks_per_shard,
-            buffer_prototype=default_buffer_prototype(),
+            buffer_prototype=shard_spec.prototype,
         )
 
         if buf is None:
@@ -1579,6 +1609,7 @@ class ShardingCodec(
         if self._index_codecs_sync_capable():
             return self._decode_shard_index_sync(index_bytes, chunks_per_shard)
         self._check_shard_index_size(index_bytes, chunks_per_shard)
+        index_bytes = _host_buffer(index_bytes)
         index_array = next(
             iter(
                 await get_pipeline_class()
@@ -1602,7 +1633,9 @@ class ShardingCodec(
                 .encode(
                     [
                         (
-                            get_ndbuffer_class().from_numpy_array(index.offsets_and_lengths),
+                            numpy_buffer_prototype().nd_buffer.from_numpy_array(
+                                index.offsets_and_lengths
+                            ),
                             self._get_index_chunk_spec(index.chunks_per_shard),
                         )
                     ]
@@ -1647,7 +1680,11 @@ class ShardingCodec(
             config=ArrayConfig(
                 order="C", write_empty_chunks=False
             ),  # Note: this is hard-coded for simplicity -- it is not surfaced into user code,
-            prototype=default_buffer_prototype(),
+            # The index lives in host memory whatever prototype the shard data uses:
+            # it is a few bytes per chunk, and it is consumed as a NumPy array
+            # (`_ShardIndex.offsets_and_lengths`). `_assemble_shard` converts the
+            # encoded index to the shard's prototype when writing.
+            prototype=numpy_buffer_prototype(),
         )
 
     def _get_chunk_spec(self, shard_spec: ArraySpec) -> ArraySpec:
