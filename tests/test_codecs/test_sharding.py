@@ -3,7 +3,8 @@ import json
 import math
 import pickle
 import warnings
-from typing import TYPE_CHECKING, Any, cast, get_args
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Any, Self, cast, get_args
 from unittest.mock import AsyncMock
 
 import numpy as np
@@ -14,6 +15,7 @@ import zarr
 import zarr.api
 import zarr.api.asynchronous
 from zarr import Array
+from zarr.abc.codec import ArrayArrayCodec
 from zarr.abc.store import Store
 from zarr.codecs import (
     BloscCodec,
@@ -34,6 +36,7 @@ from zarr.codecs.sharding import (
     _ShardIndex,
     _ShardReader,
 )
+from zarr.core.array_spec import ArraySpec
 from zarr.core.buffer import NDArrayLike, default_buffer_prototype
 from zarr.core.indexing import lexicographic_order_coords
 from zarr.core.metadata.v3 import ArrayV3Metadata
@@ -1577,6 +1580,48 @@ def test_sharding_after_flattening_filter_indivisible(
             dtype=bool,
             filters=filters,
             serializer=serializer,
+            compressors=None,
+        )
+    assert store._store_dict == {}
+
+
+@dataclass(frozen=True)
+class _Squeeze(ArrayArrayCodec):
+    """A codec that drops the axes of length 1 of each chunk, so the number of
+    dimensions it leaves depends on the shape it receives."""
+
+    is_fixed_size = True
+
+    @classmethod
+    def from_dict(cls, data: Any) -> Self:
+        return cls()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"name": "squeeze"}
+
+    def resolve_metadata(self, chunk_spec: ArraySpec) -> ArraySpec:
+        return replace(chunk_spec, shape=tuple(s for s in chunk_spec.shape if s != 1))
+
+    def compute_encoded_size(self, input_byte_length: int, _chunk_spec: ArraySpec) -> int:
+        return input_byte_length
+
+
+@pytest.mark.filterwarnings(
+    "ignore:Combining a `sharding_indexed` codec:zarr.errors.ZarrUserWarning"
+)
+def test_sharding_inner_chunk_ndim_mismatch() -> None:
+    """A sharding codec whose inner chunk shape has another number of dimensions than
+    the shards it receives is refused, and nothing is stored. Here the array's shape
+    keeps two dimensions through `_Squeeze`, but its (1, 4) chunks lose one."""
+    store = MemoryStore()
+    with pytest.raises(ValueError, match="has 2 dimensions, but the shards it receives"):
+        zarr.create_array(
+            store,
+            shape=(4, 4),
+            chunks=(1, 4),
+            dtype="int32",
+            filters=[_Squeeze()],
+            serializer=ShardingCodec(chunk_shape=(1, 2)),
             compressors=None,
         )
     assert store._store_dict == {}
