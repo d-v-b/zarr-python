@@ -77,6 +77,10 @@ CASES = [
     ),
     pytest.param(zn.Delta(dtype=f"{N}i8"), f"{X}M8[s]", id="delta-datetime-array-nonnative"),
     pytest.param(zn.Delta(dtype=f"{X}i8"), f"{N}m8[s]", id="delta-timedelta-filter-nonnative"),
+    pytest.param(zn.Delta(dtype=f"{N}m8[s]"), f"{X}m8[s]", id="delta-timedelta-dtype"),
+    pytest.param(
+        zn.Delta(dtype=f"{N}i8", astype=f"{X}m8[s]"), f"{N}i8", id="delta-timedelta-astype"
+    ),
     pytest.param(zn.Delta(dtype=f"{N}i4", astype=f"{X}i4"), f"{N}i4", id="delta-astype-nonnative"),
     pytest.param(
         zn.Delta(dtype=f"{X}i8", astype=f"{N}i4"), f"{N}i8", id="delta-astype-filter-nonnative"
@@ -340,28 +344,27 @@ def test_codecs_validated_against_their_input_dtype() -> None:
     np.testing.assert_array_equal(zarr.open_array(store, mode="r")[...], expected)
 
 
-@pytest.mark.parametrize(("order", "endian"), [("<", "little"), (">", "big")])
+@pytest.mark.parametrize("endian", ["little", "big"])
+@pytest.mark.parametrize("order", ["<", ">"])
+@pytest.mark.parametrize(("kind", "filter_kind"), [("f4", "i4"), ("c8", "i8")])
 def test_filter_on_float_bits_reads_existing_chunks(
-    order: str, endian: Literal["little", "big"]
+    kind: str, filter_kind: str, order: str, endian: Literal["little", "big"]
 ) -> None:
-    """Chunks a numcodecs filter wrote on the bits of floats read back as those
-    floats, and new writes store the same bytes (numcodecs' own encoding is the
-    reference)."""
-    data = _sample(np.dtype(f"{order}f4"), (8,), seed=4)
-    filter_dtype = f"{order}i4"
-    stored = (
-        numcodecs.Delta(dtype=filter_dtype)
-        .encode(data.view(filter_dtype))
-        .astype(filter_dtype)
-        .tobytes()
-    )
+    """Chunks a numcodecs filter wrote on the bits of floats (or complex
+    numbers) read back as those values, and new writes store the same bytes:
+    the filter's integer deltas, in the `bytes` codec's byte order. numcodecs'
+    own encoding is the reference."""
+    data = _sample(np.dtype(f"{order}{kind}"), (8,), seed=4)
+    filter_dtype = np.dtype(f"{order}{filter_kind}")
+    deltas = numcodecs.Delta(dtype=filter_dtype).encode(data.view(filter_dtype))
+    stored = deltas.astype(filter_dtype.newbyteorder("<" if endian == "little" else ">")).tobytes()
     store = MemoryStore()
     array = zarr.create_array(
         store,
         shape=data.shape,
         chunks=data.shape,
         dtype=data.dtype,
-        filters=[zn.Delta(dtype=filter_dtype)],
+        filters=[zn.Delta(dtype=filter_dtype.str)],
         serializer=BytesCodec(endian=endian),
         compressors=None,
         fill_value=0,
@@ -393,7 +396,8 @@ def test_filter_dtype_of_another_width_rejected_on_write() -> None:
 
 
 def test_delta_datetime_dtype_rejected_on_write() -> None:
-    """numcodecs Delta cannot decode datetime64 data, so it refuses to write it."""
+    """numcodecs Delta cannot decode datetime64 data, so a Delta whose dtype is
+    datetime64 refuses to write it."""
     array = zarr.create_array(
         MemoryStore(),
         shape=(8,),
@@ -404,3 +408,18 @@ def test_delta_datetime_dtype_rejected_on_write() -> None:
     )
     with pytest.raises(ValueError, match="dtype is '<M8\\[s\\]', but it cannot decode datetime64"):
         array[...] = np.datetime64(1, "s")
+
+
+def test_delta_datetime_astype_rejected_on_write() -> None:
+    """A Delta that would encode into datetime64 refuses to write, as it could
+    not decode the chunks."""
+    array = zarr.create_array(
+        MemoryStore(),
+        shape=(8,),
+        chunks=(4,),
+        dtype="<i8",
+        filters=[zn.Delta(dtype="<i8", astype="<M8[s]")],
+        compressors=None,
+    )
+    with pytest.raises(ValueError, match="astype is '<M8\\[s\\]', but it cannot decode datetime64"):
+        array[...] = 1

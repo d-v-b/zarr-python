@@ -200,7 +200,7 @@ class _NumcodecsArrayArrayCodec(_NumcodecsCodec, ArrayArrayCodec):
     `encode` takes an array of the chunk spec's dtype and returns one of the
     dtype and shape `resolve_metadata` declares; `decode` does the reverse.
     In between, the numcodecs filter sees its input with the dtype it is
-    configured for (see `_as_dtype`).
+    configured for (see `_to_numcodec` and `_from_numcodec`).
     """
 
     def __init__(self, **codec_config: JSON) -> None:
@@ -211,7 +211,7 @@ class _NumcodecsArrayArrayCodec(_NumcodecsCodec, ArrayArrayCodec):
         return dtype
 
     def _numcodec_encoded_dtype(self, dtype: np.dtype[Any]) -> np.dtype[Any]:
-        """The dtype the numcodecs filter views its input as when decoding an array of `dtype`."""
+        """The dtype the numcodecs filter encodes an array of `dtype` into."""
         return dtype
 
     def _check_encodable(self, received: np.dtype[Any], viewed: np.dtype[Any]) -> None:
@@ -226,10 +226,10 @@ class _NumcodecsArrayArrayCodec(_NumcodecsCodec, ArrayArrayCodec):
             )
 
     def _decode_sync(self, chunk_data: NDBuffer, chunk_spec: ArraySpec) -> NDBuffer:
+        # `resolve_metadata` declares the dtype numcodecs encodes into (or, for
+        # non-numeric data, numcodecs views the input itself), so the input
+        # needs no conversion here
         chunk_ndarray = np.ascontiguousarray(chunk_data.as_ndarray_like())
-        chunk_ndarray = _to_numcodec(
-            chunk_ndarray, self._numcodec_encoded_dtype(chunk_ndarray.dtype)
-        )
         out = _from_numcodec(self._codec.decode(chunk_ndarray), chunk_spec.dtype.to_native_dtype())
         return chunk_spec.prototype.nd_buffer.from_ndarray_like(out.reshape(chunk_spec.shape))
 
@@ -344,13 +344,13 @@ class _NumcodecsDtypeAstypeCodec(_NumcodecsArrayArrayCodec):
 class Delta(_NumcodecsDtypeAstypeCodec, codec_name="delta"):
     def _check_encodable(self, received: np.dtype[Any], viewed: np.dtype[Any]) -> None:
         super()._check_encodable(received, viewed)
-        # numcodecs Delta cannot sum datetime64 or timedelta64 deltas back up
+        # numcodecs Delta cannot sum datetime64 deltas back up (timedelta64 is fine)
         for name, dtype in (("dtype", viewed), ("astype", self._numcodec_encoded_dtype(viewed))):
-            if dtype.kind in "mM":
+            if dtype.kind == "M":
                 raise ValueError(
                     f"The {self.codec_name} filter's {name} is {dtype.str!r}, but it cannot "
-                    "decode datetime64 or timedelta64 data; configure it with the integer "
-                    "data type of the same width, e.g. '<i8'."
+                    "decode datetime64 data; configure it with the integer data type of the "
+                    "same width, e.g. '<i8'."
                 )
 
 
