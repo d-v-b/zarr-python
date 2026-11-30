@@ -1970,48 +1970,42 @@ _DLPACK_CPU: Final = 1
 """DLPack's device type for host memory (`kDLCPU`)."""
 
 
-def _fitted_data(data: npt.ArrayLike | ArrayData, dtype: TBaseDType, shape: tuple[int, ...]) -> Any:
-    """`data` to write to a region of `shape` of an array of `dtype`, refused with
-    `ValueError` if it does not broadcast there: writing it would drop values.
+def _exact_data(data: ArrayData, dtype: TBaseDType, shape: tuple[int, ...]) -> Any:
+    """`data` to write to a region of `shape` of an array of `dtype`: an array that
+    exports through DLPack, as every NumPy array does, with exactly that shape and data
+    type. Nothing is broadcast or cast. Raises `TypeError` for other data or another
+    data type, and `ValueError` for another shape.
 
-    It only checks; the write casts and splits the data as it does for `Array`. A
-    sequence (a list, a tuple) is read as an array of `dtype` first, as the write reads
-    it, so a tuple is one record of a structured data type. Leading axes of length 1
-    beyond the region's are dropped, as NumPy assignment drops them."""
-    if isinstance(data, SupportsDLPack) and not hasattr(data, "__array__"):
-        # Data that exports only through DLPack. Anything with `__array__` (NumPy, CuPy,
-        # PyTorch, pyarrow) is written as `Array` writes it, since some of those
-        # (pyarrow with nulls or strings) cannot export through DLPack.
-        device = data.__dlpack_device__()
-        if device[0] != _DLPACK_CPU:
-            raise TypeError(
-                f"Data that exports only through DLPack must be in host memory; it is on "
-                f"DLPack device {device}."
-            )
-        # Viewed as NumPy without a copy.
-        data = np.from_dlpack(cast("Any", data))
-    if hasattr(data, "shape"):
-        given = tuple(data.shape)
-    elif np.isscalar(data):
-        given = ()
+    Host data with `__array__` (NumPy, pyarrow) is read with `numpy.asarray`, since some
+    of it (strings, pyarrow with nulls) cannot export through DLPack; host data without
+    it is viewed through `numpy.from_dlpack`. Device data with `__array__` (CuPy) is
+    passed on as it is, for a device prototype to write."""
+    if not isinstance(data, SupportsDLPack):
+        raise TypeError(
+            f"Data to write must be an array that exports through DLPack, such as a NumPy "
+            f"array, not {type(data).__name__}."
+        )
+    device = data.__dlpack_device__()
+    array: Any
+    if device[0] == _DLPACK_CPU:
+        array = np.asarray(data) if hasattr(data, "__array__") else np.from_dlpack(data)
+    elif hasattr(data, "__array__"):
+        array = data
     else:
-        data = np.asarray(data, dtype=dtype)
-        given = tuple(data.shape)
-    trimmed = given
-    while len(trimmed) > len(shape) and trimmed[0] == 1:
-        trimmed = trimmed[1:]
-    try:
-        broadcast = np.broadcast_shapes(trimmed, shape)
-    except ValueError:
-        broadcast = None
-    if broadcast != shape:
-        raise ValueError(f"Data of shape {given} does not fit a region of shape {shape}.")
-    if trimmed != given:
-        # A view with the same values; inputs without `reshape` (a memoryview) are
-        # read as arrays, without a copy.
-        reshapable = data if hasattr(data, "reshape") else np.asarray(data)
-        data = cast("Any", reshapable).reshape(trimmed)
-    return data
+        raise TypeError(
+            f"Data that exports only through DLPack must be in host memory; it is on "
+            f"DLPack device {device}."
+        )
+    if tuple(array.shape) != shape:
+        raise ValueError(
+            f"Data of shape {tuple(array.shape)} does not match the region's shape {shape}."
+        )
+    if np.dtype(array.dtype) != dtype:
+        raise TypeError(
+            f"Data of data type {array.dtype} does not match the array's data type "
+            f"{dtype}; cast it first."
+        )
+    return array
 
 
 @final
@@ -2321,7 +2315,7 @@ class AsyncZarrArrayIO:
     async def store_array_subset(
         self,
         selection: ArraySubsetSelection,
-        data: npt.ArrayLike | ArrayData,
+        data: ArrayData,
         /,
         *,
         store_empty_chunks: bool = False,
@@ -2330,15 +2324,17 @@ class AsyncZarrArrayIO:
         """Write `data` to the array subset `selection`, which is as for
         `retrieve_array_subset`.
 
-        A chunk left holding only the fill value is deleted from the store, unless
-        `store_empty_chunks`. Raises `ValueError` if `data` does not broadcast to the
-        selected region, and `MetadataRepairRequiredError` while `needs_repair` is true;
-        nothing is written when it raises. Values are cast to the array's data type as
-        NumPy casts them."""
+        `data` is an array that exports through DLPack, such as a NumPy array, with
+        exactly the region's shape and the array's data type (`TypeError` for other data
+        or another data type, `ValueError` for another shape); nothing is broadcast or
+        cast, so cast first (`data.astype(...)`). A chunk left holding only the fill
+        value is deleted from the store, unless `store_empty_chunks`. Raises
+        `MetadataRepairRequiredError` while `needs_repair` is true. Nothing is written
+        when it raises."""
         indexer = self._subset_indexer(selection)
         await self._set_selection(
             indexer,
-            _fitted_data(data, self._metadata.dtype.to_native_dtype(), indexer.shape),
+            _exact_data(data, self._metadata.dtype.to_native_dtype(), indexer.shape),
             prototype=default_buffer_prototype() if prototype is None else prototype,
             config=_write_config(store_empty_chunks),
         )
@@ -2368,7 +2364,7 @@ class AsyncZarrArrayIO:
     async def store_chunk(
         self,
         chunk_indices: Iterable[int],
-        data: npt.ArrayLike | ArrayData,
+        data: ArrayData,
         /,
         *,
         store_empty_chunks: bool = False,
@@ -2376,8 +2372,8 @@ class AsyncZarrArrayIO:
     ) -> None:
         """Encode `data` as the chunk at `chunk_indices` and write it. For a chunk at
         the array's edge, `data` covers only the part inside the array's shape, as
-        `retrieve_chunk` gives it. `store_empty_chunks` and errors are as for
-        `store_array_subset`."""
+        `retrieve_chunk` gives it. The data's requirements, `store_empty_chunks` and
+        errors are as for `store_array_subset`."""
         indexer = BlockIndexer(
             self._chunk_indices(chunk_indices, in_grid=True),
             self._metadata.shape,
@@ -2385,7 +2381,7 @@ class AsyncZarrArrayIO:
         )
         await self._set_selection(
             indexer,
-            _fitted_data(data, self._metadata.dtype.to_native_dtype(), indexer.shape),
+            _exact_data(data, self._metadata.dtype.to_native_dtype(), indexer.shape),
             prototype=default_buffer_prototype() if prototype is None else prototype,
             config=_write_config(store_empty_chunks),
         )
@@ -2678,7 +2674,7 @@ class ZarrArrayIO:
     def store_array_subset(
         self,
         selection: ArraySubsetSelection,
-        data: npt.ArrayLike | ArrayData,
+        data: ArrayData,
         /,
         *,
         store_empty_chunks: bool = False,
@@ -2709,7 +2705,7 @@ class ZarrArrayIO:
     def store_chunk(
         self,
         chunk_indices: Iterable[int],
-        data: npt.ArrayLike | ArrayData,
+        data: ArrayData,
         /,
         *,
         store_empty_chunks: bool = False,
@@ -2726,9 +2722,7 @@ class ZarrArrayIO:
         """`retrieve_array_subset(selection)`."""
         return self.retrieve_array_subset(selection)
 
-    def __setitem__(
-        self, selection: ArraySubsetSelection, data: npt.ArrayLike | ArrayData, /
-    ) -> None:
+    def __setitem__(self, selection: ArraySubsetSelection, data: ArrayData, /) -> None:
         """`store_array_subset(selection, data)`."""
         self.store_array_subset(selection, data)
 

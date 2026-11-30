@@ -19,16 +19,17 @@ internals:
   slice that ends before it starts is empty. A tuple with fewer entries than
   dimensions selects all of the trailing ones. The type of the error an
   implementation raises for a selection it refuses is not part of the interface.
-  Integers are not selections, because
-  implementations differ on whether an integer keeps its axis; select one element of
-  an axis with `slice(i, i + 1)`. NumPy indexing (integers that drop axes, steps,
-  index arrays) belongs to a layer above, such as `zarr.Array`.
+  Integers are not selections, because implementations differ on whether an integer
+  keeps its axis; select one element of an axis with `slice(i, i + 1)`. NumPy
+  indexing (integers that drop axes, steps, index arrays) belongs to a layer above,
+  such as `zarr.Array`.
 - Data read comes back as an array that `numpy.asarray` accepts (`ArrayResult`),
   which may also export through DLPack, for `numpy.from_dlpack` or another library's
-  `from_dlpack`. Data written is anything that exports through DLPack or the buffer
-  protocol (`ArrayData`); an implementation may refuse data on a device it cannot
-  read. A `bytes` object is one value of a bytes data type, as NumPy reads it, not a
-  buffer of elements.
+  `from_dlpack`. Data written is an array that exports through DLPack (`ArrayData`),
+  with exactly the selected region's shape and the array's data type: nothing is
+  broadcast or cast, so that the same data means the same values to every
+  implementation. An implementation may refuse data on a device it cannot read, or
+  of a data type it cannot import (DLPack has no strings, for example).
 - Chunk indices are non-negative integers, one for each dimension.
 - Runtime choices are per operation: `read_missing_chunks` on reads,
   `store_empty_chunks` on writes. Implementations may take more keyword options.
@@ -36,7 +37,6 @@ internals:
 
 from __future__ import annotations
 
-from collections.abc import Buffer
 from types import EllipsisType
 from typing import TYPE_CHECKING, Any, Protocol, Self, runtime_checkable
 
@@ -90,11 +90,11 @@ class ArrayResult(Protocol):
     def __array__(self, dtype: Any = ..., /, *, copy: bool | None = ...) -> Any: ...
 
 
-type ArrayData = SupportsDLPack | Buffer
-"""Data to write to an array: anything that exports through DLPack or the buffer
-protocol, such as a NumPy, CuPy, PyTorch or JAX array, or a `memoryview`. An
-implementation may refuse data on a device it cannot read; `bytes` is one value, as
-NumPy reads it."""
+type ArrayData = SupportsDLPack
+"""Data to write to an array: an array that exports through DLPack, such as a NumPy,
+CuPy, PyTorch or JAX array, with exactly the selected region's shape and the array's
+data type. An implementation may refuse data on a device it cannot read, or of a data
+type it cannot import."""
 
 
 @runtime_checkable
