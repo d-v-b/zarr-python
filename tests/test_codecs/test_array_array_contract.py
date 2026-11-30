@@ -117,6 +117,9 @@ CASES = [
     pytest.param(ScaleOffset(offset=1, scale=2), f"{X}i4", id="scale_offset-array-nonnative"),
     pytest.param(TransposeCodec(order=(1, 0)), f"{X}i4", id="transpose-array-nonnative"),
     pytest.param(
+        CastValue(data_type="float32"), f"{N}f8", id="cast_value", marks=requires_cast_value_rs
+    ),
+    pytest.param(
         CastValue(data_type="float32"),
         f"{X}f8",
         id="cast_value-array-nonnative",
@@ -254,12 +257,12 @@ def test_array_array_codec_contract(codec: ArrayArrayCodec, dtype: str) -> None:
 def test_array_array_codec_writes(
     filters: tuple[ArrayArrayCodec, ...], dtype: str, pipeline: str
 ) -> None:
-    """A full write and then a partial write across chunk boundaries, with
-    values in the other byte order, read back as written through every codec
-    pipeline, both from the array and after reopening it."""
+    """A full write and then a write that covers one chunk whole and three in
+    part, with values in the other byte order, read back as written through
+    every codec pipeline, both from the array and after reopening it."""
     native = np.dtype(dtype)
     expected = _sample(native, (8, 12), seed=1)
-    patch = _sample(native, (4, 6), seed=2)
+    patch = _sample(native, (6, 9), seed=2)
     store = MemoryStore()
     with zarr.config.set({"codec_pipeline.path": pipeline}):
         array = zarr.create_array(
@@ -274,7 +277,7 @@ def test_array_array_codec_writes(
         array[...] = expected
         np.testing.assert_array_equal(array[...], expected)
 
-        array[2:6, 3:9] = patch.astype(patch.dtype.newbyteorder())
-        expected[2:6, 3:9] = patch
+        array[0:6, 0:9] = patch.astype(patch.dtype.newbyteorder())
+        expected[0:6, 0:9] = patch
         np.testing.assert_array_equal(array[...], expected)
         np.testing.assert_array_equal(zarr.open_array(store, mode="r")[...], expected)
