@@ -425,7 +425,7 @@ def _zarr_chain() -> list[Codec]:
 def _numcodecs_chain() -> list[Codec]:
     return [
         ExpectPrototypeCodec(),
-        zarr_numcodecs.Delta(dtype="<i4"),
+        zarr_numcodecs.Delta(dtype="int32"),
         BytesCodec(),
         zarr_numcodecs.Zlib(),
         zarr_numcodecs.CRC32(),
