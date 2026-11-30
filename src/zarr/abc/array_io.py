@@ -118,11 +118,6 @@ class AsyncArrayIO(Protocol):
         ...
 
     @property
-    def path(self) -> str:
-        """The array's path in its store."""
-        ...
-
-    @property
     def needs_repair(self) -> bool:
         """Whether chunks cannot be stored until `store_metadata` has stored this
         value's metadata, because it was repaired from a stored document in a way that
@@ -209,11 +204,6 @@ class ArrayIO(Protocol):
     @property
     def shape(self) -> Sequence[int]:
         """See `AsyncArrayIO.shape`."""
-        ...
-
-    @property
-    def path(self) -> str:
-        """See `AsyncArrayIO.path`."""
         ...
 
     @property
