@@ -323,20 +323,21 @@ class ChunkTransform:
             configuration for this chunk.
         """
         aa_specs, ab_spec = self._resolve_specs(chunk_spec)
-        prototype = chunk_spec.prototype
 
-        data = _as_prototype_buffer(chunk_bytes, prototype)
+        data = chunk_bytes
         for bb_codec in reversed(self._bb_codecs):
-            data = _as_prototype_buffer(bb_codec._decode_sync(data, ab_spec), prototype)
+            data = bb_codec._decode_sync(_as_prototype_buffer(data, ab_spec.prototype), ab_spec)
 
-        chunk_array = _as_prototype_nd_buffer(self._ab_codec._decode_sync(data, ab_spec), prototype)
+        chunk_array = self._ab_codec._decode_sync(
+            _as_prototype_buffer(data, ab_spec.prototype), ab_spec
+        )
 
         for aa_codec, aa_spec in zip(reversed(self._aa_codecs), reversed(aa_specs), strict=True):
-            chunk_array = _as_prototype_nd_buffer(
-                aa_codec._decode_sync(chunk_array, aa_spec), prototype
+            chunk_array = aa_codec._decode_sync(
+                _as_prototype_nd_buffer(chunk_array, aa_spec.prototype), aa_spec
             )
 
-        return chunk_array
+        return _as_prototype_nd_buffer(chunk_array, chunk_spec.prototype)
 
     def encode_chunk(self, chunk_array: NDBuffer, chunk_spec: ArraySpec) -> Buffer | None:
         """Encode a single chunk through the full codec chain, synchronously.
@@ -352,27 +353,32 @@ class ChunkTransform:
             configuration for this chunk.
         """
         aa_specs, ab_spec = self._resolve_specs(chunk_spec)
-        prototype = chunk_spec.prototype
 
-        aa_data = _as_prototype_nd_buffer(chunk_array, prototype)
+        aa_data = chunk_array
         for aa_codec, aa_spec in zip(self._aa_codecs, aa_specs, strict=True):
-            aa_result = aa_codec._encode_sync(aa_data, aa_spec)
+            aa_result = aa_codec._encode_sync(
+                _as_prototype_nd_buffer(aa_data, aa_spec.prototype), aa_spec
+            )
             if aa_result is None:
                 return None
-            aa_data = _as_prototype_nd_buffer(aa_result, prototype)
+            aa_data = aa_result
 
-        ab_result = self._ab_codec._encode_sync(aa_data, ab_spec)
+        ab_result = self._ab_codec._encode_sync(
+            _as_prototype_nd_buffer(aa_data, ab_spec.prototype), ab_spec
+        )
         if ab_result is None:
             return None
 
-        bb_data = _as_prototype_buffer(ab_result, prototype)
+        bb_data = ab_result
         for bb_codec in self._bb_codecs:
-            bb_result = bb_codec._encode_sync(bb_data, ab_spec)
+            bb_result = bb_codec._encode_sync(
+                _as_prototype_buffer(bb_data, ab_spec.prototype), ab_spec
+            )
             if bb_result is None:
                 return None
-            bb_data = _as_prototype_buffer(bb_result, prototype)
+            bb_data = bb_result
 
-        return bb_data
+        return _as_prototype_buffer(bb_data, chunk_spec.prototype)
 
     def compute_encoded_size(self, byte_length: int, array_spec: ArraySpec) -> int:
         for codec in self.codecs:

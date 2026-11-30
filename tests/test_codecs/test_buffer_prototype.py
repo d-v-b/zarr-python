@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import warnings
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal, Self
 
 import numcodecs
@@ -101,6 +101,11 @@ class DeviceBuffer(core.Buffer):
 
     @classmethod
     def from_buffer(cls, buffer: core.Buffer) -> Self:
+        if not isinstance(buffer, DeviceBuffer):
+            # As `zarr.core.buffer.gpu.Buffer.from_buffer` does, by way of its constructor.
+            warnings.warn(
+                "a buffer from host memory takes the slow path", ZarrUserWarning, stacklevel=2
+            )
         return cls(buffer.as_array_like())
 
     @classmethod
@@ -314,6 +319,33 @@ class ExpectPrototypeCodec(RecordingCodec, ArrayArrayCodec):
 
 
 @dataclass(frozen=True)
+class ExpectPrototypeBytesCodec(RecordingCodec, BytesBytesCodec):
+    """The bytes-to-bytes twin of `ExpectPrototypeCodec`."""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"name": "test-expect-prototype-bytes"}
+
+    def _check(self, chunk_bytes: Buffer, chunk_spec: ArraySpec, direction: str) -> Buffer:
+        self.calls.append(direction)
+        assert type(chunk_bytes) is chunk_spec.prototype.buffer, (
+            f"expected {chunk_spec.prototype.buffer}, got {type(chunk_bytes)}"
+        )
+        return chunk_bytes
+
+    def _encode_sync(self, chunk_bytes: Buffer, chunk_spec: ArraySpec) -> Buffer:
+        return self._check(chunk_bytes, chunk_spec, "encode")
+
+    def _decode_sync(self, chunk_bytes: Buffer, chunk_spec: ArraySpec) -> Buffer:
+        return self._check(chunk_bytes, chunk_spec, "decode")
+
+    async def _encode_single(self, chunk_bytes: Buffer, chunk_spec: ArraySpec) -> Buffer:
+        return self._encode_sync(chunk_bytes, chunk_spec)
+
+    async def _decode_single(self, chunk_bytes: Buffer, chunk_spec: ArraySpec) -> Buffer:
+        return self._decode_sync(chunk_bytes, chunk_spec)
+
+
+@dataclass(frozen=True)
 class AsyncOnlyCodec(RecordingCodec, BytesBytesCodec):
     """A no-op codec with only the async interface, which builds its output from `zarr.config`.
 
@@ -401,16 +433,31 @@ def _numcodecs_chain() -> list[Codec]:
 
 
 def _async_only_chain() -> list[Codec]:
-    """The async-only codec both inside the chain and at its end."""
-    return [ExpectPrototypeCodec(), BytesCodec(), AsyncOnlyCodec(), Crc32cCodec(), AsyncOnlyCodec()]
+    """The async-only codec at the end of the chain and inside it, each next to a checking codec."""
+    return [
+        ExpectPrototypeCodec(),
+        BytesCodec(),
+        AsyncOnlyCodec(),
+        ExpectPrototypeBytesCodec(),
+        AsyncOnlyCodec(),
+        Crc32cCodec(),
+        AsyncOnlyCodec(),
+    ]
 
 
 def _config_chain() -> list[Codec]:
-    """Codecs that ignore the prototype, both inside the chain and at each end."""
+    """Codecs that ignore the prototype at each end of the chain and inside it.
+
+    Each checking codec follows one that ignores the prototype in both
+    directions, so it sees that codec's output after the chain converted it.
+    """
     return [
+        ConfigArrayCodec(),
         ExpectPrototypeCodec(),
         ConfigArrayCodec(),
         BytesCodec(),
+        ConfigBufferCodec(),
+        ExpectPrototypeBytesCodec(),
         ConfigBufferCodec(),
         GzipCodec(),
         ConfigBufferCodec(),
@@ -437,6 +484,20 @@ LAYOUT_CHAINS = [
     ),
     ("v2", "numcodecs-filters"),
 ]
+# numcodecs codecs work on host memory only: on a device array (CuPy) they fail,
+# with or without this module's conversions. The fake device array is a NumPy
+# array underneath, so it would let them pass; these run with a host prototype only.
+HOST_ONLY_CHAINS = ("numcodecs", "numcodecs-filters")
+
+
+def _cases(directions: Iterable[Direction], layout_chains: Iterable[tuple[str, str]]) -> list[Any]:
+    """The (direction, layout, chain) cases where the chain can run on the direction's prototype."""
+    return [
+        pytest.param(direction, layout, chain, id=f"{layout}-{chain}-{direction.name}")
+        for direction in directions
+        for layout, chain in layout_chains
+        if chain not in HOST_ONLY_CHAINS or direction.prototype is cpu.buffer_prototype
+    ]
 
 
 def _chain_kwargs(chain: list[Codec]) -> dict[str, Any]:
@@ -503,8 +564,7 @@ def _host(array: Any) -> npt.NDArray[Any]:
 
 
 @pytest.mark.parametrize("pipeline", PIPELINES)
-@pytest.mark.parametrize("direction", DIRECTIONS, ids=lambda d: d.name)
-@pytest.mark.parametrize(("layout", "chain"), LAYOUT_CHAINS)
+@pytest.mark.parametrize(("direction", "layout", "chain"), _cases(DIRECTIONS, LAYOUT_CHAINS))
 def test_codecs_use_the_given_prototype(
     pipeline: str, direction: Direction, layout: Layout, chain: str
 ) -> None:
@@ -528,9 +588,18 @@ def test_codecs_use_the_given_prototype(
             assert {"encode", "decode"} <= set(codec.calls), codec
 
 
-@pytest.mark.parametrize("direction", DIRECTIONS, ids=lambda d: d.name)
+@pytest.mark.parametrize(
+    "direction",
+    [d for d in DIRECTIONS if d.prototype is cpu.buffer_prototype],
+    ids=lambda d: d.name,
+)
 def test_v2_codec_decodes_into_the_given_prototype(direction: Direction) -> None:
-    """`V2Codec` returns the spec's prototype's array kind, not the configured one."""
+    """`V2Codec` returns the spec's prototype's array kind, not the configured one.
+
+    The pipeline copies a decoded chunk into an output buffer of the call's kind,
+    so an array read alone would not show a decoded chunk of the wrong kind.
+    `V2Codec` runs numcodecs, which works on host memory only.
+    """
     zdtype = get_data_type_from_native_dtype(np.dtype("int32"))
     spec = ArraySpec(
         shape=(2, 2),
@@ -550,36 +619,38 @@ def test_v2_codec_decodes_into_the_given_prototype(direction: Direction) -> None
     np.testing.assert_array_equal(decoded.as_numpy_array(), data)
 
 
-# Chains whose codecs all follow the prototype: the ones that may run with no usable config.
-PROTOTYPE_CHAINS = ("zarr", "numcodecs")
+# `zarr.config` names a buffer kind that cannot be built.
+UNUSABLE_CONFIG_DIRECTIONS = (
+    Direction("config-unusable-call-host", cpu.buffer_prototype, UNUSABLE_CONFIG, np.ndarray),
+    Direction("config-unusable-call-device", DEVICE_PROTOTYPE, UNUSABLE_CONFIG, DeviceArray),
+)
+# Chains whose codecs all follow the prototype; the others read `zarr.config` by design.
+PROTOTYPE_LAYOUT_CHAINS = [
+    (layout, chain)
+    for layout, chain in LAYOUT_CHAINS
+    if chain in ("zarr", "numcodecs", "numcodecs-filters")
+]
 
 
 @pytest.mark.parametrize("pipeline", PIPELINES)
 @pytest.mark.parametrize(
-    "prototype", [cpu.buffer_prototype, DEVICE_PROTOTYPE], ids=["host", "device"]
-)
-@pytest.mark.parametrize(
-    ("layout", "chain"),
-    [
-        (layout, chain)
-        for layout, chain in LAYOUT_CHAINS
-        if chain in (*PROTOTYPE_CHAINS, "numcodecs-filters")
-    ],
+    ("direction", "layout", "chain"), _cases(UNUSABLE_CONFIG_DIRECTIONS, PROTOTYPE_LAYOUT_CHAINS)
 )
 def test_codecs_read_no_buffer_config(
-    pipeline: str, prototype: BufferPrototype, layout: Layout, chain: str
+    pipeline: str, direction: Direction, layout: Layout, chain: str
 ) -> None:
-    """With a prototype given and codecs that follow it, no buffer is built from `zarr.config`.
-
-    `zarr.config` names a buffer kind that cannot be built; reads and writes still work.
-    """
+    """With a prototype given and codecs that follow it, no buffer is built from `zarr.config`."""
     codecs = _no_chain() if layout == "v2" else CHAINS[chain]()
+    store = RecordingStore()
+    # The array's metadata is written with the configured kind, so create it first.
     with config.set({"codec_pipeline.path": pipeline}):
-        array = _create(RecordingStore(), layout, codecs)
-    with config.set({**UNUSABLE_CONFIG, "codec_pipeline.path": pipeline}):
-        results = asyncio.run(_round_trip(array, prototype))
+        array = _create(store, layout, codecs)
+    with config.set({**direction.buffer_config, "codec_pipeline.path": pipeline}):
+        results = asyncio.run(_round_trip(array, direction.prototype))
     for got, expected in results:
+        assert type(got) is direction.array_type
         np.testing.assert_array_equal(_host(got), expected)
+    assert store.chunk_value_types == {direction.prototype.buffer}
 
 
 def _other_kind(prototype: BufferPrototype) -> BufferPrototype:
@@ -598,9 +669,12 @@ def _int32_spec(prototype: BufferPrototype) -> ArraySpec:
 
 
 async def _run_chain(
-    runner: str, direction: Literal["encode", "decode"], chunk: Any, spec: ArraySpec
+    runner: str,
+    direction: Literal["encode", "decode"],
+    chunk: Any,
+    spec: ArraySpec,
+    codecs: tuple[Codec, ...] = (BytesCodec(),),
 ) -> Any:
-    codecs = (BytesCodec(),)
     if runner == "chunk-transform":
         transform = ChunkTransform(codecs=codecs)
         if direction == "encode":
@@ -617,7 +691,10 @@ async def _run_chain(
     return next(iter(await pipeline.decode([(chunk, spec)])))
 
 
-@pytest.mark.parametrize("runner", ["chunk-transform", "async-chunk-transform", "batched-pipeline"])
+RUNNERS = ["chunk-transform", "async-chunk-transform", "batched-pipeline"]
+
+
+@pytest.mark.parametrize("runner", RUNNERS)
 @pytest.mark.parametrize(
     "prototype", [cpu.buffer_prototype, DEVICE_PROTOTYPE], ids=["host", "device"]
 )
@@ -659,3 +736,159 @@ def test_scatter_chunk_converts_a_chunk_of_another_kind(prototype: BufferPrototy
         chunk, out, chunk_spec=spec, out_selection=(slice(None), slice(None)), drop_axes=()
     )
     np.testing.assert_array_equal(out.as_numpy_array(), data)
+
+
+@dataclass(frozen=True)
+class SwitchPrototypeCodec(ArrayArrayCodec):
+    """A no-op codec that names another prototype for the codecs after it."""
+
+    target: BufferPrototype
+    is_fixed_size = True
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"name": "test-switch-prototype"}
+
+    def compute_encoded_size(self, input_byte_length: int, _chunk_spec: ArraySpec) -> int:
+        return input_byte_length
+
+    def resolve_metadata(self, chunk_spec: ArraySpec) -> ArraySpec:
+        return replace(chunk_spec, prototype=self.target)
+
+    def _encode_sync(self, chunk_array: NDBuffer, chunk_spec: ArraySpec) -> NDBuffer:
+        assert type(chunk_array) is chunk_spec.prototype.nd_buffer
+        return chunk_array
+
+    def _decode_sync(self, chunk_array: NDBuffer, chunk_spec: ArraySpec) -> NDBuffer:
+        assert type(chunk_array) is chunk_spec.prototype.nd_buffer
+        return chunk_array
+
+    async def _encode_single(self, chunk_array: NDBuffer, chunk_spec: ArraySpec) -> NDBuffer:
+        return self._encode_sync(chunk_array, chunk_spec)
+
+    async def _decode_single(self, chunk_array: NDBuffer, chunk_spec: ArraySpec) -> NDBuffer:
+        return self._decode_sync(chunk_array, chunk_spec)
+
+
+@pytest.mark.parametrize("runner", RUNNERS)
+@pytest.mark.parametrize(
+    "prototype", [cpu.buffer_prototype, DEVICE_PROTOTYPE], ids=["host", "device"]
+)
+def test_codec_chains_give_each_codec_its_own_specs_kind(
+    runner: str, prototype: BufferPrototype
+) -> None:
+    """A codec gets the kind its own spec names; the chain returns the kind the caller's spec names.
+
+    `SwitchPrototypeCodec` names the other kind for the codecs after it, which
+    `ExpectPrototypeCodec` checks. `ConfigArrayCodec`, first in the chain, returns
+    the configured (host) kind from the decode, which the chain converts.
+    """
+    spec = _int32_spec(prototype)
+    expect = ExpectPrototypeCodec()
+    expect_bytes = ExpectPrototypeBytesCodec()
+    codecs = (
+        ConfigArrayCodec(),
+        SwitchPrototypeCodec(target=_other_kind(prototype)),
+        expect,
+        BytesCodec(),
+        expect_bytes,
+    )
+    data = np.arange(4, dtype="int32").reshape(2, 2)
+    chunk = prototype.nd_buffer.from_numpy_array(data)
+    encoded = asyncio.run(_run_chain(runner, "encode", chunk, spec, codecs))
+    assert type(encoded) is prototype.buffer
+    decoded = asyncio.run(_run_chain(runner, "decode", encoded, spec, codecs))
+    assert type(decoded) is prototype.nd_buffer
+    np.testing.assert_array_equal(decoded.as_numpy_array(), data)
+    assert {"encode", "decode"} <= set(expect.calls)
+    assert {"encode", "decode"} <= set(expect_bytes.calls)
+
+
+@dataclass(frozen=True)
+class RawFilterCodec(ArrayArrayCodec):
+    """A no-op codec whose decode returns a NumPy array, not an `NDBuffer`."""
+
+    is_fixed_size = True
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"name": "test-raw-filter"}
+
+    def compute_encoded_size(self, input_byte_length: int, _chunk_spec: ArraySpec) -> int:
+        return input_byte_length
+
+    async def _encode_single(self, chunk_array: NDBuffer, chunk_spec: ArraySpec) -> NDBuffer:
+        return chunk_array
+
+    async def _decode_single(self, chunk_array: Any, chunk_spec: ArraySpec) -> Any:
+        return np.asarray(chunk_array)
+
+
+@dataclass(frozen=True)
+class RawSerializerCodec(ArrayBytesCodec):
+    """A codec whose decode takes `bytes` or a `Buffer` and returns a NumPy array."""
+
+    is_fixed_size = True
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"name": "test-raw-serializer"}
+
+    def compute_encoded_size(self, input_byte_length: int, _chunk_spec: ArraySpec) -> int:
+        return input_byte_length
+
+    async def _encode_single(self, chunk_array: NDBuffer, chunk_spec: ArraySpec) -> Buffer:
+        return chunk_spec.prototype.buffer.from_bytes(chunk_array.as_numpy_array().tobytes())
+
+    async def _decode_single(self, chunk_bytes: Any, chunk_spec: ArraySpec) -> Any:
+        raw = chunk_bytes if isinstance(chunk_bytes, bytes) else chunk_bytes.to_bytes()
+        dtype = chunk_spec.dtype.to_native_dtype()
+        return np.frombuffer(raw, dtype=dtype).reshape(chunk_spec.shape)
+
+
+@dataclass(frozen=True)
+class RawBytesCodec(BytesBytesCodec):
+    """A no-op codec whose decode returns `bytes`, not a `Buffer`."""
+
+    is_fixed_size = True
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"name": "test-raw-bytes"}
+
+    def compute_encoded_size(self, input_byte_length: int, _chunk_spec: ArraySpec) -> int:
+        return input_byte_length
+
+    async def _encode_single(self, chunk_bytes: Buffer, chunk_spec: ArraySpec) -> Buffer:
+        return chunk_bytes
+
+    async def _decode_single(self, chunk_bytes: Buffer, chunk_spec: ArraySpec) -> Any:
+        return chunk_bytes.to_bytes()
+
+
+@pytest.mark.parametrize("pipeline", PIPELINES)
+@pytest.mark.parametrize("sharded", [False, True], ids=["v3", "v3-sharded"])
+def test_codecs_that_return_raw_arrays_and_bytes_keep_working(pipeline: str, sharded: bool) -> None:
+    """Decoded values that are not `Buffer`/`NDBuffer` pass through the chain unchanged.
+
+    The codec contract asks for `Buffer`/`NDBuffer`, but codecs outside zarr
+    whose decode returns a NumPy array or `bytes` could be written and read
+    before the pipelines converted buffers, and still can. (A partial write
+    through them failed before and still does: it merges into the raw array.)
+    """
+    codecs: list[Codec] = [RawFilterCodec(), RawSerializerCodec(), RawBytesCodec()]
+    common: dict[str, Any] = {"shape": (8, 8), "dtype": "int32", "fill_value": 0}
+    with config.set({"codec_pipeline.path": pipeline}):
+        if sharded:
+            array = zarr.create_array(
+                MemoryStore(),
+                chunks=(4, 4),
+                serializer=ShardingCodec(chunk_shape=(2, 2), codecs=codecs),
+                compressors=None,
+                **common,
+            )
+        else:
+            array = zarr.create_array(
+                MemoryStore(), chunks=(2, 2), **_chain_kwargs(codecs), **common
+            )
+        expected = np.arange(64, dtype="int32").reshape(8, 8)
+        array[:] = expected
+        full, part = array[:], array[1:6, 2:7]
+    np.testing.assert_array_equal(full, expected)
+    np.testing.assert_array_equal(part, expected[1:6, 2:7])

@@ -26,6 +26,7 @@ from zarr.core.chunk_utils import (
     chunk_is_empty,
     decode_and_scatter_chunk,
     evolve_codecs,
+    fill_value_or_default,  # noqa: F401  # still importable from this module
     merge_and_encode_chunk,
     scatter_chunk,
 )
@@ -129,22 +130,22 @@ def _unzip2[T, U](iterable: Iterable[tuple[T, U]]) -> tuple[list[T], list[U]]:
 
 
 def _as_prototype_buffers(
-    chunks: Iterable[Buffer | None], prototypes: list[BufferPrototype]
+    chunks: Iterable[Buffer | None], specs: Iterable[ArraySpec]
 ) -> list[Buffer | None]:
-    """`_as_prototype_buffer` over a batch of chunks; a missing chunk stays `None`."""
+    """`_as_prototype_buffer` over a batch of chunks, each to its spec's prototype."""
     return [
-        None if chunk is None else _as_prototype_buffer(chunk, prototype)
-        for chunk, prototype in zip(chunks, prototypes, strict=True)
+        _as_prototype_buffer(chunk, spec.prototype)
+        for chunk, spec in zip(chunks, specs, strict=True)
     ]
 
 
 def _as_prototype_nd_buffers(
-    chunks: Iterable[NDBuffer | None], prototypes: list[BufferPrototype]
+    chunks: Iterable[NDBuffer | None], specs: Iterable[ArraySpec]
 ) -> list[NDBuffer | None]:
-    """`_as_prototype_nd_buffer` over a batch of chunks; a missing chunk stays `None`."""
+    """`_as_prototype_nd_buffer` over a batch of chunks, each to its spec's prototype."""
     return [
-        None if chunk is None else _as_prototype_nd_buffer(chunk, prototype)
-        for chunk, prototype in zip(chunks, prototypes, strict=True)
+        _as_prototype_nd_buffer(chunk, spec.prototype)
+        for chunk, spec in zip(chunks, specs, strict=True)
     ]
 
 
@@ -566,22 +567,23 @@ class AsyncChunkTransform:
     async def decode_chunk(self, chunk_bytes: Buffer, chunk_spec: ArraySpec) -> NDBuffer:
         """Decode one chunk through the chain (bb -> ab -> aa), async."""
         aa_specs, ab_spec = resolve_aa_specs(self._aa_codecs, chunk_spec)
-        prototype = chunk_spec.prototype
 
-        data = _as_prototype_buffer(chunk_bytes, prototype)
+        data = chunk_bytes
         for bb_codec in reversed(self._bb_codecs):
-            data = _as_prototype_buffer(await bb_codec._decode_single(data, ab_spec), prototype)
+            data = await bb_codec._decode_single(
+                _as_prototype_buffer(data, ab_spec.prototype), ab_spec
+            )
 
-        chunk_array = _as_prototype_nd_buffer(
-            await self._ab_codec._decode_single(data, ab_spec), prototype
+        chunk_array = await self._ab_codec._decode_single(
+            _as_prototype_buffer(data, ab_spec.prototype), ab_spec
         )
 
         for aa_codec, aa_spec in zip(reversed(self._aa_codecs), reversed(aa_specs), strict=True):
-            chunk_array = _as_prototype_nd_buffer(
-                await aa_codec._decode_single(chunk_array, aa_spec), prototype
+            chunk_array = await aa_codec._decode_single(
+                _as_prototype_nd_buffer(chunk_array, aa_spec.prototype), aa_spec
             )
 
-        return chunk_array
+        return _as_prototype_nd_buffer(chunk_array, chunk_spec.prototype)
 
     async def encode_chunk(self, chunk_array: NDBuffer, chunk_spec: ArraySpec) -> Buffer | None:
         """Encode one chunk through the chain (aa -> ab -> bb), async.
@@ -590,27 +592,32 @@ class AsyncChunkTransform:
         write_empty_chunks=False), matching ChunkTransform.encode_chunk.
         """
         aa_specs, ab_spec = resolve_aa_specs(self._aa_codecs, chunk_spec)
-        prototype = chunk_spec.prototype
 
-        aa_data = _as_prototype_nd_buffer(chunk_array, prototype)
+        aa_data = chunk_array
         for aa_codec, aa_spec in zip(self._aa_codecs, aa_specs, strict=True):
-            aa_result = await aa_codec._encode_single(aa_data, aa_spec)
+            aa_result = await aa_codec._encode_single(
+                _as_prototype_nd_buffer(aa_data, aa_spec.prototype), aa_spec
+            )
             if aa_result is None:
                 return None
-            aa_data = _as_prototype_nd_buffer(aa_result, prototype)
+            aa_data = aa_result
 
-        ab_result = await self._ab_codec._encode_single(aa_data, ab_spec)
+        ab_result = await self._ab_codec._encode_single(
+            _as_prototype_nd_buffer(aa_data, ab_spec.prototype), ab_spec
+        )
         if ab_result is None:
             return None
 
-        bb_data = _as_prototype_buffer(ab_result, prototype)
+        bb_data = ab_result
         for bb_codec in self._bb_codecs:
-            bb_result = await bb_codec._encode_single(bb_data, ab_spec)
+            bb_result = await bb_codec._encode_single(
+                _as_prototype_buffer(bb_data, ab_spec.prototype), ab_spec
+            )
             if bb_result is None:
                 return None
-            bb_data = _as_prototype_buffer(bb_result, prototype)
+            bb_data = bb_result
 
-        return bb_data
+        return _as_prototype_buffer(bb_data, chunk_spec.prototype)
 
 
 @dataclass(frozen=True)
@@ -723,37 +730,45 @@ class BatchedCodecPipeline(CodecPipeline):
         self,
         chunk_bytes_and_specs: Iterable[tuple[Buffer | None, ArraySpec]],
     ) -> Iterable[NDBuffer | None]:
-        # Each codec's input and output is converted to the kind the chunk's
-        # prototype names, as in `ChunkTransform` (see `_as_prototype_buffer`).
+        # Each codec gets its input as the buffer kind its own spec's prototype
+        # names, and the caller gets the output as the kind its spec names, as in
+        # `ChunkTransform` (see `_as_prototype_buffer`).
         chunk_bytes_batch: Iterable[Buffer | None]
         chunk_bytes_batch, chunk_specs = _unzip2(chunk_bytes_and_specs)
-        prototypes = [chunk_spec.prototype for chunk_spec in chunk_specs]
         (
             aa_codecs_with_spec,
             ab_codec_with_spec,
             bb_codecs_with_spec,
         ) = self._codecs_with_resolved_metadata_batched(chunk_specs)
 
-        chunk_bytes_batch = _as_prototype_buffers(chunk_bytes_batch, prototypes)
         for bb_codec, chunk_spec_batch in bb_codecs_with_spec[::-1]:
-            chunk_bytes_batch = _as_prototype_buffers(
-                await bb_codec.decode(zip(chunk_bytes_batch, chunk_spec_batch, strict=False)),
-                prototypes,
+            chunk_bytes_batch = await bb_codec.decode(
+                zip(
+                    _as_prototype_buffers(chunk_bytes_batch, chunk_spec_batch),
+                    chunk_spec_batch,
+                    strict=False,
+                )
             )
 
         ab_codec, chunk_spec_batch = ab_codec_with_spec
-        chunk_array_batch = _as_prototype_nd_buffers(
-            await ab_codec.decode(zip(chunk_bytes_batch, chunk_spec_batch, strict=False)),
-            prototypes,
+        chunk_array_batch = await ab_codec.decode(
+            zip(
+                _as_prototype_buffers(chunk_bytes_batch, chunk_spec_batch),
+                chunk_spec_batch,
+                strict=False,
+            )
         )
 
         for aa_codec, chunk_spec_batch in aa_codecs_with_spec[::-1]:
-            chunk_array_batch = _as_prototype_nd_buffers(
-                await aa_codec.decode(zip(chunk_array_batch, chunk_spec_batch, strict=False)),
-                prototypes,
+            chunk_array_batch = await aa_codec.decode(
+                zip(
+                    _as_prototype_nd_buffers(chunk_array_batch, chunk_spec_batch),
+                    chunk_spec_batch,
+                    strict=False,
+                )
             )
 
-        return chunk_array_batch
+        return _as_prototype_nd_buffers(chunk_array_batch, chunk_specs)
 
     async def decode_partial_batch(
         self,
@@ -770,35 +785,39 @@ class BatchedCodecPipeline(CodecPipeline):
         self,
         chunk_arrays_and_specs: Iterable[tuple[NDBuffer | None, ArraySpec]],
     ) -> Iterable[Buffer | None]:
-        # Each codec's input and output is converted to the kind the chunk's
-        # prototype names, as in `ChunkTransform` (see `_as_prototype_buffer`).
+        # Each codec gets its input as the buffer kind its own spec's prototype
+        # names, and the caller gets the output as the kind its spec names, as in
+        # `ChunkTransform` (see `_as_prototype_buffer`).
         chunk_array_batch: Iterable[NDBuffer | None]
-        chunk_specs: Iterable[ArraySpec]
+        chunk_bytes_batch: Iterable[Buffer | None]
+        stage_specs: Iterable[ArraySpec]
         chunk_array_batch, chunk_specs = _unzip2(chunk_arrays_and_specs)
-        prototypes = [chunk_spec.prototype for chunk_spec in chunk_specs]
+        stage_specs = chunk_specs
 
-        chunk_array_batch = _as_prototype_nd_buffers(chunk_array_batch, prototypes)
         for aa_codec in self.array_array_codecs:
-            chunk_array_batch = _as_prototype_nd_buffers(
-                await aa_codec.encode(zip(chunk_array_batch, chunk_specs, strict=False)),
-                prototypes,
+            chunk_array_batch = await aa_codec.encode(
+                zip(
+                    _as_prototype_nd_buffers(chunk_array_batch, stage_specs),
+                    stage_specs,
+                    strict=False,
+                )
             )
-            chunk_specs = resolve_batched(aa_codec, chunk_specs)
+            stage_specs = resolve_batched(aa_codec, stage_specs)
 
-        chunk_bytes_batch = _as_prototype_buffers(
-            await self.array_bytes_codec.encode(zip(chunk_array_batch, chunk_specs, strict=False)),
-            prototypes,
+        chunk_bytes_batch = await self.array_bytes_codec.encode(
+            zip(_as_prototype_nd_buffers(chunk_array_batch, stage_specs), stage_specs, strict=False)
         )
-        chunk_specs = resolve_batched(self.array_bytes_codec, chunk_specs)
+        stage_specs = resolve_batched(self.array_bytes_codec, stage_specs)
 
         for bb_codec in self.bytes_bytes_codecs:
-            chunk_bytes_batch = _as_prototype_buffers(
-                await bb_codec.encode(zip(chunk_bytes_batch, chunk_specs, strict=False)),
-                prototypes,
+            chunk_bytes_batch = await bb_codec.encode(
+                zip(
+                    _as_prototype_buffers(chunk_bytes_batch, stage_specs), stage_specs, strict=False
+                )
             )
-            chunk_specs = resolve_batched(bb_codec, chunk_specs)
+            stage_specs = resolve_batched(bb_codec, stage_specs)
 
-        return chunk_bytes_batch
+        return _as_prototype_buffers(chunk_bytes_batch, chunk_specs)
 
     async def encode_partial_batch(
         self,

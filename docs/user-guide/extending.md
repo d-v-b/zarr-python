@@ -48,6 +48,17 @@ Custom codecs should also implement the following methods:
 - `evolve_from_array_spec` (optional), which can be useful for automatically filling in
   codec configuration metadata from the array metadata.
 
+A codec receives the chunk's buffer kind (host or GPU memory, for instance) in
+`chunk_spec.prototype`, and should build the buffers it returns from that prototype
+(`chunk_spec.prototype.buffer` and `chunk_spec.prototype.nd_buffer`), not from
+[`zarr.config`][]: a read or write may ask for a different kind than the one configured.
+The codec pipelines hand each codec its input as the kind its `chunk_spec.prototype`
+names, and convert a `Buffer` or `NDBuffer` of another kind that a codec returns,
+at the cost of a copy. A cross-kind `NDBuffer` conversion goes through
+`as_numpy_array` and `from_numpy_array`, so a custom array buffer class must support both.
+Codecs should return `Buffer` and `NDBuffer` instances; any other value is passed on
+unchanged.
+
 To use custom codecs in Zarr, they need to be registered using the
 [entrypoint mechanism](https://packaging.python.org/en/latest/specifications/entry-points/).
 Commonly, entrypoints are declared in the `pyproject.toml` of your package under the

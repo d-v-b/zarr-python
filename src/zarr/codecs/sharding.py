@@ -35,6 +35,7 @@ from zarr.core.buffer import (
     NDBuffer,
     numpy_buffer_prototype,
 )
+from zarr.core.buffer.core import _as_prototype_buffer
 from zarr.core.chunk_grids import ChunkGrid
 from zarr.core.chunk_utils import (
     ChunkTransform,
@@ -1006,11 +1007,8 @@ class ShardingCodec(
                 "encoded shard index size does not match _shard_index_size; "
                 "variable-size index codecs are not supported"
             )
-        # The index is encoded in host memory (see `_get_index_chunk_spec`). Copy it
-        # through bytes rather than `from_buffer`: it is a few bytes per chunk,
-        # and a host-to-device `from_buffer` warns about taking the slow path.
-        if not isinstance(index_bytes, buffer_prototype.buffer):
-            index_bytes = buffer_prototype.buffer.from_bytes(index_bytes.to_bytes())
+        # The index is encoded in host memory (see `_get_index_chunk_spec`).
+        index_bytes = _as_prototype_buffer(index_bytes, buffer_prototype)
         if self.index_location == "start":
             buffers.insert(0, index_bytes)
         else:
