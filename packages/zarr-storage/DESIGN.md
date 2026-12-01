@@ -208,6 +208,8 @@ filesystems such as ext4 reuse inodes at once and advance mtimes only per clock 
 filesystem that rounds file times, `put_if_match` and `delete_if_match` raise
 `UnsupportedOperationError`.
 `LocalBackend` doesn't sync to disk, and needs a root that doesn't span filesystems.
+`LocalBackend(root)` changes nothing on disk and needs `root` to be a directory already;
+`LocalBackend.create(root)` makes it, and any missing parents, first.
 
 `ObjectStoreBackend.get_ranges` reads the first range unpinned, takes the generation and size from
 that response, and reads the rest pinned to it (`If-Match`, and checked against each response);
@@ -358,7 +360,9 @@ the meaning alone (limits, caching, retries) are context resources.
 ## Configuration
 
 No global configuration. Every knob is a constructor parameter with its default in the signature;
-resources are passed in a store's context.
+resources are passed in a store's context. No parameter decides whether constructing something
+changes external state: that is a constructor of its own (`LocalBackend.create`), so a call that
+creates a directory reads as one.
 
 ## Open
 

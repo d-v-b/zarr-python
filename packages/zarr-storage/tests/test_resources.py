@@ -332,9 +332,9 @@ def test_pickling_keeps_resources_shared(tmp_path: Path) -> None:
     wide = Limiter(8)
     context = Context(threads=ThreadPool(2), limits={"local": Limiter(3, within=wide)})
     stores = (
-        Store(LocalBackend(tmp_path / "a"), context=context),
-        Store(LocalBackend(tmp_path / "b"), context=context),
-        Store(LocalBackend(tmp_path / "c")),
+        Store(LocalBackend.create(tmp_path / "a"), context=context),
+        Store(LocalBackend.create(tmp_path / "b"), context=context),
+        Store(LocalBackend.create(tmp_path / "c")),
     )
     a, b, c = pickle.loads(pickle.dumps(stores))
     assert a.context is b.context

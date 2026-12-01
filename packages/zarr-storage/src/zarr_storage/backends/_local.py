@@ -12,7 +12,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import TYPE_CHECKING, TypedDict, TypeVar
+from typing import TYPE_CHECKING, Self, TypedDict, TypeVar
 
 from zarr_storage._buffers import byte_view
 from zarr_storage._byte_range import resolve
@@ -490,34 +490,56 @@ class LocalBackend:
     Temporary files and lock files end in `RESERVED_SUFFIX` and are never listed. A crash can leave
     staged files behind in the staging directory; they are never read.
 
-    Key names follow the filesystem: on case-insensitive or Unicode-normalizing filesystems (the
-    defaults on macOS and Windows), keys that differ only in case or normalization are the same key.
+    Key names follow the filesystem: on case-insensitive filesystems (the defaults on macOS and
+    Windows), keys that differ only in case are the same key, and on macOS so are keys that differ
+    only in Unicode normalization.
+
+    Constructing one reads the filesystem but changes nothing: `root` must already be a directory.
+    `LocalBackend.create` makes it first.
 
     Parameters
     ----------
     root
         The directory that holds the keys.
-    create
-        Create `root` if it doesn't exist. With `create=False`, a missing root raises
-        `FileNotFoundError`.
+
+    Raises
+    ------
+    FileNotFoundError
+        If `root` doesn't exist.
+    NotADirectoryError
+        If `root` is a file.
     """
 
-    def __init__(
-        self,
-        root: str | os.PathLike[str],
-        *,
-        create: bool = True,
-    ) -> None:
+    def __init__(self, root: str | os.PathLike[str]) -> None:
         self._root = Path(root).resolve()
-        if self._root.exists() and not self._root.is_dir():
-            raise NotADirectoryError(f"The root {str(self._root)!r} is a file, not a directory.")
-        if create:
-            self._root.mkdir(parents=True, exist_ok=True)
-        elif not self._root.is_dir():
-            raise FileNotFoundError(f"The root directory {str(self._root)!r} does not exist.")
+        if not self._root.is_dir():
+            if self._root.exists():
+                raise NotADirectoryError(
+                    f"The root {str(self._root)!r} is a file, not a directory."
+                )
+            raise FileNotFoundError(
+                f"The root directory {str(self._root)!r} does not exist; "
+                "`LocalBackend.create` makes it."
+            )
         self._probe_lock = threading.Lock()
         self._exact_times: bool | None = None
         self._closed = False
+
+    @classmethod
+    def create(cls, root: str | os.PathLike[str]) -> Self:
+        """A backend over `root`, making the directory, and any missing parents, if it doesn't
+        exist. A root that already exists is used as it is.
+
+        Raises `NotADirectoryError` if `root`, or a parent of it, is a file.
+        """
+        path = Path(root)
+        try:
+            path.mkdir(parents=True, exist_ok=True)
+        except FileExistsError:
+            raise NotADirectoryError(
+                f"The root {str(path.resolve())!r} is a file, not a directory."
+            ) from None
+        return cls(path)
 
     @property
     def root(self) -> Path:

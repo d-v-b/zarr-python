@@ -109,7 +109,7 @@ def test_delete_dir_of_the_root_keeps_backend_files(tmp_path: Path) -> None:
 def test_put_recreates_a_removed_root(tmp_path: Path) -> None:
     """An outer backend can remove a nested backend's root; the nested one recreates it."""
     outer = Store(LocalBackend(tmp_path))
-    inner = Store(LocalBackend(tmp_path / "sub"))
+    inner = Store(LocalBackend.create(tmp_path / "sub"))
     outer.delete_dir("sub")
     inner.put("k", b"x")
     assert outer.exists("sub/k")
@@ -149,16 +149,35 @@ def test_segment_problem(segment: str, windows: bool, problem: str | None) -> No
         assert problem in found
 
 
-def test_missing_root_without_create_raises(tmp_path: Path) -> None:
-    with pytest.raises(FileNotFoundError):
-        LocalBackend(tmp_path / "missing", create=False)
+@pytest.mark.parametrize("existing", [False, True])
+def test_create_makes_a_missing_root_and_keeps_an_existing_one(
+    tmp_path: Path, existing: bool
+) -> None:
+    root = tmp_path / "a" / "b"
+    if existing:
+        root.mkdir(parents=True)
+        (root / "k").write_bytes(b"x")
+    store = Store(LocalBackend.create(root))
+    assert root.is_dir()
+    assert list(store.list()) == (["k"] if existing else [])
 
 
-@pytest.mark.parametrize("create", [True, False])
-def test_root_that_is_a_file_raises(tmp_path: Path, create: bool) -> None:
+def test_constructing_changes_nothing_on_disk(tmp_path: Path) -> None:
+    before = sorted(p.name for p in tmp_path.iterdir())
+    LocalBackend(tmp_path)
+    assert sorted(p.name for p in tmp_path.iterdir()) == before
+
+
+def test_missing_root_raises(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError, match="LocalBackend.create"):
+        LocalBackend(tmp_path / "missing")
+
+
+@pytest.mark.parametrize("make", [LocalBackend, LocalBackend.create])
+def test_root_that_is_a_file_raises(tmp_path: Path, make: Callable[[Path], LocalBackend]) -> None:
     (tmp_path / "file").write_bytes(b"x")
     with pytest.raises(NotADirectoryError, match="is a file"):
-        LocalBackend(tmp_path / "file", create=create)
+        make(tmp_path / "file")
 
 
 def test_reserved_key_raises(tmp_path: Path) -> None:
@@ -185,7 +204,7 @@ def test_concurrent_creates_through_overlapping_roots(
     """Of many racing `put_if_absent` writes to one key, exactly one applies, even through
     backends whose roots overlap."""
     outer = Store(LocalBackend(tmp_path))
-    inner = Store(LocalBackend(tmp_path / "sub")) if overlapping_roots else outer / "sub"
+    inner = Store(LocalBackend.create(tmp_path / "sub")) if overlapping_roots else outer / "sub"
     for round_ in range(50):
         key = f"k{round_}"
         barrier = threading.Barrier(8)
@@ -346,7 +365,7 @@ def test_symlinked_directory_is_outside_the_tree_listings_and_delete_dir_walk(
     outside = tmp_path / "outside"
     (outside / "sub").mkdir(parents=True)
     (outside / "sub" / "keep").write_bytes(b"x")
-    store = Store(LocalBackend(tmp_path / "root"))
+    store = Store(LocalBackend.create(tmp_path / "root"))
     (tmp_path / "root" / "link").symlink_to(outside)
     assert (list(store.list()), list(store.list_dir())) == ([], [])
     assert (list(store.list("link")), list(store.list_dir("link/sub"))) == ([], [])
@@ -375,7 +394,7 @@ def test_delete_dir_never_follows_a_directory_swapped_for_a_symlink_mid_walk(
     outside.mkdir()
     (outside / "keep").write_bytes(b"x")
     root = tmp_path / "root"
-    store = Store(LocalBackend(root))
+    store = Store(LocalBackend.create(root))
     store.put("e/sub/k", b"x")
     swap = partial(_swap_then_remove, _local._remove_subtree, root / "e" / "sub", outside)
     monkeypatch.setattr(_local, "_remove_subtree", swap)
@@ -408,7 +427,7 @@ def test_missing_parent_directory_is_not_a_conflict(tmp_path: Path) -> None:
 @pytest.mark.parametrize("path", ["/etc/passwd", "../x", "a/../../x"])
 def test_backend_path_outside_the_root_raises(tmp_path: Path, path: str) -> None:
     """The backend is public; it refuses paths `Store` would never hand it."""
-    backend = LocalBackend(tmp_path / "root")
+    backend = LocalBackend.create(tmp_path / "root")
     with pytest.raises(InvalidKeyError):
         backend.get(path, None)
     with pytest.raises(InvalidKeyError):
@@ -417,7 +436,7 @@ def test_backend_path_outside_the_root_raises(tmp_path: Path, path: str) -> None
 
 def test_symlink_to_a_file_is_a_key(tmp_path: Path) -> None:
     (tmp_path / "target").write_bytes(b"x")
-    store = Store(LocalBackend(tmp_path / "root"))
+    store = Store(LocalBackend.create(tmp_path / "root"))
     (tmp_path / "root" / "link").symlink_to(tmp_path / "target")
     assert list(store.list()) == ["link"]
     assert list(store.list_dir()) == [Key("link")]
@@ -427,20 +446,20 @@ def test_symlink_to_a_file_is_a_key(tmp_path: Path) -> None:
 
 
 def test_dangling_symlink_is_not_a_key(tmp_path: Path) -> None:
-    store = Store(LocalBackend(tmp_path / "root"))
+    store = Store(LocalBackend.create(tmp_path / "root"))
     (tmp_path / "root" / "link").symlink_to(tmp_path / "nowhere")
     assert (list(store.list()), store.exists("link")) == ([], False)
 
 
 def test_put_under_a_symlink_loop_raises(tmp_path: Path) -> None:
-    store = Store(LocalBackend(tmp_path / "root"))
+    store = Store(LocalBackend.create(tmp_path / "root"))
     (tmp_path / "root" / "a").symlink_to("a")
     with pytest.raises(KeyConflictError):
         store.put("a/k", b"x")
 
 
 def test_put_under_a_dangling_symlink_raises(tmp_path: Path) -> None:
-    store = Store(LocalBackend(tmp_path / "root"))
+    store = Store(LocalBackend.create(tmp_path / "root"))
     (tmp_path / "root" / "link").symlink_to(tmp_path / "nowhere")
     with pytest.raises(KeyConflictError, match="dangling"):
         store.put("link/k", b"x")
@@ -448,7 +467,7 @@ def test_put_under_a_dangling_symlink_raises(tmp_path: Path) -> None:
 
 def test_delete_dir_removes_a_nested_backends_staging(tmp_path: Path) -> None:
     outer = Store(LocalBackend(tmp_path))
-    inner = Store(LocalBackend(tmp_path / "sub"))
+    inner = Store(LocalBackend.create(tmp_path / "sub"))
     inner.put("k", b"x")
     outer.delete_dir("sub")
     assert not (tmp_path / "sub").exists()
