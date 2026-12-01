@@ -815,10 +815,16 @@ def _unless_unchanged(
 ) -> Found | Missing | Unchanged:
     """`Unchanged` for a value read whole although it has `generation`.
 
-    That happens when the store can't skip the read (no ETag to send, or it ignores
-    `If-None-Match`); the bytes are discarded so the outcome doesn't depend on the store.
+    That happens when the store can't skip the read (it ignores `If-None-Match`); the bytes are
+    discarded so the outcome doesn't depend on the store. A generation with neither an ETag nor a
+    version identifies no value (an HTTP server that sends neither gives every value that one), so
+    a read of it is never `Unchanged`.
     """
-    if isinstance(result, Found) and result.generation == generation:
+    if (
+        isinstance(result, Found)
+        and result.generation == generation
+        and _version_of(generation) not in (None, (None, None))
+    ):
         return Unchanged(generation, result.read_at)
     return result
 

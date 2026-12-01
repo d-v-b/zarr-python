@@ -8,7 +8,7 @@ import pytest
 from obstore.exceptions import GenericError
 from obstore.store import LocalStore, MemoryStore
 
-from zarr_storage import Found, ObjectMetadata, RangeRequest, Store, Unchanged
+from zarr_storage import Found, Generation, ObjectMetadata, RangeRequest, Store, Unchanged
 from zarr_storage.backends import ObjectStoreBackend
 from zarr_storage.backends import _obstore as obstore_backend
 from zarr_storage.backends._obstore import _empty_read_or_raise, _generation
@@ -182,8 +182,8 @@ def _no_if_none_match(generation: object) -> dict[str, str]:
 def test_get_if_changed_without_if_none_match_is_unchanged(
     api: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A store that can't skip the read (no ETag, or it ignores `If-None-Match`) still reports
-    `Unchanged` for a value that has the generation."""
+    """A store that can't skip the read (it ignores `If-None-Match`) still reports `Unchanged` for
+    a value that has the generation."""
     monkeypatch.setattr(obstore_backend, "_if_none_match", _no_if_none_match)
     store = Store(ObjectStoreBackend(MemoryStore()))
     generation = store.put("k", b"x").generation
@@ -192,3 +192,25 @@ def test_get_if_changed_without_if_none_match_is_unchanged(
     else:
         result = asyncio.run(store.as_async().get_if_changed("k", generation))
     assert result == Unchanged(generation, result.read_at)
+
+
+def _no_identity(e_tag: str | None, version: str | None) -> Generation:
+    return Generation(("obstore", None, None))
+
+
+@pytest.mark.parametrize("api", ["sync", "async"])
+def test_get_if_changed_of_a_store_without_etags_or_versions_reads_the_value(
+    api: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A store that reports neither (an HTTP server that sends no ETag) gives every value one
+    generation, which can't show that a value is unchanged."""
+    monkeypatch.setattr(obstore_backend, "_generation", _no_identity)
+    store = Store(ObjectStoreBackend(MemoryStore()))
+    generation = store.put("k", b"old").generation
+    store.put("k", b"new")
+    if api == "sync":
+        result = store.get_if_changed("k", generation)
+    else:
+        result = asyncio.run(store.as_async().get_if_changed("k", generation))
+    assert isinstance(result, Found)
+    assert bytes(result.value) == b"new"
