@@ -15,12 +15,20 @@ from zarr_storage._types import (
     Found,
     FoundRanges,
     Generation,
+    Location,
     Missing,
     ObjectMetadata,
     Unchanged,
     Written,
 )
-from zarr_storage.backends._common import IfMatch, always, children, if_absent, strictly_within
+from zarr_storage.backends._common import (
+    IfMatch,
+    Only,
+    always,
+    children,
+    if_absent,
+    strictly_within,
+)
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Iterator, Sequence
@@ -82,6 +90,11 @@ class MemoryBackend:
     @property
     def resource_key(self) -> str:
         return "memory"
+
+    @property
+    def location(self) -> Location:
+        """A space of its own: no other backend sees this backend's keys."""
+        return Location(Only(self), "")
 
     @property
     def closed(self) -> bool:

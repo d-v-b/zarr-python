@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 import obstore
 import pytest
 from obstore.exceptions import GenericError
-from obstore.store import LocalStore, MemoryStore
+from obstore.store import HTTPStore, LocalStore, MemoryStore, S3Store
 
 from zarr_storage import Found, Generation, ObjectMetadata, RangeRequest, Store, Unchanged
 from zarr_storage.backends import ObjectStoreBackend
@@ -214,3 +214,41 @@ def test_get_if_changed_of_a_store_without_etags_or_versions_reads_the_value(
         result = asyncio.run(store.as_async().get_if_changed("k", generation))
     assert isinstance(result, Found)
     assert bytes(result.value) == b"new"
+
+
+def _s3(bucket: str, prefix: str | None = None) -> Store[ObjectStoreBackend]:
+    return Store(ObjectStoreBackend(S3Store(bucket, prefix=prefix, region="us-east-1")))
+
+
+def _minio(bucket: str) -> Store[ObjectStoreBackend]:
+    store = S3Store(bucket, region="us-east-1", endpoint="http://minio:9000")
+    return Store(ObjectStoreBackend(store))
+
+
+@pytest.mark.parametrize(
+    ("left", "right", "overlaps"),
+    [
+        (_s3("b"), _s3("b"), True),
+        (_s3("b", "p"), _s3("b", "p/q"), True),
+        (_s3("b", "p"), _s3("b", "q"), False),
+        (_s3("b"), _s3("c"), False),
+        (_minio("b"), _s3("b"), False),
+        (Store(ObjectStoreBackend(MemoryStore())), Store(ObjectStoreBackend(MemoryStore())), False),
+        (
+            Store(ObjectStoreBackend(HTTPStore.from_url("https://example.com/d"))),
+            Store(ObjectStoreBackend(HTTPStore.from_url("https://example.com/d"))),
+            True,
+        ),
+    ],
+)
+def test_object_store_locations(
+    left: Store[ObjectStoreBackend], right: Store[ObjectStoreBackend], overlaps: bool
+) -> None:
+    """Different backend objects over one bucket and prefix see the same keys; a memory store is a
+    space of its own, even though obstore's stores compare equal by configuration."""
+    assert left.overlaps(right) is overlaps
+
+
+def test_object_store_location_has_no_credentials() -> None:
+    store = S3Store("b", region="us-east-1", access_key_id="AKIA", secret_access_key="secret")
+    assert "secret" not in repr(Store(ObjectStoreBackend(store)).location)

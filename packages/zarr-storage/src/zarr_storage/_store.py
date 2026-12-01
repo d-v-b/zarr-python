@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any, Final, Generic, Self, TypeVar, TypeVarTup
 from zarr_storage._batch import run_many, run_many_async
 from zarr_storage._buffers import byte_view
 from zarr_storage._errors import BatchError, ReadOnlyError, StoreClosedError
-from zarr_storage._keys import check_key, is_within, join, normalize_directory, relativize
+from zarr_storage._keys import check_key, join, normalize_directory, relativize
 from zarr_storage._protocols import (
     Backend,
     ClosableAsync,
@@ -40,7 +40,7 @@ from zarr_storage._protocols import (
     WritableManyAsync,
 )
 from zarr_storage._resources import default_context
-from zarr_storage._types import Missing
+from zarr_storage._types import Location, Missing
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Sequence
@@ -110,16 +110,38 @@ class _View(Generic[B_co]):
         self,
         backend: B_co,
         *,
-        root: str = "",
-        read_only: bool = False,
-        context: Context | None = None,
+        read_only: bool,
+        context: Context | None,
+        root: str,
+        owner: bool,
     ) -> None:
+        # Reached only through `Store.__init__`/`AsyncStore.__init__` (an owner at the backend's
+        # root) and `_derived` (everything else), so ownership is decided once, here.
         self._backend: Final[B_co] = backend
-        self._root: Final[str] = normalize_directory(root)
+        self._root: Final[str] = root
         self._read_only: Final[bool] = read_only or not backend.writable
         self._context: Final[Context] = default_context() if context is None else context
         self._limiter: Final[Limiter] = self._context.limiter(backend.resource_key)
-        self._owner = True
+        self._owner: Final[bool] = owner
+
+    @classmethod
+    def _derived(
+        cls, backend: Backend, *, root: str, read_only: bool, context: Context, owner: bool = False
+    ) -> Self:
+        """A store of this class over `backend` at a normalized `root`: a view unless `owner`.
+
+        `backend` is the backend of the store it derives from, so of the class's backend type.
+        """
+        store = cls.__new__(cls)
+        cast("type[_View[Any]]", _View).__init__(
+            store,
+            cast("Any", backend),
+            read_only=read_only,
+            context=context,
+            root=root,
+            owner=owner,
+        )
+        return store
 
     # ----------------------------------------------------------------- views and identity
 
@@ -148,10 +170,14 @@ class _View(Generic[B_co]):
         """Whether the backend has been closed."""
         return self._backend.closed
 
+    @property
+    def location(self) -> Location:
+        """Where this store's keys live: its backend's location, with this store's root."""
+        location = self._backend.location
+        return Location(location.space, join(location.path, self._root))
+
     def _view(self, *, root: str, read_only: bool, context: Context) -> Self:
-        view = type(self)(self._backend, root=root, read_only=read_only, context=context)
-        view._owner = False
-        return view
+        return self._derived(self._backend, root=root, read_only=read_only, context=context)
 
     def __truediv__(self, directory: str) -> Self:
         """A view on the same backend, rooted at `directory` under this store's root."""
@@ -161,15 +187,10 @@ class _View(Generic[B_co]):
             context=self._context,
         )
 
-    def with_read_only(self, read_only: bool = True) -> Self:
-        """A view on the same backend and root that refuses writes, or accepts them.
-
-        A read-only store can't produce a writable view: `with_read_only(False)` on one raises
-        `ReadOnlyError`.
-        """
-        if self._read_only and not read_only:
-            raise ReadOnlyError(f"{self!r} is read-only; its views are read-only too.")
-        return self._view(root=self._root, read_only=read_only, context=self._context)
+    def as_read_only(self) -> Self:
+        """A view on the same backend, root and context that refuses writes. No view of a
+        read-only store accepts them."""
+        return self._view(root=self._root, read_only=True, context=self._context)
 
     def with_context(self, context: Context) -> Self:
         """A view on the same backend and root whose operations draw on `context`."""
@@ -184,14 +205,14 @@ class _View(Generic[B_co]):
         return self.with_context(self._context.limited(self._backend.resource_key, limit))
 
     def shares_backend(self, other: Store[Backend] | AsyncStore[Backend]) -> bool:
-        """Whether `other` reads and writes through the same backend object."""
+        """Whether `other` reads and writes through the same backend object (and so shares its
+        state and lifecycle)."""
         return self._backend is other._backend
 
     def overlaps(self, other: Store[Backend] | AsyncStore[Backend]) -> bool:
-        """Whether a key could be visible through both stores: same backend, nested roots."""
-        return self.shares_backend(other) and (
-            is_within(self._root, other._root) or is_within(other._root, self._root)
-        )
+        """Whether a key could be visible through both stores, even over different backend
+        objects: their `location`s overlap (same space, nested paths)."""
+        return self.location.overlaps(other.location)
 
     def __repr__(self) -> str:
         flags = ", read_only=True" if self._read_only else ""
@@ -210,9 +231,7 @@ class _View(Generic[B_co]):
         """A store as pickled: a derived view stays derived, so closing it can't close the backend
         it shares with the restored owner."""
         # The backend is the one this class was pickled with; pickle can't carry its type.
-        store = cls(cast("Any", backend), root=root, read_only=read_only, context=context)
-        store._owner = owner
-        return store
+        return cls._derived(backend, root=root, read_only=read_only, context=context, owner=owner)
 
     # ----------------------------------------------------------------- path handling
 
@@ -231,16 +250,21 @@ class _View(Generic[B_co]):
     def _slot(self) -> Slot:
         return self._limiter.slot()
 
+    def _refuse_writes(self) -> None:
+        """Raise `ReadOnlyError` if this store refuses writes. Called after the arguments are
+        checked, so every write reports a bad argument before the refusal."""
+        if self._read_only:
+            cause = "" if self._backend.writable else ": its backend can't write"
+            raise ReadOnlyError(f"{self!r} is read-only{cause}.")
+
     def _writable_path(self, key: str) -> str:
         path = self._path(key)
-        if self._read_only:
-            raise ReadOnlyError(f"{self!r} is read-only.")
+        self._refuse_writes()
         return path
 
     def _writable_directory(self, directory: str) -> str:
         path = self._directory(directory)
-        if self._read_only:
-            raise ReadOnlyError(f"{self!r} is read-only.")
+        self._refuse_writes()
         return path
 
     def _read_request(
@@ -261,16 +285,18 @@ class _View(Generic[B_co]):
         return self._path(key), out, byte_range
 
     def _writable_paths(self, keys: Sequence[str]) -> list[str]:
-        """The backend path of each key, refusing a key named twice: its outcome would be a race."""
+        """The backend path of each key, refusing a key named twice: its outcome would be a race.
+
+        Checks in the order single writes do: the store is open, the keys, then read-only.
+        """
         self._check_open()
-        if self._read_only:
-            raise ReadOnlyError(f"{self!r} is read-only.")
-        paths = [self._writable_path(key) for key in keys]
+        paths = [self._path(key) for key in keys]
         seen: set[str] = set()
         for key, path in zip(keys, paths, strict=True):
             if path in seen:
                 raise ValueError(f"The batch names the key {key!r} more than once.")
             seen.add(path)
+        self._refuse_writes()
         return paths
 
     def _put_requests(
@@ -287,10 +313,10 @@ class _View(Generic[B_co]):
 class Store(_View[B_co]):
     """A backend seen from a root directory, under a context, through sync methods.
 
-    Construct a store from a backend; the store you construct owns the backend and closes it.
-    `store / "a"`, `with_read_only()`, `with_context()`, `limited()` and `as_async()` return views
-    on the same backend, which share its state and never close it. A view of a read-only store is
-    read-only too.
+    Construct one store per backend: the store you construct owns the backend and closes it, and it
+    sees the backend from its root. `store / "a"`, `as_read_only()`, `with_context()`, `limited()`
+    and `as_async()` return views on the same backend, which share its state and never close it. A
+    view of a read-only store is read-only too.
 
     Which methods a store offers depends on its backend's capabilities: a method whose capability
     the backend lacks is a type error. `AsyncStore` offers the same operations as coroutines.
@@ -299,17 +325,16 @@ class Store(_View[B_co]):
     run their operations on the context's thread pool, at most the limiter's limit at once.
 
     `backend` gives direct access to the backend, which bypasses the key grammar, the root, the
-    read-only and closed checks, and the context's limits.
+    read-only and closed checks, and the context's limits. So read-only views guard against
+    mistakes; they are not a security boundary.
 
-    Stores have no value equality: `==` is identity. Use `shares_backend` and `overlaps` to compare
-    stores.
+    Stores have no value equality: `==` is identity. Use `shares_backend` (the same backend object)
+    and `overlaps` (keys that could be visible through both, by `location`) to compare stores.
 
     Parameters
     ----------
     backend
         The backend to read and write through.
-    root
-        The directory within the backend that this store's keys are relative to.
     read_only
         Refuse writes through this store. A backend that can't write makes every store over it
         read-only.
@@ -320,22 +345,15 @@ class Store(_View[B_co]):
     __slots__ = ()
 
     def __init__(
-        self,
-        backend: B_co,
-        *,
-        root: str = "",
-        read_only: bool = False,
-        context: Context | None = None,
+        self, backend: B_co, *, read_only: bool = False, context: Context | None = None
     ) -> None:
-        super().__init__(backend, root=root, read_only=read_only, context=context)
+        super().__init__(backend, read_only=read_only, context=context, root="", owner=True)
 
     def as_async(self) -> AsyncStore[B_co]:
         """An `AsyncStore` view on the same backend, root and context; it doesn't own the backend."""
-        view = AsyncStore(
+        return AsyncStore[B_co]._derived(
             self._backend, root=self._root, read_only=self._read_only, context=self._context
         )
-        view._owner = False
-        return view
 
     # ----------------------------------------------------------------- lifecycle
 
@@ -613,15 +631,13 @@ class AsyncStore(_View[B_co]):
     The async twin of `Store`: the same operations under the same names, awaited. A backend's async
     methods are used where it has them; otherwise its sync methods run on the context's thread
     pool, so a backend that only blocks needs no async code. Listings and lazy batches are async
-    iterators. Construct one from a backend, or take `store.as_async()`; `as_sync()` goes back.
+    iterators. Construct one per backend, or take `store.as_async()`; `as_sync()` goes back.
     Close it with `await store.aclose()` or `async with`.
 
     Parameters
     ----------
     backend
         The backend to read and write through.
-    root
-        The directory within the backend that this store's keys are relative to.
     read_only
         Refuse writes through this store. A backend that can't write makes every store over it
         read-only.
@@ -632,22 +648,15 @@ class AsyncStore(_View[B_co]):
     __slots__ = ()
 
     def __init__(
-        self,
-        backend: B_co,
-        *,
-        root: str = "",
-        read_only: bool = False,
-        context: Context | None = None,
+        self, backend: B_co, *, read_only: bool = False, context: Context | None = None
     ) -> None:
-        super().__init__(backend, root=root, read_only=read_only, context=context)
+        super().__init__(backend, read_only=read_only, context=context, root="", owner=True)
 
     def as_sync(self) -> Store[B_co]:
         """A `Store` view on the same backend, root and context; it doesn't own the backend."""
-        view = Store(
+        return Store[B_co]._derived(
             self._backend, root=self._root, read_only=self._read_only, context=self._context
         )
-        view._owner = False
-        return view
 
     # ----------------------------------------------------------------- lifecycle
 

@@ -29,13 +29,14 @@ from zarr_storage._types import (
     FoundRanges,
     Generation,
     Key,
+    Location,
     Missing,
     ObjectMetadata,
     Prefix,
     Unchanged,
     Written,
 )
-from zarr_storage.backends._common import IfMatch, always, if_absent
+from zarr_storage.backends._common import LOCAL_FILESYSTEM, IfMatch, always, if_absent
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterator, Sequence
@@ -564,6 +565,12 @@ class LocalBackend:
     @property
     def resource_key(self) -> str:
         return "local"
+
+    @property
+    def location(self) -> Location:
+        """The root on the local filesystem, shared with every other local backend (and obstore's
+        `LocalStore`) so that nested or equal roots overlap."""
+        return Location(LOCAL_FILESYSTEM, self._root.as_posix().strip("/"))
 
     @property
     def closed(self) -> bool:

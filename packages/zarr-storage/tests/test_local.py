@@ -10,6 +10,7 @@ from functools import partial
 from typing import TYPE_CHECKING
 
 import pytest
+from obstore.store import LocalStore
 
 from zarr_storage import (
     Found,
@@ -24,7 +25,7 @@ from zarr_storage import (
     UnsupportedOperationError,
     Written,
 )
-from zarr_storage.backends import LocalBackend, _local
+from zarr_storage.backends import LocalBackend, ObjectStoreBackend, _local
 from zarr_storage.backends._local import RESERVED_SUFFIX, _directory_lock, segment_problem
 from zarr_storage.testing import (
     ConditionalDeleteSuite,
@@ -528,3 +529,17 @@ def test_if_match_on_a_filesystem_that_rounds_times_raises(
     with pytest.raises(UnsupportedOperationError, match="rounds file times"):
         write(store)
     assert isinstance(store.put_if_absent("k", b"x"), Written)
+
+
+def test_local_backends_over_the_same_data_overlap(tmp_path: Path) -> None:
+    """Different backend objects, one filesystem: equal or nested roots overlap, as does an obstore
+    `LocalStore` over the same directory."""
+    root = Store(LocalBackend(tmp_path))
+    assert root.overlaps(Store(LocalBackend(tmp_path)))
+    assert root.overlaps(Store(LocalBackend.create(tmp_path / "a")))
+    assert (root / "a").overlaps(Store(LocalBackend.create(tmp_path / "a" / "b")))
+    assert not (root / "x").overlaps(Store(LocalBackend.create(tmp_path / "a")))
+    assert root.overlaps(Store(ObjectStoreBackend(LocalStore(tmp_path))))
+    assert not Store(LocalBackend.create(tmp_path / "lat")).overlaps(
+        Store(LocalBackend.create(tmp_path / "lat_bnds"))
+    )

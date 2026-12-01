@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import NewType
+from typing import TYPE_CHECKING, NewType
+
+from zarr_storage._keys import is_within
+
+if TYPE_CHECKING:
+    from collections.abc import Hashable
 
 __all__ = [
     "ByteRange",
@@ -15,6 +20,7 @@ __all__ = [
     "Generation",
     "Key",
     "ListItem",
+    "Location",
     "Missing",
     "ObjectMetadata",
     "OffsetRequest",
@@ -32,6 +38,27 @@ Generation = NewType("Generation", object)
 Backends mint it: a counter (memory), `(device, inode, mtime_ns, size)` (local files), an ETag
 (object stores). Two reads that return equal generations read the same value.
 """
+
+
+@dataclass(frozen=True, slots=True)
+class Location:
+    """Where keys live, so stores over different backend objects can tell whether they see the same
+    data.
+
+    `space` is everything except the path that decides which data a key names: `("file",)` for the
+    local filesystem, the bucket for an object store, or an object that only equals itself for data
+    one backend alone holds. `path` is a directory in that space, `/`-separated, without a leading or
+    trailing `/`; `""` is the space's root. Credentials are never part of a location.
+    """
+
+    space: Hashable
+    path: str
+
+    def overlaps(self, other: Location) -> bool:
+        """Whether a key could lie under both: same space, and one path within the other."""
+        return self.space == other.space and (
+            is_within(self.path, other.path) or is_within(other.path, self.path)
+        )
 
 
 def _check_offsets(**offsets: int) -> None:

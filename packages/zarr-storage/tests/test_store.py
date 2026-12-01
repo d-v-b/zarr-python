@@ -15,10 +15,13 @@ from zarr_storage import (
     Found,
     FoundRanges,
     Generation,
+    InvalidKeyError,
+    Location,
     Missing,
     ObjectMetadata,
     OffsetRequest,
     RangeRequest,
+    ReadOnlyError,
     Store,
     SuffixRequest,
     Unchanged,
@@ -42,6 +45,10 @@ class _ReadOnlyBackend:
     @property
     def resource_key(self) -> str:
         return "test"
+
+    @property
+    def location(self) -> Location:
+        return Location(("test", id(self)), "")
 
     @property
     def closed(self) -> bool:
@@ -267,7 +274,8 @@ def test_store_is_not_value_equal() -> None:
 def test_views_across_sync_and_async(root: str, read_only: bool) -> None:
     """`as_async` and `as_sync` keep the backend, root and read-only flag, and don't own."""
     backend = MemoryBackend()
-    store = Store(backend, root=root, read_only=read_only)
+    owner = Store(backend, read_only=read_only)
+    store = owner / root
     async_view = store.as_async()
     sync_view = async_view.as_sync()
     for view in (async_view, sync_view):
@@ -278,8 +286,9 @@ def test_views_across_sync_and_async(root: str, read_only: bool) -> None:
     assert isinstance(sync_view, Store)
     asyncio.run(async_view.aclose())
     sync_view.close()
-    assert not backend.closed
     store.close()
+    assert not backend.closed
+    owner.close()
     assert backend.closed
 
 
@@ -353,3 +362,46 @@ def test_pickled_derived_views_do_not_own_the_backend() -> None:
     assert not store2.backend.closed
     store2.close()
     assert store2.backend.closed
+
+
+@pytest.mark.parametrize(
+    ("left", "right", "overlaps"),
+    [
+        (Location(("s",), ""), Location(("s",), "a/b"), True),
+        (Location(("s",), "a"), Location(("s",), "a/b"), True),
+        (Location(("s",), "a/b"), Location(("s",), "a"), True),
+        (Location(("s",), "a"), Location(("s",), "a"), True),
+        (Location(("s",), "lat"), Location(("s",), "lat_bnds"), False),
+        (Location(("s",), "a"), Location(("s",), "b"), False),
+        (Location(("s",), ""), Location(("t",), ""), False),
+    ],
+)
+def test_location_overlaps(left: Location, right: Location, overlaps: bool) -> None:
+    assert left.overlaps(right) is overlaps
+
+
+def test_memory_backends_are_locations_of_their_own() -> None:
+    """Two memory backends never see each other's keys; views of one always overlap."""
+    a, b = Store(MemoryBackend()), Store(MemoryBackend())
+    assert not a.overlaps(b)
+    assert (a / "x").overlaps(a)
+    assert (a / "x").location.path == "x"
+
+
+def test_write_batch_checks_its_arguments_before_read_only() -> None:
+    """As single writes do: a bad key, or a key named twice, is reported before the refusal."""
+    store = Store(MemoryBackend()).as_read_only()
+    with pytest.raises(InvalidKeyError):
+        store.put_many([("/bad", b"x")])
+    with pytest.raises(InvalidKeyError):
+        store.delete_many(["/bad"])
+    with pytest.raises(ValueError, match="more than once"):
+        store.put_many([("k", b"x"), ("k", b"y")])
+    with pytest.raises(ReadOnlyError):
+        store.put_many([("k", b"x")])
+
+
+def test_store_over_an_unwritable_backend_says_why_it_is_read_only() -> None:
+    store = Store(_ReadOnlyBackend({}))
+    with pytest.raises(ReadOnlyError, match="backend can't write"):
+        store._writable_path("k")

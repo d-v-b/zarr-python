@@ -102,7 +102,7 @@ class StoreAPI(Protocol):
     def list(self, directory: str = "") -> Iterator[str]: ...
     def list_dir(self, directory: str = "") -> Iterator[ListItem]: ...
     def __truediv__(self, directory: str) -> Self: ...
-    def with_read_only(self, read_only: bool = True) -> Self: ...
+    def as_read_only(self) -> Self: ...
     def close(self) -> None: ...
     def __enter__(self) -> Self: ...
     def __exit__(
@@ -134,8 +134,11 @@ async def _next(items: AsyncIterator[T]) -> T:
 
 
 def async_api(store: Store[FullBackend], runner: asyncio.Runner) -> AsyncAPI:
-    """An `AsyncAPI` over an `AsyncStore` that owns `store`'s backend, at its root."""
-    return AsyncAPI(AsyncStore(store.backend, root=store.root, read_only=store.read_only), runner)
+    """An `AsyncAPI` over an `AsyncStore` that owns `store`'s backend, at the backend's root, where
+    `make_store`'s stores are."""
+    return AsyncAPI(
+        AsyncStore(store.backend, read_only=store.read_only, context=store.context), runner
+    )
 
 
 class AsyncAPI:
@@ -242,8 +245,8 @@ class AsyncAPI:
     def __truediv__(self, directory: str) -> Self:
         return type(self)(self._store / directory, self._runner)
 
-    def with_read_only(self, read_only: bool = True) -> Self:
-        return type(self)(self._store.with_read_only(read_only), self._runner)
+    def as_read_only(self) -> Self:
+        return type(self)(self._store.as_read_only(), self._runner)
 
     def close(self) -> None:
         self._runner.run(self._store.aclose())

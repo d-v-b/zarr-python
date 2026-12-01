@@ -1,4 +1,4 @@
-"""Helpers shared by backends: preconditions, and listing a flat set of keys.
+"""Helpers shared by backends: preconditions, listing a flat set of keys, and locations.
 
 A precondition is a function of a key's current generation (`None` if the key is absent) that
 returns the outcome that refuses the operation, or `None` to let it proceed. A backend writes each
@@ -19,7 +19,38 @@ if TYPE_CHECKING:
 
     from zarr_storage._types import Generation, ListItem
 
-__all__ = ["IfMatch", "always", "children", "if_absent", "strictly_within"]
+__all__ = [
+    "LOCAL_FILESYSTEM",
+    "IfMatch",
+    "Only",
+    "always",
+    "children",
+    "if_absent",
+    "strictly_within",
+]
+
+LOCAL_FILESYSTEM = ("file",)
+"""The `Location.space` of every backend over this machine's filesystem."""
+
+
+class Only:
+    """A `Location.space` that equals only another wrapping the same object: data one backend (or
+    store) alone holds. It compares by identity even when the object defines its own equality, as
+    obstore's stores do."""
+
+    __slots__ = ("_of",)
+
+    def __init__(self, of: object) -> None:
+        self._of = of
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, Only) and other._of is self._of
+
+    def __hash__(self) -> int:
+        return id(self._of)
+
+    def __repr__(self) -> str:
+        return f"Only({type(self._of).__name__} at {id(self._of):#x})"
 
 
 def always(current: Generation | None) -> None:

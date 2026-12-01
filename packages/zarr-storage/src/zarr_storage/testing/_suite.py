@@ -967,7 +967,7 @@ class StoreSuite:
             (base, lat, True, True),
             (lat, lat_bnds, True, False),
             (a, lat, True, False),
-            (a, a.with_read_only(), True, True),
+            (a, a.as_read_only(), True, True),
             (base, other, False, False),
             (a, other / "a", False, False),
         ]
@@ -978,14 +978,10 @@ class StoreSuite:
 
     def test_read_only_views(self, store: StoreAPI) -> None:
         store.put("k", VALUE)
-        reader = store.with_read_only()
+        reader = store.as_read_only()
         assert (store.read_only, reader.read_only, (reader / "x").read_only) == (False, True, True)
+        assert reader.as_read_only().read_only
         assert reader.exists("k")
-        assert not store.with_read_only(False).read_only
-
-    def test_writable_view_of_read_only_store_raises(self, store: StoreAPI) -> None:
-        with pytest.raises(ReadOnlyError):
-            store.with_read_only().with_read_only(False)
 
     @pytest.mark.parametrize("write", WRITES, ids=WRITE_IDS)
     def test_write_through_read_only_view_raises(
@@ -993,7 +989,7 @@ class StoreSuite:
     ) -> None:
         store.put("k", VALUE)
         with pytest.raises(ReadOnlyError):
-            write(store.with_read_only())
+            write(store.as_read_only())
         assert store.exists("k")
 
     # ------------------------------------------------------------------ lifecycle
@@ -1001,7 +997,7 @@ class StoreSuite:
     def test_closing_a_derived_view_leaves_the_backend_open(self, store: StoreAPI) -> None:
         store.put("k", VALUE)
         (store / "a").close()
-        store.with_read_only().close()
+        store.as_read_only().close()
         assert not store.closed
         assert store.exists("k")
 
@@ -1199,7 +1195,7 @@ class PickleSuite:
     @pytest.mark.parametrize(("root", "read_only"), [("", False), ("a", True), ("a/b", False)])
     def test_pickle_round_trip(self, store: StoreAPI, root: str, read_only: bool) -> None:
         store.put("a/b/k", VALUE)
-        view = unwrap((store / root).with_read_only(read_only))
+        view = unwrap((store / root).as_read_only() if read_only else store / root)
         restored = pickle.loads(pickle.dumps(view))
         assert (restored.root, restored.read_only, restored.closed) == (root, read_only, False)
         assert set(restored.list()) == set(view.list())

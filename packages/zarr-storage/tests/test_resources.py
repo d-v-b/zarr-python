@@ -315,8 +315,8 @@ def test_context_of_a_bad_resource_raises(make: Callable[[], Context]) -> None:
 def test_views_carry_their_context() -> None:
     """Views keep their context; `with_context` and `limited` change it and nothing else."""
     context = Context(limits={"memory": Limiter(8)})
-    store = Store(MemoryBackend(), root="r", context=context)
-    for view in (store / "a", store.with_read_only(), store.as_async(), store.as_async().as_sync()):
+    store = Store(MemoryBackend(), context=context) / "r"
+    for view in (store / "a", store.as_read_only(), store.as_async(), store.as_async().as_sync()):
         assert view.context is context
     other = Context()
     assert store.with_context(other).context is other

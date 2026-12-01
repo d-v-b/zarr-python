@@ -37,7 +37,8 @@ AsyncStore   the same names as coroutines; `aclose()`, `async with`; `as_sync()`
 A **backend** is an object that implements some capability protocols (`Readable`, `ReadableInto`,
 `Writable`, `Listable`, `WritableIfMatch`, `DeletableIfMatch`, the batch protocols `ReadableMany`,
 `ReadableIntoMany` and `WritableMany`, their async twins, and `ClosableAsync`) on *backend paths*:
-`/`-separated strings, already joined with the root. Backends never see relative keys and never
+`/`-separated strings, already joined with the root. Every backend also names its `location`, where
+its keys live (see "Views, lifecycle, identity"). Backends never see relative keys and never
 join or strip paths. They hold everything that must exist once per backend: the dict, the
 filesystem root, a client, locks. They hold no thread pools or limits: a backend names the
 `resource_key` its operations are limited under, and the store draws the resources from its
@@ -156,14 +157,26 @@ it, and `put_if_match` raises `UnsupportedOperationError`.
 
 ## Views, lifecycle, identity
 
-- `store / "a"`, `store.with_read_only(True)`, `store.with_context(ctx)`, `store.limited(n)` and
+- `store / "a"`, `store.as_read_only()`, `store.with_context(ctx)`, `store.limited(n)` and
   `store.as_async()` (or `as_sync()`) return views on the same backend. A view keeps its context
-  unless it is given another. A view of a
-  read-only store is read-only; `with_read_only(False)` on one raises `ReadOnlyError`.
-- The store the user constructed owns the backend. `close()` (`aclose()` on an `AsyncStore`) on it
-  closes the backend; on a derived view it does nothing. After the backend closes, every view raises `StoreClosedError`.
-- No value equality: `==` is identity. `shares_backend(other)` and `overlaps(other)` answer the questions
-  callers actually ask.
+  unless it is given another. No view of a read-only store accepts writes. Names follow one rule:
+  `as_*` changes the surface or the permission (`as_async`, `as_read_only`), `with_*` gives the
+  view a value (`with_context`), and `limited(n)` narrows the limit it already has.
+- Construct one store per backend. The constructed store sees the backend from its root and owns
+  it: `close()` (`aclose()` on an `AsyncStore`) on it closes the backend; on a derived view it does
+  nothing. There is no `root` argument, so a second store over a backend is a view (`store / "a"`),
+  not a second owner. After the backend closes, every view raises `StoreClosedError`.
+- No value equality: `==` is identity. `shares_backend(other)` asks whether two stores use one
+  backend object (and so share its state and lifecycle); `overlaps(other)` asks whether a key could
+  be visible through both, even over different backend objects. Each backend names where its keys
+  live as a `Location`, a `space` and a `path` in it (TensorStore's kvstore is likewise a driver
+  spec plus a path): `("file",)` and the resolved root for `LocalBackend` and obstore's
+  `LocalStore` alike, the endpoint and bucket (or account and container, or URL) and prefix for
+  object stores, and an identity-only space for a memory store or a store of an unknown kind.
+  A store's `location` appends its root, and two stores overlap when their spaces are equal and one
+  path lies within the other. A location never holds credentials. It can't see aliases the
+  filesystem makes (hard links, bind mounts, case-insensitive names) or two endpoints that serve
+  one bucket.
 - Pickling carries the backend's configuration and the view's root. A pickled memory store carries a
   copy of its data.
 

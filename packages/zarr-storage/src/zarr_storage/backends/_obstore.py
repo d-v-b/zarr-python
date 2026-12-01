@@ -22,7 +22,7 @@ from obstore.exceptions import (
     NotModifiedError,
     PreconditionError,
 )
-from obstore.store import HTTPStore, LocalStore
+from obstore.store import AzureStore, GCSStore, HTTPStore, LocalStore, S3Store
 
 from zarr_storage._buffers import byte_view, copy_into
 from zarr_storage._byte_range import resolve
@@ -34,6 +34,7 @@ from zarr_storage._types import (
     FoundRanges,
     Generation,
     Key,
+    Location,
     Missing,
     ObjectMetadata,
     OffsetRequest,
@@ -44,10 +45,10 @@ from zarr_storage._types import (
     Unchanged,
     Written,
 )
-from zarr_storage.backends._common import IfMatch, always, if_absent
+from zarr_storage.backends._common import LOCAL_FILESYSTEM, IfMatch, Only, always, if_absent
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Sequence
+    from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Mapping, Sequence
 
     from obstore import GetOptions, GetResult, ListResult, ListStream, ObjectMeta, PutMode
     from obstore.store import ObjectStore
@@ -66,6 +67,37 @@ _NOT_A_DIRECTORY = f"(os error {errno.ENOTDIR})"
 
 _PUT_ATTEMPTS = 16
 """How many times a write starts over when the store refused it for a state that then went away."""
+
+
+# ---------------------------------------------------------------------------- locations
+
+
+def _location(store: ObjectStore) -> Location:
+    if isinstance(store, LocalStore):
+        prefix = store.prefix
+        path = "" if prefix is None else Path(prefix).resolve().as_posix().strip("/")
+        return Location(LOCAL_FILESYSTEM, path)
+    if isinstance(store, HTTPStore):
+        return Location(("http", store.url), "")
+    if isinstance(store, (S3Store, GCSStore, AzureStore)):
+        config = cast("Mapping[str, object]", store.config)
+        space = _cloud_space(type(store).__name__, config)
+        prefix = store.prefix
+        if space is not None:
+            return Location(space, "" if prefix is None else str(prefix).strip("/"))
+    return Location(Only(store), "")
+
+
+def _cloud_space(kind: str, config: Mapping[str, object]) -> tuple[str, ...] | None:
+    """What names a bucket (or container) in `config`; `None` if the config doesn't say."""
+    keys = {
+        "S3Store": ("endpoint", "bucket"),
+        "GCSStore": ("bucket",),
+        "AzureStore": ("account_name", "container_name"),
+    }[kind]
+    if any(config.get(key) is None for key in keys if key != "endpoint"):
+        return None
+    return (kind, *(str(config.get(key, "")) for key in keys))
 
 
 # ---------------------------------------------------------------------------- generations
@@ -295,6 +327,13 @@ class ObjectStoreBackend:
         return f"ObjectStoreBackend({self._store!r})"
 
     # --- Backend
+
+    @property
+    def location(self) -> Location:
+        """The bucket (or account and container, or URL) and prefix the store reads; obstore's
+        `LocalStore` shares the local filesystem's space with `LocalBackend`. A store of a kind it
+        doesn't know, and a `MemoryStore`, is a space of its own."""
+        return _location(self._store)
 
     @property
     def closed(self) -> bool:

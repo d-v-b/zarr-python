@@ -42,6 +42,7 @@ if TYPE_CHECKING:
         FoundRanges,
         Generation,
         ListItem,
+        Location,
         Missing,
         ObjectMetadata,
         Rejected,
@@ -88,6 +89,12 @@ class Backend(Protocol):
         Backends that should share a limit by default share a key: every obstore S3 backend uses
         `"obstore.S3Store"`, so a process's S3 requests are bounded together.
         """
+        ...
+
+    @property
+    def location(self) -> Location:
+        """Where the backend's keys live. Two backends whose locations overlap can see the same
+        keys, even as different objects (two local backends over nested directories)."""
         ...
 
     @property
