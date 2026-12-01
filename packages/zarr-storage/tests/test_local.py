@@ -162,6 +162,16 @@ def test_create_makes_a_missing_root_and_keeps_an_existing_one(
     assert list(store.list()) == (["k"] if existing else [])
 
 
+def test_put_never_recreates_the_directories_above_the_root(tmp_path: Path) -> None:
+    """A write recreates a removed root, but not the directories above it, which lie outside the
+    store (an unmounted volume must not be rebuilt elsewhere)."""
+    store = Store(LocalBackend.create(tmp_path / "volume" / "root"))
+    shutil.rmtree(tmp_path / "volume")
+    with pytest.raises(FileNotFoundError, match="recreates only the root"):
+        store.put("k", b"x")
+    assert not (tmp_path / "volume").exists()
+
+
 def test_constructing_changes_nothing_on_disk(tmp_path: Path) -> None:
     before = sorted(p.name for p in tmp_path.iterdir())
     LocalBackend(tmp_path)

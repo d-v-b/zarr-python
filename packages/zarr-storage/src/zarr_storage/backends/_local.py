@@ -532,12 +532,13 @@ class LocalBackend:
 
         Raises `NotADirectoryError` if `root`, or a parent of it, is a file.
         """
-        path = Path(root)
+        path = Path(root).absolute()  # once, so a change of working directory can't move it
         try:
             path.mkdir(parents=True, exist_ok=True)
         except FileExistsError:
+            what = "a dangling symlink" if path.is_symlink() else "a file"
             raise NotADirectoryError(
-                f"The root {str(path.resolve())!r} is a file, not a directory."
+                f"The root {str(path)!r} is {what}, not a directory."
             ) from None
         return cls(path)
 
@@ -718,12 +719,24 @@ class LocalBackend:
     def _stage(self, value: memoryview) -> tuple[Path, Generation]:
         """Write `value` to a new file in the staging directory, outside every key's directory.
 
-        Raises `_Retry` if a concurrent delete removed the root or the staging directory.
+        Raises `_Retry` if a concurrent delete removed the root or the staging directory, and
+        `FileNotFoundError` if the root's parent is gone: a write recreates the root (an enclosing
+        backend's `delete_dir` may remove it), never the directories above it, which lie outside
+        the store (an unmounted volume must not be rebuilt on another filesystem).
         """
         staging = self._root / _STAGING_NAME
         temp = staging / uuid.uuid4().hex
         try:
-            staging.mkdir(parents=True, exist_ok=True)
+            self._root.mkdir(exist_ok=True)
+        except FileNotFoundError:
+            raise FileNotFoundError(
+                f"The directory holding the root {str(self._root)!r} no longer exists; a write "
+                "recreates only the root itself."
+            ) from None
+        except FileExistsError:
+            pass  # a file in the root's place; reported below
+        try:
+            staging.mkdir(exist_ok=True)
             with open(temp, "xb") as f:
                 try:
                     f.write(value)

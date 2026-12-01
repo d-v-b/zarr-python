@@ -209,7 +209,10 @@ filesystem that rounds file times, `put_if_match` and `delete_if_match` raise
 `UnsupportedOperationError`.
 `LocalBackend` doesn't sync to disk, and needs a root that doesn't span filesystems.
 `LocalBackend(root)` changes nothing on disk and needs `root` to be a directory already;
-`LocalBackend.create(root)` makes it, and any missing parents, first.
+`LocalBackend.create(root)` makes it, and any missing parents, first. A write recreates a root
+that has been removed (an enclosing backend's `delete_dir` can remove it), but never the
+directories above it, which lie outside the store: a write to a backend on an unmounted volume
+raises `FileNotFoundError` instead of rebuilding its path on another filesystem.
 
 `ObjectStoreBackend.get_ranges` reads the first range unpinned, takes the generation and size from
 that response, and reads the rest pinned to it (`If-Match`, and checked against each response);
