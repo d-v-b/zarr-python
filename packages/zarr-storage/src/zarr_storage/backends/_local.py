@@ -95,6 +95,7 @@ T = TypeVar("T")
 
 class _State(TypedDict):
     root: str
+    device: int
     closed: bool
 
 
@@ -521,6 +522,7 @@ class LocalBackend:
                 f"The root directory {str(self._root)!r} does not exist; "
                 "`LocalBackend.create` makes it."
             )
+        self._device = self._root.stat().st_dev
         self._probe_lock = threading.Lock()
         self._exact_times: bool | None = None
         self._closed = False
@@ -536,9 +538,9 @@ class LocalBackend:
         try:
             path.mkdir(parents=True, exist_ok=True)
         except FileExistsError:
-            what = "a dangling symlink" if path.is_symlink() else "a file"
             raise NotADirectoryError(
-                f"The root {str(path)!r} is {what}, not a directory."
+                f"The root {str(path)!r} can't be made a directory: it, or a directory above it, is "
+                "a file or a dangling symlink."
             ) from None
         return cls(path)
 
@@ -551,10 +553,11 @@ class LocalBackend:
         return f"LocalBackend({str(self._root)!r})"
 
     def __getstate__(self) -> _State:
-        return {"root": str(self._root), "closed": self._closed}
+        return {"root": str(self._root), "device": self._device, "closed": self._closed}
 
     def __setstate__(self, state: _State) -> None:
         self._root = Path(state["root"])
+        self._device = state["device"]
         self._probe_lock = threading.Lock()
         self._exact_times = None
         self._closed = state["closed"]
@@ -707,34 +710,79 @@ class LocalBackend:
 
     def _probe_exact_times(self) -> bool:
         staging = self._root / _STAGING_NAME
-        staging.mkdir(parents=True, exist_ok=True)
         probe = staging / f"probe-{uuid.uuid4().hex}"
-        try:
-            with open(probe, "xb") as f:
-                _set_mtime(f.fileno(), probe, _PROBE_STAMP)
-                return os.fstat(f.fileno()).st_mtime_ns == _PROBE_STAMP
-        finally:
-            probe.unlink(missing_ok=True)
+        for _ in range(_WRITE_ATTEMPTS):
+            try:
+                self._ensure_root()
+                staging.mkdir(exist_ok=True)
+                with open(probe, "xb") as f:
+                    _set_mtime(f.fileno(), probe, _PROBE_STAMP)
+                    return os.fstat(f.fileno()).st_mtime_ns == _PROBE_STAMP
+            except _Retry:
+                continue
+            except FileNotFoundError as e:
+                if e.errno != errno.ENOENT:
+                    raise
+                continue  # a concurrent delete_dir removed the staging directory
+            finally:
+                probe.unlink(missing_ok=True)
+        raise OSError("Gave up probing file times: a concurrent delete kept removing the root.")
+
+    def _ensure_root(self) -> None:
+        """Make the root, and any directories above it, if they are gone, on the filesystem the
+        root was on when the backend was made, and never on another.
+
+        An enclosing backend's `delete_dir` can remove the root and the directories above it; a
+        write recreates them. If the nearest directory that exists, or the root itself, is now on
+        another device (the volume holding the root was unmounted), it raises `FileNotFoundError`
+        instead of writing there. Raises `KeyConflictError` if a file is in the way, and `_Retry` if
+        a concurrent delete removed a directory it just made.
+        """
+        missing: list[Path] = []
+        path = self._root
+        while True:
+            try:
+                st = os.stat(path)
+                break
+            except (FileNotFoundError, NotADirectoryError):
+                missing.append(path)
+                path = path.parent
+        if not stat.S_ISDIR(st.st_mode):
+            where = "The root" if not missing else f"{str(path)!r}, above the root,"
+            raise KeyConflictError(
+                f"{where} is now a file (a key of an enclosing store), so the root "
+                f"{str(self._root)!r} can't be a directory."
+            )
+        if st.st_dev != self._device:
+            raise FileNotFoundError(
+                f"{str(path)!r} is not on the filesystem the root {str(self._root)!r} was on (was "
+                "its volume unmounted?); writes never create directories or files on another "
+                "filesystem."
+            )
+        for directory in reversed(missing):
+            try:
+                directory.mkdir()
+            except FileExistsError:
+                pass  # a concurrent write made it; a file in its place is found below
+            except FileNotFoundError as e:
+                raise _Retry from e
+
+    def _make_key_directories(self, directory: Path) -> None:
+        """Make `directory` and the directories between the root and it, from the root down, so
+        nothing above the root is ever made here (that is `_ensure_root`'s job, with its check)."""
+        depth = len(directory.relative_to(self._root).parts)
+        for level in reversed([directory, *directory.parents][:depth]):
+            level.mkdir(exist_ok=True)
 
     def _stage(self, value: memoryview) -> tuple[Path, Generation]:
         """Write `value` to a new file in the staging directory, outside every key's directory.
 
-        Raises `_Retry` if a concurrent delete removed the root or the staging directory, and
-        `FileNotFoundError` if the root's parent is gone: a write recreates the root (an enclosing
-        backend's `delete_dir` may remove it), never the directories above it, which lie outside
-        the store (an unmounted volume must not be rebuilt on another filesystem).
+        Raises `_Retry` if a concurrent delete removed the root or the staging directory; see
+        `_ensure_root` for a root that is gone.
         """
         staging = self._root / _STAGING_NAME
         temp = staging / uuid.uuid4().hex
-        try:
-            self._root.mkdir(exist_ok=True)
-        except FileNotFoundError:
-            raise FileNotFoundError(
-                f"The directory holding the root {str(self._root)!r} no longer exists; a write "
-                "recreates only the root itself."
-            ) from None
-        except FileExistsError:
-            pass  # a file in the root's place; reported below
+        self._ensure_root()
         try:
             staging.mkdir(exist_ok=True)
             with open(temp, "xb") as f:
@@ -797,7 +845,7 @@ class LocalBackend:
         Raises `_Retry` if a concurrent `delete_dir` removed the directory on the way.
         """
         try:
-            file.parent.mkdir(parents=True, exist_ok=True)
+            self._make_key_directories(file.parent)
         except (FileExistsError, NotADirectoryError) as e:
             if self._has_key_parent(file):
                 raise KeyConflictError(

@@ -162,14 +162,36 @@ def test_create_makes_a_missing_root_and_keeps_an_existing_one(
     assert list(store.list()) == (["k"] if existing else [])
 
 
-def test_put_never_recreates_the_directories_above_the_root(tmp_path: Path) -> None:
-    """A write recreates a removed root, but not the directories above it, which lie outside the
-    store (an unmounted volume must not be rebuilt elsewhere)."""
-    store = Store(LocalBackend.create(tmp_path / "volume" / "root"))
-    shutil.rmtree(tmp_path / "volume")
-    with pytest.raises(FileNotFoundError, match="recreates only the root"):
+def test_put_recreates_a_removed_root_and_the_directories_above_it(tmp_path: Path) -> None:
+    """An enclosing backend's `delete_dir` can remove directories above a nested root too; a write
+    recreates them on the root's filesystem."""
+    outer = Store(LocalBackend(tmp_path))
+    inner = Store(LocalBackend.create(tmp_path / "g" / "inner"))
+    outer.delete_dir("g")
+    inner.put("k", b"x")
+    assert outer.exists("g/inner/k")
+
+
+def _on_another_device(backend: LocalBackend) -> None:
+    """Make `backend` believe its root was made on another filesystem, as after the volume that
+    held it was unmounted."""
+    backend._device += 1
+
+
+@pytest.mark.parametrize("removed", [True, False])
+def test_write_never_lands_on_another_filesystem(tmp_path: Path, removed: bool) -> None:
+    """With its volume unmounted, a root's path is gone (`removed`) or is an empty mount point on
+    the filesystem below; either way, writes refuse instead of writing there."""
+    backend = LocalBackend.create(tmp_path / "volume" / "root")
+    store = Store(backend)
+    if removed:
+        shutil.rmtree(tmp_path / "volume")
+    _on_another_device(backend)
+    with pytest.raises(FileNotFoundError, match="another filesystem"):
         store.put("k", b"x")
-    assert not (tmp_path / "volume").exists()
+    with pytest.raises(FileNotFoundError, match="another filesystem"):
+        store.put_if_match("k", b"x", Generation(("x",)))
+    assert not (tmp_path / "volume").exists() if removed else not list(store.list())
 
 
 def test_constructing_changes_nothing_on_disk(tmp_path: Path) -> None:
