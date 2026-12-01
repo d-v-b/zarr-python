@@ -11,7 +11,7 @@ import pytest
 
 from zarr_storage import BatchError
 from zarr_storage._batch import run_many, run_many_async
-from zarr_storage._resources import ThreadPool
+from zarr_storage._resources import Limiter, ThreadPool
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -94,14 +94,40 @@ def test_runner(mode: str, window: int, n: int) -> None:
 
 @pytest.mark.parametrize(("mode", "window"), [("serial", 1), ("threads", 3), ("async", 3)])
 def test_runner_stops_starting_after_a_failure(mode: str, window: int) -> None:
-    """The failure's peers already running finish and are yielded; nothing new starts."""
+    """The failure's peers already running finish and are yielded; nothing new starts.
+
+    On a pool, peers still queued when the failure comes are cancelled, so at most the first
+    window started.
+    """
     tracker = _Tracker(fails=0)
     results: list[tuple[int, int]] = []
     with pytest.raises(ExceptionGroup) as caught:
         _run(tracker, mode, window, 10, results)
     assert [type(e) for e in caught.value.exceptions] == [ValueError]
-    assert tracker.started == set(range(window))
-    assert sorted(results) == [(x, x * x) for x in range(1, window)]
+    assert 0 in tracker.started
+    assert tracker.started <= set(range(window))
+    assert sorted(results) == [(x, x * x) for x in sorted(tracker.started - {0})]
+
+
+@pytest.mark.parametrize("fails", [None, 0])
+def test_runner_on_a_pool_gives_back_every_slot(fails: int | None) -> None:
+    """Slots are taken before work is queued on the pool; work cancelled after a failure, and work
+    that ran, give theirs back."""
+    tracker = _Tracker(fails=fails)
+    limiter = Limiter(4)
+    pool = ThreadPool(1)
+    requests = [(x,) for x in range(8)]
+    results: list[tuple[int, int]] = []
+    try:
+        if fails is None:
+            results.extend(run_many(tracker, requests, pool, 4, limiter=limiter))
+        else:
+            with pytest.raises(ExceptionGroup):
+                results.extend(run_many(tracker, requests, pool, 4, limiter=limiter))
+    finally:
+        pool.shutdown()
+    assert limiter.in_use == 0
+    assert tracker.started == ({0} if fails == 0 else set(range(8)))
 
 
 def test_batch_error_keeps_its_report_when_split() -> None:

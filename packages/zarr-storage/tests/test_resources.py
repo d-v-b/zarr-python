@@ -6,14 +6,14 @@ import asyncio
 import pickle
 import threading
 import time
-from functools import partial
+from functools import partial, partialmethod
 from typing import TYPE_CHECKING
 
 import pytest
 from obstore.store import MemoryStore
 
-from zarr_storage import Context, Found, Limiter, Missing, Store, ThreadPool
-from zarr_storage._resources import default_limiter
+from zarr_storage import AsyncStore, Context, Found, Limiter, Missing, Store, ThreadPool
+from zarr_storage._resources import _ThreadWaiter, default_limiter
 from zarr_storage.backends import LocalBackend, MemoryBackend, ObjectStoreBackend
 
 if TYPE_CHECKING:
@@ -192,6 +192,31 @@ def test_cancelled_while_taking_a_nested_slot_gives_back_the_inner_one() -> None
     assert asyncio.run(_cancel_between_slots()) == (0, 0)
 
 
+def _interrupt_wait(waiter: _ThreadWaiter, granted_first: bool) -> None:
+    """A stand-in for `_ThreadWaiter.wait` that a KeyboardInterrupt ends, after the grant or
+    before it."""
+    if granted_first:
+        waiter._event.wait()
+    raise KeyboardInterrupt
+
+
+@pytest.mark.parametrize("granted_first", [False, True])
+def test_interrupted_thread_waiter_gives_back_its_slot(
+    granted_first: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ctrl-C while a thread waits for a slot must not lose the slot to a waiter that's gone."""
+    limiter = Limiter(1)
+    limiter.acquire()
+    monkeypatch.setattr(_ThreadWaiter, "wait", partialmethod(_interrupt_wait, granted_first))
+    if granted_first:
+        threading.Timer(0.05, limiter.release).start()
+    with pytest.raises(KeyboardInterrupt):
+        limiter.acquire()
+    if not granted_first:
+        limiter.release()
+    assert limiter.in_use == 0
+
+
 @pytest.mark.parametrize(("limit", "error"), [(0, ValueError), (1.5, TypeError), (True, TypeError)])
 def test_limiter_of_a_bad_limit_raises(limit: object, error: type[Exception]) -> None:
     with pytest.raises(error):
@@ -224,6 +249,64 @@ def test_thread_pool_knows_its_own_threads() -> None:
 def test_thread_pool_of_a_bad_size_raises(size: object, error: type[Exception]) -> None:
     with pytest.raises(error):
         ThreadPool(size)  # pyright: ignore[reportArgumentType]
+
+
+def _wait_then_record(gate: threading.Event, ran: list[str], name: str) -> None:
+    gate.wait()
+    ran.append(name)
+
+
+async def _cancel_runs(pool: ThreadPool) -> tuple[list[str], list[str]]:
+    """Cancel one `run` whose work hasn't started and one whose work is running; return what ran
+    by the time each cancellation finished."""
+    ran: list[str] = []
+    busy, started = threading.Event(), threading.Event()
+    pool.submit(busy.wait)  # holds the only thread, so the next run is queued
+    queued = asyncio.ensure_future(pool.run(ran.append, "queued"))
+    await asyncio.sleep(0.05)
+    queued.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await queued
+    busy.set()
+    gate = threading.Event()
+    running = asyncio.ensure_future(pool.run(_started_then, started, gate, ran))
+    await asyncio.to_thread(started.wait)
+    running.cancel()
+    threading.Timer(0.05, gate.set).start()
+    with pytest.raises(asyncio.CancelledError):
+        await running
+    after_running = list(ran)
+    await asyncio.sleep(0.05)
+    return after_running, ran
+
+
+def _started_then(started: threading.Event, gate: threading.Event, ran: list[str]) -> None:
+    started.set()
+    _wait_then_record(gate, ran, "running")
+
+
+def test_cancelled_run_never_starts_queued_work_and_waits_for_running_work() -> None:
+    """Once a cancelled `run` returns, its work has either not run at all or already finished."""
+    pool = ThreadPool(1)
+    try:
+        after_running, finally_ran = asyncio.run(_cancel_runs(pool))
+    finally:
+        pool.shutdown()
+    assert after_running == ["running"]
+    assert finally_ran == ["running"]
+
+
+def _run_on_own_thread(pool: ThreadPool) -> bool:
+    return asyncio.run(pool.run(pool.in_worker))
+
+
+def test_run_on_a_thread_of_its_own_pool_runs_inline() -> None:
+    """Queued behind itself on a one-thread pool, the work would never start."""
+    pool = ThreadPool(1)
+    try:
+        assert pool.submit(_run_on_own_thread, pool).result(timeout=10) is True
+    finally:
+        pool.shutdown()
 
 
 def test_shutting_down_the_default_pool_raises() -> None:
@@ -403,12 +486,13 @@ def _settle() -> None:
     time.sleep(0.05)
 
 
-def test_async_read_of_a_sync_backend_holds_no_slot_while_it_waits_for_a_thread(
+def test_sync_batch_and_async_read_sharing_one_thread_and_one_slot_both_finish(
     tmp_path: Path,
 ) -> None:
     """One thread, one slot. A sync batch's read is queued on the thread, then an async read of the
-    sync backend is queued behind it. Had the async read taken the slot before its turn on the
-    thread, the batch's read, which runs first, would wait for that slot forever."""
+    sync backend is queued behind it. Neither may wait forever for the other: slots are taken
+    before work goes to the pool, so the batch's read holds the slot while it waits for the thread,
+    and the async read waits for the slot without holding the thread."""
     pool, limiter = ThreadPool(1), Limiter(1)
     store = Store(LocalBackend(tmp_path), context=Context(threads=pool, limits={"local": limiter}))
     store.put("k", b"x")
@@ -429,3 +513,57 @@ def test_async_read_of_a_sync_backend_holds_no_slot_while_it_waits_for_a_thread(
     assert not async_reader.is_alive()
     assert [type(r) for r in batch + single] == [Found, Found]
     assert limiter.in_use == 0
+
+
+class _SlowLocalBackend(LocalBackend):
+    def get(self, path: str, byte_range: ByteRange | None) -> Found | Missing:
+        time.sleep(0.2)
+        return super().get(path, byte_range)
+
+
+async def _burst_and_probe(
+    burst: AsyncStore[LocalBackend], other: AsyncStore[LocalBackend]
+) -> float:
+    reads = [asyncio.ensure_future(burst.get("k")) for _ in range(6)]
+    await asyncio.sleep(0.05)  # the burst is under way
+    start = time.monotonic()
+    assert isinstance(await other.get("k"), Found)
+    waited = time.monotonic() - start
+    await asyncio.gather(*reads)
+    return waited
+
+
+def test_narrowly_limited_burst_leaves_the_pool_to_others(tmp_path: Path) -> None:
+    """Six slow reads through a `limited(1)` view of a sync backend occupy one pool thread, not
+    all of them, so another store on the same pool isn't queued behind the burst."""
+    pool = ThreadPool(2)
+    context = Context(threads=pool)
+    slow = AsyncStore(_SlowLocalBackend(tmp_path / "slow"), context=context)
+    other = AsyncStore(LocalBackend(tmp_path / "other"), context=context)
+    try:
+        slow.as_sync().put("k", b"x")
+        other.as_sync().put("k", b"x")
+        waited = asyncio.run(_burst_and_probe(slow.limited(1), other))
+    finally:
+        pool.shutdown()
+    assert waited < 0.15
+
+
+async def _cancel_write_waiting_for_its_slot(store: AsyncStore[LocalBackend]) -> None:
+    limited = store.limited(1)
+    limiter = limited.context.limiter("local")
+    limiter.acquire()  # held elsewhere, so the write waits for its slot
+    write = asyncio.ensure_future(limited.put("k", b"old"))
+    await asyncio.sleep(0.05)
+    write.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await write
+    limiter.release()
+    await asyncio.sleep(0.05)
+
+
+def test_cancelled_write_of_a_sync_backend_never_lands(tmp_path: Path) -> None:
+    """A write cancelled while it waits for its slot doesn't run later, after the caller moved on."""
+    store = AsyncStore(LocalBackend(tmp_path))
+    asyncio.run(_cancel_write_waiting_for_its_slot(store))
+    assert isinstance(store.as_sync().get("k"), Missing)

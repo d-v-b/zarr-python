@@ -6,16 +6,16 @@ once, for every backend; a backend only sees backend paths. They are also where 
 scheduled and limited: every operation holds a slot of the view's context's limiter for the
 backend's `resource_key`, and blocking work runs on the context's thread pool.
 
-A slot is taken where the work runs. A sync backend's operation called through an `AsyncStore`
-takes its slot on the pool thread that runs it, so no operation ever holds a slot while it waits
-for a thread: pool threads waiting for slots and slot holders waiting for threads can't block each
-other.
+A slot is taken by whoever hands work to the pool, before handing it over, and given back when the
+work finishes: an `AsyncStore` takes it in its task, and a `Store` batch on its calling thread. Pool
+threads never wait for slots, so a narrowly limited burst can't park the threads every other user
+of the pool needs, and a cancelled operation that was still waiting for its slot never runs.
 """
 
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator, Generator
-from typing import TYPE_CHECKING, Final, Generic, Self, TypeVar, TypeVarTuple, cast, final
+from typing import TYPE_CHECKING, Any, Final, Generic, Self, TypeVar, TypeVarTuple, cast, final
 
 from zarr_storage._batch import run_many, run_many_async
 from zarr_storage._buffers import byte_view
@@ -78,12 +78,6 @@ R = TypeVar("R")
 Ts = TypeVarTuple("Ts")
 Q = TypeVar("Q", bound="str | tuple[str, ByteRange | None]")
 """A `get_many` request: a key, or a key and the part of its value to read."""
-
-
-def _limited(limiter: Limiter, fn: Callable[[*Ts], R], *args: *Ts) -> R:
-    """`fn(*args)`, holding a slot of `limiter`, on the calling thread."""
-    with limiter.slot():
-        return fn(*args)
 
 
 def _list_all(fn: Callable[[str], Iterator[T]], directory: str) -> list[T]:
@@ -189,9 +183,20 @@ class _View(Generic[B_co]):
 
     def __reduce__(self) -> tuple[object, ...]:
         return (
-            _restore_store,
-            (type(self), self._backend, self._root, self._read_only, self._context),
+            type(self)._restore,
+            (self._backend, self._root, self._read_only, self._context, self._owner),
         )
+
+    @classmethod
+    def _restore(
+        cls, backend: Backend, root: str, read_only: bool, context: Context, owner: bool
+    ) -> Self:
+        """A store as pickled: a derived view stays derived, so closing it can't close the backend
+        it shares with the restored owner."""
+        # The backend is the one this class was pickled with; pickle can't carry its type.
+        store = cls(cast("Any", backend), root=root, read_only=read_only, context=context)
+        store._owner = owner
+        return store
 
     # ----------------------------------------------------------------- path handling
 
@@ -339,8 +344,11 @@ class Store(_View[B_co]):
     def _run_many(
         self, fn: Callable[[*Ts], R], requests: Sequence[tuple[*Ts]]
     ) -> Iterator[tuple[int, R]]:
-        """`fn` over `requests` on the context's pool, at most the limiter's limit at once."""
-        return run_many(fn, requests, self._context.threads, self._limiter.limit)
+        """`fn` over `requests` on the context's pool, at most the limiter's limit at once, each
+        holding a slot of the limiter."""
+        return run_many(
+            fn, requests, self._context.threads, self._limiter.limit, limiter=self._limiter
+        )
 
     def _streamed(
         self, batch: Sequence[T], results: Iterator[tuple[int, R]]
@@ -513,7 +521,7 @@ class Store(_View[B_co]):
         backend = self._backend
         if isinstance(backend, ReadableMany):
             return self._streamed(batch, backend.get_many(paths, self._context))
-        return self._streamed(batch, self._run_many(self._get, paths))
+        return self._streamed(batch, self._run_many(backend.get, paths))
 
     def get_into_many(
         self: Store[ReadableInto[O]],
@@ -530,7 +538,7 @@ class Store(_View[B_co]):
         if isinstance(backend, ReadableIntoMany):
             many = cast("ReadableIntoMany[O]", backend)
             return self._streamed(batch, many.get_into_many(paths, self._context))
-        return self._streamed(batch, self._run_many(self._get_into, paths))
+        return self._streamed(batch, self._run_many(backend.get_into, paths))
 
     def put_many(
         self: Store[Writable], items: Iterable[tuple[str, Buffer]]
@@ -546,7 +554,7 @@ class Store(_View[B_co]):
         backend = self._backend
         if isinstance(backend, WritableMany):
             return self._finished(keys, backend.put_many(requests, self._context))
-        return self._finished(keys, self._run_many(self._put, requests))
+        return self._finished(keys, self._run_many(backend.put, requests))
 
     def delete_many(
         self: Store[Writable], keys: Iterable[str]
@@ -557,7 +565,7 @@ class Store(_View[B_co]):
         backend = self._backend
         if isinstance(backend, WritableMany):
             return self._finished(batch, backend.delete_many(paths, self._context))
-        return self._finished(batch, self._run_many(self._delete, [(path,) for path in paths]))
+        return self._finished(batch, self._run_many(backend.delete, [(path,) for path in paths]))
 
     # ----------------------------------------------------------------- listing
 
@@ -657,8 +665,14 @@ class AsyncStore(_View[B_co]):
     # ----------------------------------------------------------------- batch plumbing
 
     async def _in_thread(self, fn: Callable[[*Ts], R], *args: *Ts) -> R:
-        """`fn(*args)` on the context's pool, holding a slot taken on the pool thread."""
-        return await self._context.threads.run(_limited, self._limiter, fn, *args)
+        """`fn(*args)` on the context's pool, holding a slot taken here, before the work goes to
+        the pool.
+
+        If the task is cancelled while it waits for the slot or for a thread, `fn` never runs; once
+        `fn` is running, the cancellation waits for it to finish, so the slot covers it throughout.
+        """
+        async with self._slot():
+            return await self._context.threads.run(fn, *args)
 
     async def _streamed(
         self, batch: Sequence[T], results: AsyncIterator[tuple[int, R]]
@@ -972,9 +986,3 @@ def _batch_error(
 async def _relativized(paths: AsyncIterator[str], root: str) -> AsyncIterator[str]:
     async for path in paths:
         yield relativize(path, root)
-
-
-def _restore_store(
-    cls: type[_View[Backend]], backend: Backend, root: str, read_only: bool, context: Context
-) -> _View[Backend]:
-    return cls(backend, root=root, read_only=read_only, context=context)

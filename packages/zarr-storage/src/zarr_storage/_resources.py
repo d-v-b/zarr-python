@@ -23,7 +23,6 @@ import os
 import threading
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-from functools import partial
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, TypeVar, TypeVarTuple
 
@@ -128,10 +127,23 @@ class ThreadPool:
         return self._pool().submit(context.run, fn, *args)
 
     async def run(self, fn: Callable[[*Ts], R], /, *args: *Ts) -> R:
-        """Await `fn(*args)`, run on one of the pool's threads."""
-        context = contextvars.copy_context()
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(self._pool(), partial(context.run, fn, *args))
+        """Await `fn(*args)`, run on one of the pool's threads.
+
+        If the awaiting task is cancelled, work that has not started never runs, and work that has
+        started finishes before the cancellation propagates: once a cancelled `run` returns, the
+        work has no further effect. Called on one of the pool's own threads (an event loop running
+        inside the pool's work), it runs `fn` inline, since waiting there for work queued on the
+        same pool could wait forever.
+        """
+        if self.in_worker():
+            return fn(*args)
+        future = self.submit(fn, *args)
+        try:
+            return await asyncio.wrap_future(future)
+        except asyncio.CancelledError:
+            if not future.cancel():
+                await _finish(future)
+            raise
 
     def shutdown(self, *, wait: bool = True) -> None:
         """Stop the pool's threads; with `wait`, after the work already given them.
@@ -143,6 +155,20 @@ class ThreadPool:
             executor, self._executor = self._executor, None
         if executor is not None:
             executor.shutdown(wait=wait)
+
+
+async def _finish(future: Future[R]) -> None:
+    """Wait until `future`, already running, is done, through any further cancellation."""
+    inner = asyncio.wrap_future(future)
+    while not inner.done():
+        try:
+            await asyncio.shield(inner)
+        except asyncio.CancelledError:
+            continue
+        except BaseException:  # noqa: BLE001 -- the work's own failure; the cancellation propagates
+            break
+    if not inner.cancelled():
+        inner.exception()  # retrieved, so it is not reported as never retrieved
 
 
 class _DefaultThreadPool(ThreadPool):
@@ -290,7 +316,18 @@ class Limiter:
                 return
             waiter = _ThreadWaiter()
             self._waiters.append(waiter)
-        waiter.wait()
+        try:
+            waiter.wait()
+        except BaseException:
+            # Interrupted (KeyboardInterrupt) while waiting: leave the queue, or give back the
+            # slot if it was granted meanwhile, so the slot isn't lost to a waiter that's gone.
+            with self._lock:
+                granted = waiter not in self._waiters
+                if not granted:
+                    self._waiters.remove(waiter)
+            if granted:
+                self.release()
+            raise
 
     async def acquire_async(self) -> None:
         """Take a slot of this limiter alone, waiting without blocking the event loop."""

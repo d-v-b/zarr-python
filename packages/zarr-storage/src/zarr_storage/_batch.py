@@ -2,8 +2,14 @@
 
 Both runners yield `(index, result)` pairs as operations finish, so callers map results back to
 their requests. A runner keeps at most `window` operations in flight. After the first failure it
-starts no new operations, lets the running ones finish (yielding those that succeed), then raises
-an `ExceptionGroup` of every failure. `Store` turns that group into a `BatchError`.
+starts no new operations (on a pool, it cancels those still queued), lets the running ones finish
+(yielding those that succeed), then raises an `ExceptionGroup` of every failure. `Store` turns that
+group into a `BatchError`.
+
+`run_many` holds a slot of its `limiter` for each operation. It takes the slot on the calling
+thread before the operation goes to the pool, and the pool thread gives it back when the operation
+finishes, so pool threads never wait for slots: a narrowly limited batch can't park the threads
+every other user of the pool needs.
 """
 
 from __future__ import annotations
@@ -16,7 +22,7 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Coroutine, Iterator, Sequence
     from concurrent.futures import Future
 
-    from zarr_storage._resources import ThreadPool
+    from zarr_storage._resources import Limiter, Slot, ThreadPool
 
 __all__ = ["run_many", "run_many_async"]
 
@@ -31,23 +37,47 @@ def run_many(
     requests: Sequence[tuple[*Ts]],
     pool: ThreadPool | None = None,
     window: int = 1,
+    limiter: Limiter | None = None,
 ) -> Iterator[tuple[int, R]]:
-    """Call `fn(*request)` for each request: one at a time, or on `pool`, `window` at once.
+    """Call `fn(*request)` for each request: one at a time, or on `pool`, `window` at once, each
+    holding a slot of `limiter` if one is given.
 
     Called from one of `pool`'s own threads, it runs one at a time on that thread: waiting there
     for work queued behind it on the same pool could wait forever.
     """
     if pool is None or pool.in_worker():
-        return _run_serially(fn, requests)
-    return _run_on(pool, fn, requests, window)
+        return _run_serially(fn, requests, limiter)
+    return _run_on(pool, fn, requests, window, limiter)
+
+
+def _take(limiter: Limiter | None) -> Slot | None:
+    """A slot of `limiter`, entered on the calling thread; `None` without a limiter."""
+    if limiter is None:
+        return None
+    slot = limiter.slot()
+    slot.__enter__()
+    return slot
+
+
+def _give_back(slot: Slot | None) -> None:
+    if slot is not None:
+        slot.__exit__(None, None, None)
+
+
+def _holding(slot: Slot | None, fn: Callable[[Unpack[Ts]], R], *args: *Ts) -> R:
+    """`fn(*args)`, then give back `slot`, which the submitting thread took."""
+    try:
+        return fn(*args)
+    finally:
+        _give_back(slot)
 
 
 def _run_serially(
-    fn: Callable[[Unpack[Ts]], R], requests: Sequence[tuple[*Ts]]
+    fn: Callable[[Unpack[Ts]], R], requests: Sequence[tuple[*Ts]], limiter: Limiter | None
 ) -> Iterator[tuple[int, R]]:
     for index, request in enumerate(requests):
         try:
-            result = fn(*request)
+            result = _holding(_take(limiter), fn, *request)
         except Exception as error:  # noqa: BLE001 -- every failure is reported, in the group
             raise ExceptionGroup(_MESSAGE, [error]) from None
         yield index, result
@@ -58,18 +88,25 @@ def _run_on(
     fn: Callable[[Unpack[Ts]], R],
     requests: Sequence[tuple[*Ts]],
     window: int,
+    limiter: Limiter | None,
 ) -> Iterator[tuple[int, R]]:
-    pending: dict[Future[R], int] = {}
+    pending: dict[Future[R], tuple[int, Slot | None]] = {}
     errors: list[Exception] = []
     started = 0
     try:
         while pending or (not errors and started < len(requests)):
             while not errors and started < len(requests) and len(pending) < window:
-                pending[pool.submit(fn, *requests[started])] = started
+                slot = _take(limiter)
+                try:
+                    future = pool.submit(_holding, slot, fn, *requests[started])
+                except BaseException:
+                    _give_back(slot)
+                    raise
+                pending[future] = (started, slot)
                 started += 1
             done, _ = wait(pending, return_when=FIRST_COMPLETED)
             for future in done:
-                index = pending.pop(future)
+                index, _slot = pending.pop(future)
                 error = future.exception()
                 if error is None:
                     yield index, future.result()
@@ -77,11 +114,21 @@ def _run_on(
                     errors.append(error)
                 else:
                     raise error
+            if errors:
+                _cancel_queued(pending)
     finally:
-        for future in pending:
-            future.cancel()
+        _cancel_queued(pending)
     if errors:
         raise ExceptionGroup(_MESSAGE, errors)
+
+
+def _cancel_queued(pending: dict[Future[R], tuple[int, Slot | None]]) -> None:
+    """Cancel the operations in `pending` that haven't started, giving back their slots; those
+    running stay, and give back their own."""
+    for future, (_index, slot) in list(pending.items()):
+        if future.cancel():
+            del pending[future]
+            _give_back(slot)
 
 
 async def run_many_async(

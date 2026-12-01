@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import pickle
 from typing import TYPE_CHECKING
 
 import pytest
@@ -340,3 +341,15 @@ async def _static_surface_checks(
     astore.close()  # pyright: ignore[reportAttributeAccessIssue]
     await AsyncStore(_ReadOnlyBackend({})).get("k")  # a sync backend serves async callers
     await AsyncStore(_ReadOnlyBackend({})).put("k", b"")  # pyright: ignore[reportAttributeAccessIssue]
+
+
+def test_pickled_derived_views_do_not_own_the_backend() -> None:
+    """Pickled together, a store and its views share one restored backend, which only the store
+    closes, as before pickling."""
+    store = Store(MemoryBackend())
+    store2, view2, async2 = pickle.loads(pickle.dumps((store, store / "a", store.as_async())))
+    view2.close()
+    asyncio.run(async2.aclose())
+    assert not store2.backend.closed
+    store2.close()
+    assert store2.backend.closed
