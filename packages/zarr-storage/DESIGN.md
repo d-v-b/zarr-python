@@ -360,6 +360,53 @@ the meaning alone (limits, caching, retries) are context resources.
   cache must be invisible. The state machine adds writes made straight to the backend, which only
   revalidation can catch.
 
+## Memory-mapped reads and range writes
+
+Planned; not built yet. Both are new capabilities, so nothing existing changes. Neither is a
+keyword on an existing method or backend, because each changes a contract, not just speed.
+
+**Memory-mapped reads.** `LocalBackend` never changes a file in place: a write stages a new file
+and renames it over the old name, and a delete unlinks. So a mapping of a key's file is a snapshot
+of one generation. A later write gives the name a new inode while the mapping keeps the old one, a
+delete leaves the inode alive while it is mapped, and the generation, taken by `fstat` on the mapped
+descriptor, names exactly the mapped bytes.
+
+- A sync capability `Mappable` with `map(path) -> Mapped | Missing`. `Mapped` is a frozen result
+  holding `value` (a `memoryview` over the mapping), `generation` and `read_at`, with `close()` and
+  `with` to release the mapping when the caller is done. `Store.map(key)` exists only on
+  `Store[Mappable]`; `AsyncStore.map` makes the mapping on the context's pool.
+- It is not what `get` returns, because a mapped view does its I/O later, when pages are touched,
+  on whatever thread touches them: through `AsyncStore`, that would be the event loop's thread,
+  while decoding. A mapping also holds a descriptor and address space for as long as anyone holds
+  the view. The method's name says both.
+- No fallback to a whole read: that changes when I/O happens and adds a copy, which is a change of
+  behavior, not only of speed (see the fallback rule under Operations).
+- Where it pays: uncompressed chunks viewed without a copy (`numpy.frombuffer`), and several
+  ranges of a large shard sliced from one mapping. For small values a read is faster, and an empty
+  file can't be mapped.
+- Not on Windows, where a mapped file can't be replaced or deleted: one reader holding a mapping
+  would make every write of that key fail.
+
+**Range writes.** Writing part of a value has two designs with different guarantees.
+
+- **Copy-on-write** (planned): a `WritableRange` capability with `put_range(key, offset, value)`
+  that copies the value into staging, patches the range, and renames into place under the
+  directory's lock, as `put` does, with `if_match` variants as for `put`. Atomic replacement, unique
+  generations, mapped snapshots and single-generation `get_ranges` all still hold. The copy costs
+  the whole value, except where the filesystem clones files: then the copy shares the original's
+  blocks, and only the blocks the patch touches are written. APFS (`clonefile`) and Btrfs, XFS and
+  bcachefs (`FICLONE`) clone; ext4 and NTFS don't, and there the copy is a full copy.
+- **In place** (not planned): `pwrite` into the existing file. Fast, but it weakens what other
+  operations of the same backend promise: readers can see a torn value, `get_ranges` can return
+  parts from different moments under one generation, and a mapped reader sees bytes change under
+  it. Such writes would still have to hold the directory's lock and stamp a new mtime, or
+  conditional operations would compare equal generations of different bytes. Because the contract
+  changes for the whole store, this would be a separate backend type with its own documented
+  guarantees, not a method of `LocalBackend`, and only if a use case needs it: rewriting one inner
+  chunk of a large shard is the likely one, and clones make copy-on-write cheap there.
+- Object stores can't write part of a value (S3 has no partial PUT), so `WritableRange` is a local
+  capability, and calling `put_range` on a store over obstore is a type error.
+
 ## Configuration
 
 No global configuration. Every knob is a constructor parameter with its default in the signature;
