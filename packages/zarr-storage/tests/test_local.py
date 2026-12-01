@@ -396,6 +396,15 @@ def test_fifo_is_not_a_key(tmp_path: Path) -> None:
         store.put("fifo/k", b"x")
 
 
+def test_missing_parent_directory_is_not_a_conflict(tmp_path: Path) -> None:
+    """A directory a concurrent `delete_dir` removed is one a write recreates, not a key in the way;
+    only names that exist and aren't directories, or dangling symlinks, are."""
+    backend = LocalBackend(tmp_path)
+    assert not backend._has_key_parent(tmp_path / "gone" / "deeper" / "k")
+    (tmp_path / "file").write_bytes(b"x")
+    assert backend._has_key_parent(tmp_path / "file" / "deeper" / "k")
+
+
 @pytest.mark.parametrize("path", ["/etc/passwd", "../x", "a/../../x"])
 def test_backend_path_outside_the_root_raises(tmp_path: Path, path: str) -> None:
     """The backend is public; it refuses paths `Store` would never hand it."""

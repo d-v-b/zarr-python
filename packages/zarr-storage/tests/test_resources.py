@@ -12,12 +12,24 @@ from typing import TYPE_CHECKING
 import pytest
 from obstore.store import MemoryStore
 
-from zarr_storage import AsyncStore, Context, Found, Limiter, Missing, Store, ThreadPool
+from zarr_storage import (
+    AsyncStore,
+    Context,
+    Found,
+    FoundRanges,
+    Generation,
+    Limiter,
+    Missing,
+    ObjectMetadata,
+    Store,
+    ThreadPool,
+    Unchanged,
+)
 from zarr_storage._resources import _ThreadWaiter, default_limiter
 from zarr_storage.backends import LocalBackend, MemoryBackend, ObjectStoreBackend
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
     from pathlib import Path
 
     from zarr_storage import ByteRange
@@ -516,3 +528,50 @@ def test_cancelled_write_of_a_sync_backend_never_lands(tmp_path: Path) -> None:
     store = AsyncStore(LocalBackend(tmp_path))
     asyncio.run(_cancel_write_waiting_for_its_slot(store))
     assert isinstance(store.as_sync().get("k"), Missing)
+
+
+class _AsyncReadsSyncWrites(LocalBackend):
+    """A backend whose reads are natively async (and slow) while its writes are sync."""
+
+    async def get_async(self, path: str, byte_range: ByteRange | None) -> Found | Missing:
+        await asyncio.sleep(0.1)
+        return self.get(path, byte_range)
+
+    async def get_if_changed_async(
+        self, path: str, generation: Generation, byte_range: ByteRange | None
+    ) -> Found | Missing | Unchanged:
+        return self.get_if_changed(path, generation, byte_range)
+
+    async def get_ranges_async(
+        self, path: str, ranges: Sequence[ByteRange]
+    ) -> FoundRanges | Missing:
+        return self.get_ranges(path, ranges)
+
+    async def head_async(self, path: str) -> ObjectMetadata | Missing:
+        return self.head(path)
+
+
+async def _write_after(store: AsyncStore[_AsyncReadsSyncWrites]) -> object:
+    await asyncio.sleep(0.02)  # the read holds the only slot by now
+    return await store.put("k", b"2")
+
+
+async def _read_and_write(store: AsyncStore[_AsyncReadsSyncWrites]) -> list[object]:
+    return list(await asyncio.gather(store.get("k"), _write_after(store)))
+
+
+def _loop_on_this_thread(store: AsyncStore[_AsyncReadsSyncWrites]) -> list[object]:
+    return asyncio.run(_read_and_write(store))
+
+
+def test_event_loop_on_a_pool_thread_waits_for_slots_without_blocking(tmp_path: Path) -> None:
+    """On a loop running inside the pool's work, a sync operation waits for its slot as a task:
+    blocking the loop's thread would stop the task holding the slot from ever giving it back."""
+    pool = ThreadPool(2)
+    store = AsyncStore(_AsyncReadsSyncWrites(tmp_path), context=Context(threads=pool)).limited(1)
+    store.as_sync().put("k", b"1")
+    try:
+        results = pool.submit(_loop_on_this_thread, store).result(timeout=10)
+    finally:
+        pool.shutdown(wait=False)
+    assert [type(r).__name__ for r in results] == ["Found", "Written"]

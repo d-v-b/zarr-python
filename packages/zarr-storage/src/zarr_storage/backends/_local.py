@@ -732,10 +732,16 @@ class LocalBackend:
         directory: a key, a special file, or a dangling symlink."""
         parent = file.parent
         while parent != self._root:
-            if (parent.exists() and not parent.is_dir()) or (
-                _is_link(parent) and not parent.exists()
-            ):
-                return True
+            try:
+                st = os.stat(parent)  # one stat: a concurrent delete_dir can't split the answer
+            except FileNotFoundError:
+                if _is_link(parent):
+                    return True  # a dangling symlink
+            except NotADirectoryError:
+                pass  # a name above it is not a directory; checked next
+            else:
+                if not stat.S_ISDIR(st.st_mode):
+                    return True
             parent = parent.parent
         return False
 

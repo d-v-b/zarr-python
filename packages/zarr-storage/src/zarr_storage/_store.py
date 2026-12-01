@@ -680,8 +680,14 @@ class AsyncStore(_View[B_co]):
     async def _in_thread(self, fn: Callable[[*Ts], R], *args: *Ts) -> R:
         """`fn(*args)` on the context's pool, holding a slot taken on the pool thread.
 
-        If the task is cancelled before the operation takes its slot, the operation never runs.
+        If the cancellation reaches the operation before its slot does, the operation never runs.
+        On one of the pool's own threads (an event loop running inside the pool's work), the slot
+        is taken here, without blocking the loop, and `fn` runs inline: blocking the loop's thread
+        for a slot could wait for a task on that same loop to give one back.
         """
+        if self._context.threads.in_worker():
+            async with self._slot():
+                return fn(*args)
         abandoned = threading.Event()
         try:
             return await self._context.threads.run(_limited, self._limiter, abandoned, fn, *args)

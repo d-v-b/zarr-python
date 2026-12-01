@@ -266,8 +266,8 @@ object-store requests by wrapping the store in object_store's `LimitStore` and s
   draft that took slots before handing work to the pool deadlocked once a pool thread itself
   needed a slot: a sync `Store` used on a pool thread, or a backend that delegates to a `Store`.)
 - **Cancellation**: an `AsyncStore` operation cancelled before it starts, or while its pool thread
-  waits for its slot, never runs. One already running finishes on its thread, as with
-  `run_in_executor`.
+  waits for its slot, never runs, provided the cancellation reaches it before the slot does. One
+  already running finishes on its thread, as with `run_in_executor`.
 - `limiter.slot()` is a sync or async context manager, and a slot is not re-entrant, as with a lock:
   stores take exactly one slot per operation, and never call each other while holding one. An
   earlier draft made slots re-entrant through a context variable; that leaked into every task and
@@ -367,6 +367,10 @@ resources are passed in a store's context.
 - Windows rules are implemented and unit-tested, not yet run on Windows. There, `delete_dir` walks
   by path, so a directory swapped for a junction or symlink mid-walk can still be followed.
 - Listings hold no slot of the context's limiter.
+- `delete_dir` holds two descriptors per directory level while it walks (the directory and its
+  lock), so a tree about 125 levels deep exhausts macOS's default limit of 256.
+- A derived view pickled without its owner restores as a view whose backend copy nothing owns;
+  `view.backend.close()` closes it.
 - A burst through a narrowly limited view of a sync backend (`limited(1)`) can occupy every thread
   of a shared pool, each waiting for that view's slot, so other stores on the pool wait behind the
   burst. That is the cost of taking slots on pool threads (above); a pool per limiter, or slot-aware
