@@ -254,6 +254,7 @@ def _minio(bucket: str) -> Store[ObjectStoreBackend]:
         (_endpoint("http://[::1]:9000"), _endpoint("http://[::1:9000]"), False),
         (_http("https://h/a//b"), _http("https://h/a/b"), True),
         (_http("https://h/a%20b"), _http("https://h/") / "a b", True),
+        (_http("https://h/a%00b"), _http("https://h/a"), False),
     ],
 )
 def test_object_store_locations(

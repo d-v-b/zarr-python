@@ -135,9 +135,10 @@ def _url_parts(url: str) -> tuple[str, str, str]:
 
 def _url_path(path: str) -> str:
     """A URL path as a normalized directory: decoded, without empty or `.` segments, and with
-    `..` applied."""
+    `..` applied. A segment that decodes to a NUL, which no key holds, stays encoded."""
     segments: list[str] = []
-    for segment in unquote(path).split("/"):
+    decoded = "/".join(raw if "\x00" in unquote(raw) else unquote(raw) for raw in path.split("/"))
+    for segment in decoded.split("/"):
         if segment in ("", "."):
             continue
         if segment == "..":
