@@ -31,16 +31,16 @@ types, one per outcome, so a `match` handles each:
 from zarr_storage import Found, Missing, Store
 from zarr_storage.backends import MemoryBackend
 
-with Store(MemoryBackend()) as store:
-    store.put("data/a", b"hello")
-    match store.get("data/a"):
-        case Found(value=value):
-            print(bytes(value))  # b'hello'
-        case Missing():
-            print("absent")
+store = Store(MemoryBackend())
+store.put("data/a", b"hello")
+match store.get("data/a"):
+    case Found(value=value):
+        print(bytes(value))  # b'hello'
+    case Missing():
+        print("absent")
 
-    sub = store / "data"         # a view on the same backend
-    print(list(sub.list()))      # ['a']
+sub = store / "data"         # a view on the same backend
+print(list(sub.list()))      # ['a']
 ```
 
 Conditional operations are separate methods that report a refusal instead of
@@ -60,6 +60,9 @@ astore = store.as_async()
 await astore.put("x", b"1")
 print(await astore.get("x"))
 ```
+
+The store that was constructed owns its backend: `store.close()` (or a `with`
+block) closes it, and closing a view such as `sub` or `astore` does nothing.
 
 ## Where to go next
 

@@ -195,11 +195,15 @@ goes. Deletes, and writes whose precondition fails, can leave directories behind
 every concurrent write). A later write of a key with such a directory's name reclaims it with
 `rmdir`, only if no key lies under it, so a reclaim can never remove a key; otherwise the write
 raises `KeyConflictError`, whatever its preconditions. A symlink to a file in a key's place is that
-key's file. The tree that listings and `delete_dir` walk stops at a symlink to a directory, since
-what lies beyond one may lie outside the root: listings leave such a link out, return nothing for a
-directory reached through one, and `delete_dir` deletes nothing through one. Single-key operations
-go through it, as the filesystem resolves the path. Dangling symlinks and special files are not
-keys. Each write stamps its file with a nanosecond mtime unique within the process, because
+key's file. The tree that listings and `delete_dir` walk stops at a symlink to a directory (or a
+Windows junction), since what lies beyond one may lie outside the root: listings leave such a link
+out and return nothing for a directory reached through one, and `delete_dir` deletes nothing
+through one. Where the platform allows (`dir_fd`; not Windows), `delete_dir` walks by file
+descriptor, opening each directory relative to its parent and never through a symlink, as
+`shutil.rmtree` does, so a directory swapped for a symlink mid-walk is unlinked as a link, never
+followed. Single-key operations go through a symlinked directory, as the filesystem resolves the
+path. Dangling symlinks and special files (a FIFO, a device) are not keys: they read as absent,
+and are never opened in a way that blocks. Each write stamps its file with a nanosecond mtime unique within the process, because
 filesystems such as ext4 reuse inodes at once and advance mtimes only per clock tick; on a
 filesystem that rounds file times, `put_if_match` and `delete_if_match` raise
 `UnsupportedOperationError`.
@@ -360,7 +364,8 @@ resources are passed in a store's context.
 
 - Durability: no backend syncs to disk; a `sync` option on `LocalBackend` would.
 - Staged files left by a crash are never read but are never removed either.
-- Windows rules are implemented and unit-tested, not yet run on Windows.
+- Windows rules are implemented and unit-tested, not yet run on Windows. There, `delete_dir` walks
+  by path, so a directory swapped for a junction or symlink mid-walk can still be followed.
 - Listings hold no slot of the context's limiter.
 - A burst through a narrowly limited view of a sync backend (`limited(1)`) can occupy every thread
   of a shared pool, each waiting for that view's slot, so other stores on the pool wait behind the

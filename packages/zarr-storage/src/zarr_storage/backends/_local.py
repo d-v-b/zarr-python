@@ -21,6 +21,7 @@ from zarr_storage._errors import (
     KeyConflictError,
     UnsupportedOperationError,
 )
+from zarr_storage._keys import check_key
 from zarr_storage._types import (
     Copied,
     Deleted,
@@ -68,6 +69,26 @@ _WINDOWS_DEVICE_NAMES = frozenset(
 )
 _WINDOWS_FORBIDDEN_CHARACTERS = frozenset('<>:"\\|?*') | frozenset(chr(i) for i in range(32))
 
+_FD_WALK = (
+    os.open in os.supports_dir_fd
+    and os.unlink in os.supports_dir_fd
+    and os.rmdir in os.supports_dir_fd
+    and os.scandir in os.supports_fd
+    and hasattr(os, "O_NOFOLLOW")
+    and hasattr(os, "O_DIRECTORY")
+)
+"""Whether `delete_dir` can walk by file descriptor, so a directory swapped for a symlink while it
+walks is never followed (as `shutil.rmtree` does where it can). Not on Windows."""
+
+_DIRECTORY_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+"""Open a directory itself, refusing a symlink in its place."""
+
+_NOT_A_DIRECTORY_HERE = (errno.ENOTDIR, errno.ELOOP)
+"""What opening a name with `_DIRECTORY_FLAGS` reports when the name is a file or a symlink."""
+
+_IO_REPARSE_TAG_MOUNT_POINT = 0xA0000003
+"""The reparse tag of a Windows directory junction, which `is_symlink` doesn't report."""
+
 R = TypeVar("R")
 T = TypeVar("T")
 
@@ -80,6 +101,8 @@ class _State(TypedDict):
 class _Retry(Exception):
     """A concurrent `delete_dir` removed a directory a write was using; start the write over."""
 
+
+_NONBLOCK = getattr(os, "O_NONBLOCK", 0)
 
 _TRANSIENT_ERRNOS = (errno.ENOENT, errno.EINVAL)
 """What creating a file in, or renaming into, a directory being removed reports.
@@ -168,15 +191,30 @@ def _key_errors(path: str) -> Generator[None, None, None]:
 
 
 def _open_key(file: Path) -> BufferedReader | None:
-    """The file at `file` opened for reading, or `None` if it is absent or is a directory."""
+    """The file at `file` opened for reading, or `None` if it is absent or is not a regular file.
+
+    Opened without blocking, so a FIFO in a key's place reads as absent instead of waiting for a
+    writer, as `head` and listings already treat it.
+    """
     try:
-        return open(file, "rb")
+        fd = os.open(file, os.O_RDONLY | _NONBLOCK | getattr(os, "O_BINARY", 0))
     except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
         return None
     except PermissionError:
         # Windows refuses to open a directory with PermissionError.
         if file.is_dir():
             return None
+        raise
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            return None
+        if _NONBLOCK:
+            os.set_blocking(fd, True)
+        return open(fd, "rb")
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.close(fd)
         raise
 
 
@@ -206,7 +244,7 @@ def _stat_key(file: Path) -> os.stat_result | None:
 
 
 @contextlib.contextmanager
-def _directory_lock(directory: Path) -> Generator[None, None, None]:
+def _directory_lock(directory: Path, *, dir_fd: int | None = None) -> Generator[None, None, None]:
     """Hold the exclusive lock of one directory.
 
     Every write and delete of a key holds the lock of the key's directory while it checks
@@ -216,12 +254,14 @@ def _directory_lock(directory: Path) -> Generator[None, None, None]:
 
     Locks are taken ancestor before descendant, never the other way, so they can't deadlock.
 
+    With `dir_fd`, the directory is the one open as `dir_fd`, and `directory` is ignored.
+
     Raises `_Retry` if the directory is being removed.
     """
-    lock_path = directory / _LOCK_NAME
+    lock_path = directory / _LOCK_NAME if dir_fd is None else _LOCK_NAME
     while True:
         try:
-            fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o644)
+            fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o644, dir_fd=dir_fd)
         except NotADirectoryError as e:
             # The directory was removed and a key of the same name written in its place.
             raise _Retry from e
@@ -233,7 +273,7 @@ def _directory_lock(directory: Path) -> Generator[None, None, None]:
             _lock(fd)
             held = os.fstat(fd)
             try:
-                current = os.stat(lock_path)
+                current = os.stat(lock_path, dir_fd=dir_fd)
             except (FileNotFoundError, NotADirectoryError):
                 current = None
             if current is not None and (current.st_dev, current.st_ino) == (
@@ -330,8 +370,67 @@ def _reclaim(directory: Path) -> bool:
     return False
 
 
+def _remove_tree_at(fd: int, parent_fd: int | None, name: str) -> None:
+    """`_remove_tree` of the directory open as `fd`, walking by file descriptor.
+
+    Each subdirectory is opened relative to its parent's descriptor and never through a symlink, so
+    a directory replaced by a symlink while the walk runs is unlinked as a link, never followed.
+    With `parent_fd`, the directory, named `name` in the parent, is removed too.
+    """
+    try:
+        with _directory_lock(Path(), dir_fd=fd):
+            with os.scandir(fd) as entries:
+                children = [
+                    (e.name, e.is_dir(follow_symlinks=False))
+                    for e in entries
+                    if e.name != _LOCK_NAME
+                ]
+            for child, is_directory in children:
+                if _is_reserved(child):
+                    # Below the root, this is a nested backend's staging directory; at the root,
+                    # it is this backend's own and stays.
+                    if parent_fd is not None:
+                        shutil.rmtree(child, dir_fd=fd, ignore_errors=True)
+                    continue
+                if is_directory:
+                    _remove_subtree(fd, child)
+                else:
+                    with contextlib.suppress(FileNotFoundError):
+                        os.unlink(child, dir_fd=fd)
+            if parent_fd is not None:
+                os.unlink(_LOCK_NAME, dir_fd=fd)
+                try:
+                    os.rmdir(name, dir_fd=parent_fd)
+                except OSError as e:
+                    if e.errno not in (errno.ENOTEMPTY, errno.ENOENT, errno.ENOTDIR):
+                        raise
+    except (_Retry, FileNotFoundError, NotADirectoryError):
+        return  # The directory is already gone.
+
+
+def _remove_subtree(parent_fd: int, name: str) -> None:
+    """Remove the directory `name` in the directory open as `parent_fd`, by descriptor."""
+    try:
+        fd = os.open(name, _DIRECTORY_FLAGS, dir_fd=parent_fd)
+    except FileNotFoundError:
+        return
+    except OSError as e:
+        if e.errno not in _NOT_A_DIRECTORY_HERE:
+            raise
+        # Replaced by a key or a symlink since the scan: remove the name, never what it points at.
+        with contextlib.suppress(FileNotFoundError, IsADirectoryError, PermissionError):
+            os.unlink(name, dir_fd=parent_fd)
+        return
+    try:
+        _remove_tree_at(fd, parent_fd, name)
+    finally:
+        os.close(fd)
+
+
 def _remove_tree(directory: Path, *, remove_self: bool) -> None:
     """Delete every key under `directory`, and its subdirectories, each under its own lock.
+
+    Walks by path, for platforms without `dir_fd` (Windows); `_remove_tree_at` is used elsewhere.
 
     The directory's lock is held while its children are removed, and a child's lock is taken while
     the parent's is held (ancestor before descendant), so a writer holding a directory's lock always
@@ -343,12 +442,17 @@ def _remove_tree(directory: Path, *, remove_self: bool) -> None:
             with os.scandir(directory) as entries:
                 children = [e for e in entries if e.name != _LOCK_NAME]
             for entry in children:
-                if entry.name.endswith(RESERVED_SUFFIX):
+                if _is_reserved(entry.name):
                     # Below the root, this is a nested backend's staging directory; at the root,
                     # it is this backend's own and stays.
                     if remove_self:
                         shutil.rmtree(entry.path, ignore_errors=True)
                     continue
+                if _is_link_entry(entry):
+                    if not entry.is_dir(follow_symlinks=False):
+                        with contextlib.suppress(FileNotFoundError):
+                            os.unlink(entry.path)  # the link, never what it points at
+                    continue  # a junction: left alone
                 if entry.is_dir(follow_symlinks=False):
                     _remove_tree(Path(entry.path), remove_self=True)
                 else:
@@ -453,12 +557,17 @@ class LocalBackend:
     # --- paths
 
     def _file(self, path: str) -> Path:
+        # Backend paths follow the key grammar (`Store` joins its root to a checked key); checked
+        # again here because the backend is public, and an absolute path or `..` would leave the
+        # root.
+        check_key(path)
         _check_segments(path)
         return self._root / path
 
     def _directory(self, directory: str) -> Path:
         if directory == "":
             return self._root
+        check_key(directory)
         _check_segments(directory)
         return self._root / directory
 
@@ -619,11 +728,13 @@ class LocalBackend:
         return temp, staged
 
     def _has_key_parent(self, file: Path) -> bool:
-        """Whether a directory between the root and `file` is a regular file (a key), or a
-        dangling symlink, which no write can turn into a directory."""
+        """Whether a name between the root and `file` is something no write can turn into a
+        directory: a key, a special file, or a dangling symlink."""
         parent = file.parent
         while parent != self._root:
-            if _stat_key(parent) is not None or (parent.is_symlink() and not parent.exists()):
+            if (parent.exists() and not parent.is_dir()) or (
+                _is_link(parent) and not parent.exists()
+            ):
                 return True
             parent = parent.parent
         return False
@@ -645,8 +756,8 @@ class LocalBackend:
         except (FileExistsError, NotADirectoryError) as e:
             if self._has_key_parent(file):
                 raise KeyConflictError(
-                    f"A parent of {path!r} is a key (or a dangling symlink), so it can't also be "
-                    "a directory."
+                    f"A parent of {path!r} is a key (or a special file or dangling symlink), so it "
+                    "can't also be a directory."
                 ) from e
             # `mkdir` saw the directory, then a concurrent delete removed it before `mkdir` checked
             # that it was one.
@@ -688,10 +799,39 @@ class LocalBackend:
     def delete_dir(self, directory: str) -> None:
         target = self._directory(directory)
         with _key_errors(directory):
-            if target == self._root:
+            if _FD_WALK:
+                self._delete_dir_by_fd(directory)
+            elif target == self._root:
                 _remove_tree(self._root, remove_self=False)
             elif not self._through_symlink(target) and target.is_dir():
                 _remove_tree(target, remove_self=True)
+
+    def _delete_dir_by_fd(self, directory: str) -> None:
+        """`delete_dir`, opening each directory from the root down relative to its parent and never
+        through a symlink, so no swap of a directory for a symlink can lead it outside the root."""
+        try:
+            fd = os.open(self._root, os.O_RDONLY | os.O_DIRECTORY)
+        except (FileNotFoundError, NotADirectoryError):
+            return
+        parent: int | None = None
+        try:
+            for segment in directory.split("/") if directory else []:
+                try:
+                    child = os.open(segment, _DIRECTORY_FLAGS, dir_fd=fd)
+                except FileNotFoundError:
+                    return
+                except OSError as e:
+                    if e.errno in _NOT_A_DIRECTORY_HERE:
+                        return  # a key or a symlink: no directory to delete
+                    raise
+                if parent is not None:
+                    os.close(parent)
+                parent, fd = fd, child
+            _remove_tree_at(fd, parent, directory.rsplit("/", 1)[-1])
+        finally:
+            os.close(fd)
+            if parent is not None:
+                os.close(parent)
 
     def _through_symlink(self, target: Path) -> bool:
         """Whether `target`, or a directory between the root and it, is a symlink.
@@ -699,8 +839,8 @@ class LocalBackend:
         The tree that listings and `delete_dir` walk stops at a symlink to a directory: what lies
         beyond one may lie outside the root, and deleting it could delete data no key names.
         """
-        while target != self._root:
-            if target.is_symlink():
+        while target != self._root and target != target.parent:
+            if _is_link(target):
                 return True
             target = target.parent
         return False
@@ -733,7 +873,7 @@ def _walk(directory: Path, prefix: str) -> Iterator[str]:
     except (FileNotFoundError, NotADirectoryError):
         return
     for entry in entries:
-        if _is_reserved(entry.name):
+        if _is_reserved(entry.name) or _is_junction_entry(entry):
             continue
         if entry.is_dir(follow_symlinks=False):
             yield from _walk(Path(entry.path), f"{prefix}{entry.name}/")
@@ -743,12 +883,41 @@ def _walk(directory: Path, prefix: str) -> Iterator[str]:
 
 def _classify(entries: list[os.DirEntry[str]]) -> Iterator[ListItem]:
     for entry in entries:
-        if _is_reserved(entry.name):
+        if _is_reserved(entry.name) or _is_junction_entry(entry):
             continue
         if entry.is_dir(follow_symlinks=False):
             yield Prefix(entry.name)
         elif _is_key_file(entry):
             yield Key(entry.name)
+
+
+def _is_link(path: Path) -> bool:
+    """Whether `path` is a symlink, or a Windows directory junction."""
+    try:
+        st = path.lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return stat.S_ISLNK(st.st_mode) or _reparse_tag(st) == _IO_REPARSE_TAG_MOUNT_POINT
+
+
+def _is_junction_entry(entry: os.DirEntry[str]) -> bool:
+    """Whether `entry` is a Windows directory junction, which `is_dir(follow_symlinks=False)`
+    reports as a directory. Never on other platforms, where checking would cost a `stat`."""
+    if not _WINDOWS:
+        return False
+    try:
+        return _reparse_tag(entry.stat(follow_symlinks=False)) == _IO_REPARSE_TAG_MOUNT_POINT
+    except OSError:
+        return False
+
+
+def _is_link_entry(entry: os.DirEntry[str]) -> bool:
+    return entry.is_symlink() or _is_junction_entry(entry)
+
+
+def _reparse_tag(st: os.stat_result) -> int:
+    tag: int = getattr(st, "st_reparse_tag", 0)
+    return tag
 
 
 def _is_key_file(entry: os.DirEntry[str]) -> bool:

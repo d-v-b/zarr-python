@@ -3,8 +3,10 @@ from __future__ import annotations
 import errno
 import multiprocessing
 import os
+import shutil
 import threading
 import time
+from functools import partial
 from typing import TYPE_CHECKING
 
 import pytest
@@ -15,13 +17,14 @@ from zarr_storage import (
     InvalidKeyError,
     Key,
     KeyConflictError,
+    Missing,
     Prefix,
     Rejected,
     Store,
     UnsupportedOperationError,
     Written,
 )
-from zarr_storage.backends import LocalBackend
+from zarr_storage.backends import LocalBackend, _local
 from zarr_storage.backends._local import RESERVED_SUFFIX, _directory_lock, segment_problem
 from zarr_storage.testing import (
     ConditionalDeleteSuite,
@@ -350,6 +353,57 @@ def test_symlinked_directory_is_outside_the_tree_listings_and_delete_dir_walk(
     store.delete_dir("link/sub")
     store.delete_dir("link")
     assert (outside / "sub" / "keep").exists()
+
+
+def _swap_then_remove(
+    remove: Callable[[int, str], None], directory: Path, target: Path, parent_fd: int, name: str
+) -> None:
+    """`_remove_subtree`, after swapping `directory` for a symlink to `target` when it comes up."""
+    if name == directory.name:
+        shutil.rmtree(directory)
+        directory.symlink_to(target)
+    remove(parent_fd, name)
+
+
+@pytest.mark.skipif(not _local._FD_WALK, reason="walks by path where there is no dir_fd")
+def test_delete_dir_never_follows_a_directory_swapped_for_a_symlink_mid_walk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whoever can write the root can swap a directory for a symlink after `delete_dir` scanned its
+    parent; the walk removes the link, never what it points at."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep").write_bytes(b"x")
+    root = tmp_path / "root"
+    store = Store(LocalBackend(root))
+    store.put("e/sub/k", b"x")
+    swap = partial(_swap_then_remove, _local._remove_subtree, root / "e" / "sub", outside)
+    monkeypatch.setattr(_local, "_remove_subtree", swap)
+    store.delete_dir("e")
+    assert (outside / "keep").exists()
+    assert not (root / "e").exists()
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs FIFOs")
+def test_fifo_is_not_a_key(tmp_path: Path) -> None:
+    """A FIFO in a key's place reads as absent instead of blocking for a writer, and no write can
+    make it a directory."""
+    store = Store(LocalBackend(tmp_path))
+    os.mkfifo(tmp_path / "fifo")
+    assert isinstance(store.get("fifo"), Missing)
+    assert list(store.list()) == []
+    with pytest.raises(KeyConflictError):
+        store.put("fifo/k", b"x")
+
+
+@pytest.mark.parametrize("path", ["/etc/passwd", "../x", "a/../../x"])
+def test_backend_path_outside_the_root_raises(tmp_path: Path, path: str) -> None:
+    """The backend is public; it refuses paths `Store` would never hand it."""
+    backend = LocalBackend(tmp_path / "root")
+    with pytest.raises(InvalidKeyError):
+        backend.get(path, None)
+    with pytest.raises(InvalidKeyError):
+        backend.delete_dir(path)
 
 
 def test_symlink_to_a_file_is_a_key(tmp_path: Path) -> None:
