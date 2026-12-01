@@ -17,7 +17,7 @@ test *args:
 # pyproject.toml. CI's matrix is written out in its workflow, so a change to
 # the declared range is made there too.
 # uv fetches an interpreter it does not have. A difference in how a version
-# materialises annotations or resolves a stub shows up here, not only in CI.
+# materializes annotations or resolves a stub shows up here, not only in CI.
 # Run the test suite on the oldest and newest supported interpreters
 test-versions *args:
     #!/usr/bin/env bash
@@ -52,8 +52,35 @@ typecheck:
     uv run --python 3.11 --group test --with pyright pyright
 
 # Run everything CI runs for this package, on both ends of the version range
-check: lint typecheck test-versions
+check: lint typecheck test-versions docs-check
 
 # Preview the changelog that the next release would generate
 changelog-draft:
     uvx towncrier build --draft --version Unreleased
+
+# Build this package's documentation site, warnings as errors
+docs-check:
+    env DISABLE_MKDOCS_2_WARNING=true uv run --group docs mkdocs build --strict
+
+# With no argument, uses port 8000 if free, otherwise an ephemeral free port;
+# an explicitly requested port is used as-is so a conflict fails loudly.
+# Serve this package's documentation site
+docs-serve port="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    port="{{ port }}"
+    if [ -z "$port" ]; then
+        port=$(uv run --group docs python -c '
+    import socket
+    s = socket.socket()
+    try:
+        s.bind(("127.0.0.1", 8000))
+    except OSError:
+        s.close()
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+    print(s.getsockname()[1])
+    s.close()
+    ')
+    fi
+    exec env DISABLE_MKDOCS_2_WARNING=true uv run --group docs mkdocs serve -a "localhost:$port"

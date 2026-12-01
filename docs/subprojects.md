@@ -32,6 +32,18 @@ without taking on `zarr` as a dependency.
     pip install zarr-indexing
     ```
 
+- [:material-database:{ .lg .middle } __zarr-storage__](https://zarr.readthedocs.io/projects/zarr-storage/)
+
+    ---
+
+    A Zarr-agnostic key-value storage layer: sync and async stores over
+    memory, local-filesystem and object-store backends, with conditional
+    writes, byte-range reads, batches and a conformance suite for backends.
+
+    ```bash
+    pip install zarr-storage
+    ```
+
 - [:material-server:{ .lg .middle } __zarr-http-server__](https://zarr.readthedocs.io/projects/zarr-http-server/)
 
     ---

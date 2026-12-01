@@ -7,6 +7,8 @@ paths; the stores validate keys, apply their root, enforce read-only access, sch
 operations with the resources of their `Context`, and are the only objects most callers need.
 """
 
+from importlib.metadata import version
+
 from zarr_storage._errors import (
     BatchError,
     InvalidByteRangeError,
@@ -62,6 +64,8 @@ from zarr_storage._types import (
     Written,
 )
 
+__version__ = version("zarr-storage")
+
 __all__ = [
     "AsyncStore",
     "Backend",
@@ -114,4 +118,5 @@ __all__ = [
     "WritableMany",
     "WritableManyAsync",
     "Written",
+    "__version__",
 ]
