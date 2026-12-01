@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import pickle
 from typing import TYPE_CHECKING
 
 import obstore
@@ -249,6 +250,10 @@ def _minio(bucket: str) -> Store[ObjectStoreBackend]:
         (_http("https://example.com/d"), _http("https://example.com/e"), False),
         (_http("https://example.com/d"), _http("https://example.org/d"), False),
         (_endpoint("http://localhost:9000"), _endpoint("http://localhost:9000/"), True),
+        (_endpoint("http://h:80"), _endpoint("http://h"), True),
+        (_endpoint("http://[::1]:9000"), _endpoint("http://[::1:9000]"), False),
+        (_http("https://h/a//b"), _http("https://h/a/b"), True),
+        (_http("https://h/a%20b"), _http("https://h/") / "a b", True),
     ],
 )
 def test_object_store_locations(
@@ -283,3 +288,24 @@ def test_local_store_location_is_fixed_when_the_backend_is_made(
     store = Store(ObjectStoreBackend(LocalStore("data")))
     monkeypatch.chdir(tmp_path / "data")
     assert store.overlaps(Store(LocalBackend(tmp_path / "data")))
+
+
+def test_pickled_local_store_location_follows_where_it_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Unpickled elsewhere, a `LocalStore` resolves a relative prefix again; its location follows."""
+    for directory in ("x/rel", "y/rel"):
+        (tmp_path / directory).mkdir(parents=True)
+    monkeypatch.chdir(tmp_path / "x")
+    pickled = pickle.dumps(Store(ObjectStoreBackend(LocalStore("rel"))))
+    monkeypatch.chdir(tmp_path / "y")
+    store = pickle.loads(pickled)
+    store.put("k", b"x")
+    assert (tmp_path / "y" / "rel" / "k").exists()
+    assert store.overlaps(Store(LocalBackend(tmp_path / "y" / "rel")))
+
+
+def test_endpoint_with_a_port_that_is_not_a_number_still_constructs() -> None:
+    store = S3Store("b", region="us-east-1", endpoint="http://user:secret@localhost:abc")
+    location = Store(ObjectStoreBackend(store)).location
+    assert "secret" not in repr(location)

@@ -14,7 +14,7 @@ import os
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, TypeVar, cast
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 import obstore
 from obstore.exceptions import (
@@ -111,14 +111,41 @@ def _cloud_space(store: ObjectStore) -> tuple[str, ...] | None:
     return ("azure", str(account), str(container))
 
 
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
 def _url_parts(url: str) -> tuple[str, str, str]:
-    """`url`'s scheme, host (and port), and path, without the user name, password, query or
-    fragment, which may hold credentials (a presigned URL's signature) and don't name data."""
+    """`url`'s scheme, host (with a port other than the scheme's default), and path, without the
+    user name, password, query or fragment, which may hold credentials (a presigned URL's
+    signature) and don't name data. The path is decoded and normalized, so it compares as keys
+    do."""
     parts = urlsplit(url)
+    scheme = parts.scheme.lower()
     host = "" if parts.hostname is None else parts.hostname
-    if parts.port is not None:
-        host = f"{host}:{parts.port}"
-    return parts.scheme.lower(), host, parts.path.strip("/")
+    if ":" in host:
+        host = f"[{host}]"  # IPv6
+    try:
+        port = parts.port
+    except ValueError:  # not a number; keep it as written, minus any credentials
+        port, host = None, parts.netloc.rpartition("@")[2].lower()
+    if port is not None and port != _DEFAULT_PORTS.get(scheme):
+        host = f"{host}:{port}"
+    return scheme, host, _url_path(parts.path)
+
+
+def _url_path(path: str) -> str:
+    """A URL path as a normalized directory: decoded, without empty or `.` segments, and with
+    `..` applied."""
+    segments: list[str] = []
+    for segment in unquote(path).split("/"):
+        if segment in ("", "."):
+            continue
+        if segment == "..":
+            if segments:
+                segments.pop()
+            continue
+        segments.append(segment)
+    return "/".join(segments)
 
 
 # ---------------------------------------------------------------------------- generations
@@ -333,6 +360,15 @@ class ObjectStoreBackend:
         self._filesystem = isinstance(store, LocalStore)
         self._location = _location(store)
         self._closed = False
+
+    def __getstate__(self) -> dict[str, object]:
+        # The location is recomputed on unpickling: an unpickled `LocalStore` resolves a relative
+        # prefix again, against the receiving process's working directory.
+        return {key: value for key, value in vars(self).items() if key != "_location"}
+
+    def __setstate__(self, state: dict[str, object]) -> None:
+        vars(self).update(state)
+        self._location = _location(self._store)
 
     @property
     def store(self) -> ObjectStore:
