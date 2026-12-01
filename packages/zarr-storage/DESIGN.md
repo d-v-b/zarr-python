@@ -209,13 +209,7 @@ filesystem that rounds file times, `put_if_match` and `delete_if_match` raise
 `UnsupportedOperationError`.
 `LocalBackend` doesn't sync to disk, and needs a root that doesn't span filesystems.
 `LocalBackend(root)` changes nothing on disk and needs `root` to be a directory already;
-`LocalBackend.create(root)` makes it, and any missing parents, first. A write recreates a root,
-and directories above it, that have been removed (an enclosing backend's `delete_dir` can remove
-them), but only on the filesystem the root was on when the backend was made: the backend records
-the root's device, and a write that would create or land on another device (the root's volume
-was unmounted, leaving its path missing or an empty mount point) raises `FileNotFoundError`
-instead. Pickling carries the device, so on another machine a write that has to recreate the root
-refuses.
+`LocalBackend.create(root)` makes it, and any missing parents, first.
 
 `ObjectStoreBackend.get_ranges` reads the first range unpinned, takes the generation and size from
 that response, and reads the rest pinned to it (`If-Match`, and checked against each response);
@@ -424,6 +418,13 @@ creates a directory reads as one.
 - Windows rules are implemented and unit-tested, not yet run on Windows. There, `delete_dir` walks
   by path, so a directory swapped for a junction or symlink mid-walk can still be followed.
 - Listings hold no slot of the context's limiter.
+- A write to a `LocalBackend` whose root is gone recreates the root and every missing directory
+  above it, so after the volume holding the root is unmounted, writes rebuild its path on the
+  filesystem below. Recording the root's device and refusing to create directories on another one
+  would stop that, but every directory a write creates would have to go through the check, with the
+  same retries for a concurrent `delete_dir` as today (EINVAL as well as ENOENT on macOS), and a
+  pickled backend's device number means nothing on another machine. A first attempt at it failed
+  review for exactly those races.
 - `delete_dir` holds two descriptors per directory level while it walks (the directory and its
   lock), so a tree about 125 levels deep exhausts macOS's default limit of 256.
 - A derived view pickled without its owner restores as a view whose backend copy nothing owns;
