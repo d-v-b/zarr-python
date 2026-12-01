@@ -11,7 +11,7 @@ import pytest
 
 from zarr_storage import BatchError
 from zarr_storage._batch import run_many, run_many_async
-from zarr_storage._resources import Limiter, ThreadPool
+from zarr_storage._resources import ThreadPool
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -107,33 +107,6 @@ def test_runner_stops_starting_after_a_failure(mode: str, window: int) -> None:
     assert 0 in tracker.started
     assert tracker.started <= set(range(window))
     assert sorted(results) == [(x, x * x) for x in sorted(tracker.started - {0})]
-
-
-@pytest.mark.parametrize("fails", [None, 0])
-def test_runner_on_a_pool_gives_back_every_slot(fails: int | None) -> None:
-    """Slots are taken before work is queued on the pool; work cancelled after a failure, and work
-    that ran, give theirs back."""
-    tracker = _Tracker(fails=fails)
-    limiter = Limiter(4)
-    pool = ThreadPool(1)
-    requests = [(x,) for x in range(8)]
-    results: list[tuple[int, int]] = []
-    try:
-        if fails is None:
-            results.extend(run_many(tracker, requests, pool, 4, limiter=limiter))
-        else:
-            with pytest.raises(ExceptionGroup):
-                results.extend(run_many(tracker, requests, pool, 4, limiter=limiter))
-    finally:
-        pool.shutdown()
-    assert limiter.in_use == 0
-    if fails is None:
-        assert tracker.started == set(range(8))
-    else:
-        # The pool's thread may take the next queued operation before the runner sees the failure;
-        # nothing past the first window starts.
-        assert 0 in tracker.started
-        assert tracker.started <= set(range(4))
 
 
 def test_batch_error_keeps_its_report_when_split() -> None:

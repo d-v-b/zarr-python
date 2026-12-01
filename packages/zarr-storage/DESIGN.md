@@ -256,14 +256,14 @@ object-store requests by wrapping the store in object_store's `LimitStore` and s
   limit it narrows. Here the design departs from TensorStore, where a child context's resource
   replaces the parent's: replacing would let a scoped limit escape the process-wide one.
 - **Slots are taken innermost first**, so work queued on a narrow limit holds none of the wide one,
-  and **before work goes to the pool**: an `AsyncStore` takes the slot in its task, a `Store` batch
-  on its calling thread, and the pool thread gives it back when the work finishes. Pool threads
-  never wait for slots, so a narrowly limited burst occupies one thread per slot, never the whole
-  pool, and slot holders waiting for threads always get one. (An earlier draft took slots on the
-  pool threads; a `limited(1)` burst then parked every thread of the shared pool.)
-- **Cancellation**: an operation cancelled while it waits for its slot or for a thread never runs;
-  one cancelled while running on a thread finishes before the cancellation propagates. So once a
-  cancelled call returns, it has no further effect.
+  and **where the work runs**: a sync backend's operation called through an `AsyncStore` takes its
+  slot on the pool thread that runs it. No operation holds a slot while it waits for a thread, so
+  pool threads waiting for slots and slot holders waiting for threads can't block each other. (A
+  draft that took slots before handing work to the pool deadlocked once a pool thread itself
+  needed a slot: a sync `Store` used on a pool thread, or a backend that delegates to a `Store`.)
+- **Cancellation**: an `AsyncStore` operation cancelled before it starts, or while its pool thread
+  waits for its slot, never runs. One already running finishes on its thread, as with
+  `run_in_executor`.
 - `limiter.slot()` is a sync or async context manager, and a slot is not re-entrant, as with a lock:
   stores take exactly one slot per operation, and never call each other while holding one. An
   earlier draft made slots re-entrant through a context variable; that leaked into every task and
@@ -362,11 +362,15 @@ resources are passed in a store's context.
 - Staged files left by a crash are never read but are never removed either.
 - Windows rules are implemented and unit-tested, not yet run on Windows.
 - Listings hold no slot of the context's limiter.
+- A burst through a narrowly limited view of a sync backend (`limited(1)`) can occupy every thread
+  of a shared pool, each waiting for that view's slot, so other stores on the pool wait behind the
+  burst. That is the cost of taking slots on pool threads (above); a pool per limiter, or slot-aware
+  dispatch, would remove it.
 - An `AsyncStore` batch makes its window of tasks at once; after a failure, those still waiting for a
   slot run anyway (a `Store` batch cancels its queued ones).
 - A slot granted to a task whose event loop then closes without running it again is lost.
-- Case- and normalization-insensitive filesystems (APFS, NTFS) store distinct keys such as `a` and
-  `A` in one file, under `LocalBackend` and obstore's `LocalStore` alike.
+- Case-insensitive filesystems (APFS, NTFS) store distinct keys such as `a` and `A` in one file, and
+  APFS does the same for differently normalized Unicode names, under `LocalBackend` and obstore's `LocalStore` alike.
 - `ObjectStoreBackend` passes obstore's own errors through for keys the grammar allows and obstore
   refuses (control characters; on its `LocalStore`, names ending in `#` and digits).
 - `get_ranges_into`, `put_from`, and a GPU direct storage backend whose `get_into_many` submits one

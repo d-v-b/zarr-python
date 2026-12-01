@@ -6,14 +6,16 @@ once, for every backend; a backend only sees backend paths. They are also where 
 scheduled and limited: every operation holds a slot of the view's context's limiter for the
 backend's `resource_key`, and blocking work runs on the context's thread pool.
 
-A slot is taken by whoever hands work to the pool, before handing it over, and given back when the
-work finishes: an `AsyncStore` takes it in its task, and a `Store` batch on its calling thread. Pool
-threads never wait for slots, so a narrowly limited burst can't park the threads every other user
-of the pool needs, and a cancelled operation that was still waiting for its slot never runs.
+A slot is taken where the work runs. A sync backend's operation called through an `AsyncStore`
+takes its slot on the pool thread that runs it, so no operation ever holds a slot while it waits
+for a thread: pool threads waiting for slots and slot holders waiting for threads can't block each
+other. An operation whose task is cancelled before it takes its slot is skipped.
 """
 
 from __future__ import annotations
 
+import asyncio
+import threading
 from collections.abc import AsyncGenerator, Generator
 from typing import TYPE_CHECKING, Any, Final, Generic, Self, TypeVar, TypeVarTuple, cast, final
 
@@ -78,6 +80,20 @@ R = TypeVar("R")
 Ts = TypeVarTuple("Ts")
 Q = TypeVar("Q", bound="str | tuple[str, ByteRange | None]")
 """A `get_many` request: a key, or a key and the part of its value to read."""
+
+
+class _Abandoned(Exception):
+    """The operation's awaiting task was cancelled before the operation took its slot."""
+
+
+def _limited(limiter: Limiter, abandoned: threading.Event, fn: Callable[[*Ts], R], *args: *Ts) -> R:
+    """`fn(*args)`, holding a slot of `limiter`, on the calling thread; skipped if `abandoned` is
+    set by the time the slot is free, so a cancelled operation doesn't run long after its caller
+    moved on."""
+    with limiter.slot():
+        if abandoned.is_set():
+            raise _Abandoned
+        return fn(*args)
 
 
 def _list_all(fn: Callable[[str], Iterator[T]], directory: str) -> list[T]:
@@ -344,11 +360,8 @@ class Store(_View[B_co]):
     def _run_many(
         self, fn: Callable[[*Ts], R], requests: Sequence[tuple[*Ts]]
     ) -> Iterator[tuple[int, R]]:
-        """`fn` over `requests` on the context's pool, at most the limiter's limit at once, each
-        holding a slot of the limiter."""
-        return run_many(
-            fn, requests, self._context.threads, self._limiter.limit, limiter=self._limiter
-        )
+        """`fn` over `requests` on the context's pool, at most the limiter's limit at once."""
+        return run_many(fn, requests, self._context.threads, self._limiter.limit)
 
     def _streamed(
         self, batch: Sequence[T], results: Iterator[tuple[int, R]]
@@ -521,7 +534,7 @@ class Store(_View[B_co]):
         backend = self._backend
         if isinstance(backend, ReadableMany):
             return self._streamed(batch, backend.get_many(paths, self._context))
-        return self._streamed(batch, self._run_many(backend.get, paths))
+        return self._streamed(batch, self._run_many(self._get, paths))
 
     def get_into_many(
         self: Store[ReadableInto[O]],
@@ -538,7 +551,7 @@ class Store(_View[B_co]):
         if isinstance(backend, ReadableIntoMany):
             many = cast("ReadableIntoMany[O]", backend)
             return self._streamed(batch, many.get_into_many(paths, self._context))
-        return self._streamed(batch, self._run_many(backend.get_into, paths))
+        return self._streamed(batch, self._run_many(self._get_into, paths))
 
     def put_many(
         self: Store[Writable], items: Iterable[tuple[str, Buffer]]
@@ -554,7 +567,7 @@ class Store(_View[B_co]):
         backend = self._backend
         if isinstance(backend, WritableMany):
             return self._finished(keys, backend.put_many(requests, self._context))
-        return self._finished(keys, self._run_many(backend.put, requests))
+        return self._finished(keys, self._run_many(self._put, requests))
 
     def delete_many(
         self: Store[Writable], keys: Iterable[str]
@@ -565,7 +578,7 @@ class Store(_View[B_co]):
         backend = self._backend
         if isinstance(backend, WritableMany):
             return self._finished(batch, backend.delete_many(paths, self._context))
-        return self._finished(batch, self._run_many(backend.delete, [(path,) for path in paths]))
+        return self._finished(batch, self._run_many(self._delete, [(path,) for path in paths]))
 
     # ----------------------------------------------------------------- listing
 
@@ -665,14 +678,16 @@ class AsyncStore(_View[B_co]):
     # ----------------------------------------------------------------- batch plumbing
 
     async def _in_thread(self, fn: Callable[[*Ts], R], *args: *Ts) -> R:
-        """`fn(*args)` on the context's pool, holding a slot taken here, before the work goes to
-        the pool.
+        """`fn(*args)` on the context's pool, holding a slot taken on the pool thread.
 
-        If the task is cancelled while it waits for the slot or for a thread, `fn` never runs; once
-        `fn` is running, the cancellation waits for it to finish, so the slot covers it throughout.
+        If the task is cancelled before the operation takes its slot, the operation never runs.
         """
-        async with self._slot():
-            return await self._context.threads.run(fn, *args)
+        abandoned = threading.Event()
+        try:
+            return await self._context.threads.run(_limited, self._limiter, abandoned, fn, *args)
+        except asyncio.CancelledError:
+            abandoned.set()
+            raise
 
     async def _streamed(
         self, batch: Sequence[T], results: AsyncIterator[tuple[int, R]]
