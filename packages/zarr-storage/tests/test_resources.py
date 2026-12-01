@@ -546,7 +546,7 @@ def test_narrowly_limited_burst_leaves_the_pool_to_others(tmp_path: Path) -> Non
         waited = asyncio.run(_burst_and_probe(slow.limited(1), other))
     finally:
         pool.shutdown()
-    assert waited < 0.15
+    assert waited < 0.5  # parked threads would make it wait for the whole burst, about 1.2 s
 
 
 async def _cancel_write_waiting_for_its_slot(store: AsyncStore[LocalBackend]) -> None:

@@ -167,11 +167,11 @@ class _View(Generic[B_co]):
         """
         return self.with_context(self._context.limited(self._backend.resource_key, limit))
 
-    def shares_backend(self, other: _View[Backend]) -> bool:
+    def shares_backend(self, other: Store[Backend] | AsyncStore[Backend]) -> bool:
         """Whether `other` reads and writes through the same backend object."""
         return self._backend is other._backend
 
-    def overlaps(self, other: _View[Backend]) -> bool:
+    def overlaps(self, other: Store[Backend] | AsyncStore[Backend]) -> bool:
         """Whether a key could be visible through both stores: same backend, nested roots."""
         return self.shares_backend(other) and (
             is_within(self._root, other._root) or is_within(other._root, self._root)

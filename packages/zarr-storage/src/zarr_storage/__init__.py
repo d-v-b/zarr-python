@@ -41,7 +41,7 @@ from zarr_storage._protocols import (
     WritableMany,
     WritableManyAsync,
 )
-from zarr_storage._resources import Context, Limiter, ThreadPool
+from zarr_storage._resources import Context, Limiter, Slot, ThreadPool
 from zarr_storage._store import AsyncStore, Store
 from zarr_storage._types import (
     ByteRange,
@@ -104,6 +104,7 @@ __all__ = [
     "ReadableMany",
     "ReadableManyAsync",
     "Rejected",
+    "Slot",
     "StorageError",
     "Store",
     "StoreClosedError",

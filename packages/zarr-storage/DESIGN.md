@@ -1,23 +1,23 @@
 # zarr-storage design (v0)
 
-Status: draft, 2026-11-17. This is the new storage API from the storage plan
-(`proposals/store-hierarchy-layering.md` in the planning worktree). It is built in iterations; each
-iteration ends with every backend passing the shared conformance suite.
+Status: pre-release. This is the contract the package's code and its conformance suite implement.
+It is built in iterations; each iteration ends with every backend passing the shared conformance
+suite.
 
 Sources, and what each contributed:
 
-- **zng_storage** (Davis Bennett's earlier prototype): capability protocols instead of a class
-  hierarchy, a sync floor with an async family beside it, generations and result types, `store / "sub"`.
+- **An earlier prototype of this package**: capability protocols instead of a class hierarchy, a
+  sync floor with an async family beside it, generations and result types, `store / "sub"`.
 - **TensorStore**: a store is a driver plus a path (`KvStore{driver, path}`); generations with
   "unconditional" and "absent" meanings; reserved file-name suffixes for the file driver's own files;
   in-flight operations outlive the last reference.
 - **zarrs**: `list_dir` returning keys and prefixes; the `StoreKey`/`StorePrefix` grammar; a byte-range
   type with suffix ranges; a missing key is a value (`Option<Bytes>`), not an error.
-- **zarr-python-planning store proposals**: result types and `ObjectMetadata`, conditional writes that
-  report a refusal instead of raising, the conformance-suite layout.
+- **Earlier zarr-python store proposals**: result types and `ObjectMetadata`, conditional writes
+  that report a refusal instead of raising, the conformance-suite layout.
 - **HTTP and Rust `object_store`**: a missing key and an unchanged value are outcomes (`404`, `304`),
   not errors; conditional operations are their own methods (`put` vs `put_opts`).
-- **The storage plan**: directory prefixes, `Key | Prefix | Entry` listing, `delete` vs `delete_dir`,
+- **zarr-python's store bugs**: directory prefixes, `Key | Prefix | Entry` listing, `delete` vs `delete_dir`,
   views with the root applied once, the constructed store owns the backend, no value equality.
 - **The roadmap**: separate sync and async surfaces, reads into caller-provided buffers, typed explicit
   configuration, transactions later.
@@ -34,8 +34,9 @@ Store        the operations as sync methods; `close()`, `with`; `as_async()`
 AsyncStore   the same names as coroutines; `aclose()`, `async with`; `as_sync()`
 ```
 
-A **backend** is an object that implements some capability protocols (`Readable`, `Writable`,
-`Listable`, `WritableIfMatch`, `DeletableIfMatch`, and their async twins) on *backend paths*:
+A **backend** is an object that implements some capability protocols (`Readable`, `ReadableInto`,
+`Writable`, `Listable`, `WritableIfMatch`, `DeletableIfMatch`, the batch protocols `ReadableMany`,
+`ReadableIntoMany` and `WritableMany`, their async twins, and `ClosableAsync`) on *backend paths*:
 `/`-separated strings, already joined with the root. Backends never see relative keys and never
 join or strip paths. They hold everything that must exist once per backend: the dict, the
 filesystem root, a client, locks. They hold no thread pools or limits: a backend names the
@@ -63,7 +64,7 @@ backend's `aclose` (a backend whose cleanup awaits a client session) and calls `
 - **Key:** a string with no leading `/`, no trailing `/`, no empty segment, no `.` or `..` segment, no
   NUL character, and not empty. Validated by `Store` on every key argument; `InvalidKeyError`
   otherwise. A backend may refuse more with `InvalidKeyError`: the local backend refuses its own
-  reserved suffix (as TensorStore's file driver does), names too long for the filesystem, and on
+  reserved suffix in any case (as TensorStore's file driver does), names too long for the filesystem, and on
   Windows the names Windows reads as something else (`:`, `\`, device names like `NUL`, a trailing `.`
   or space).
 - **Directory:** every prefix argument names a directory. `""` is the root; `"a"` and `"a/"` are the same
@@ -122,7 +123,8 @@ works and order doesn't matter. Reads are lazy and come in the order they finish
 decode chunks as they arrive. Writes are eager, because a lazy write nobody iterates would silently
 write nothing; they return results in the order given. Every key is checked, and every value viewed,
 before any operation starts, and a write batch that names a key twice raises, since which write
-wins would be a race. If operations raise, the batch starts no new ones, lets those running finish,
+wins would be a race. If operations raise, the batch starts no new ones (a `Store` batch cancels
+those still queued on the pool), lets those running finish,
 and raises `BatchError`, an `ExceptionGroup` of the failures whose `completed` holds the writes that
 landed with their results and whose `remaining` holds the requests that failed or never started
 (`except*` keeps both). Conditional operations have no batch form: compare-and-swap coordinates
@@ -136,8 +138,8 @@ used instead, for batching the store itself can do (one request for many keys, o
 submission); it receives the context so it can draw on the same resources. The rule for any
 fallback: `Store` may fall back when only speed differs, never when behavior does. A batch of single
 operations returns what a native batch would; a `get_into` that read and then copied would not put
-the bytes where the backend's buffer type says, which is why `get_into` has no fallback. The batch
-runners in `zarr_storage._batch` implement the windowing and failure rule once.
+the bytes where the backend's buffer type says, which is why `get_into` has no fallback. One pair of batch runners
+implements the windowing and failure rule for every fallback.
 
 Listing arguments are checked when the method is called; the items are produced lazily, and taking
 one after the store closes raises `StoreClosedError`.
@@ -148,6 +150,9 @@ raises `InvalidByteRangeError`; a suffix longer than the value returns the whole
 
 **Generations** are opaque and compared only by equality. Backends mint them: a counter (memory),
 `(device, inode, mtime_ns, size)` (local, as TensorStore's file driver), an ETag (object stores).
+A store that reports neither an ETag nor a version (an HTTP server that sends no ETag) gives every
+value the same generation, which identifies nothing: `get_if_changed` never answers `Unchanged` for
+it, and `put_if_match` raises `UnsupportedOperationError`.
 
 ## Views, lifecycle, identity
 
@@ -189,8 +194,12 @@ tree bottom-up under each directory's lock, so a write in progress finishes befo
 goes. Deletes, and writes whose precondition fails, can leave directories behind (pruning raced
 every concurrent write). A later write of a key with such a directory's name reclaims it with
 `rmdir`, only if no key lies under it, so a reclaim can never remove a key; otherwise the write
-raises `KeyConflictError`, whatever its preconditions. A symlink in a key's place is that key's
-file. Each write stamps its file with a nanosecond mtime unique within the process, because
+raises `KeyConflictError`, whatever its preconditions. A symlink to a file in a key's place is that
+key's file. The tree that listings and `delete_dir` walk stops at a symlink to a directory, since
+what lies beyond one may lie outside the root: listings leave such a link out, return nothing for a
+directory reached through one, and `delete_dir` deletes nothing through one. Single-key operations
+go through it, as the filesystem resolves the path. Dangling symlinks and special files are not
+keys. Each write stamps its file with a nanosecond mtime unique within the process, because
 filesystems such as ext4 reuse inodes at once and advance mtimes only per clock tick; on a
 filesystem that rounds file times, `put_if_match` and `delete_if_match` raise
 `UnsupportedOperationError`.
@@ -208,15 +217,15 @@ writes that concurrently create and remove the same directories can surface its 
 ## Conformance suite
 
 `zarr_storage.testing.StoreSuite` holds the contract every backend meets; optional capabilities come
-as mixins a backend's test class adds (`ConditionalPutSuite`, `KeyAndDirectorySuite`,
-`PickleSuite`, ...) or their refusing counterparts (`NoConditionalPutSuite`,
-`KeyDirectoryConflictSuite`, `ConditionalRaceSuite`, ...). Every test runs twice: through `Store`,
+as mixins a backend's test class adds (`ConditionalPutSuite`, `ConditionalDeleteSuite`,
+`ConditionalRaceSuite`, `KeyAndDirectorySuite`, `PickleSuite`, `UniqueGenerationsSuite`) or their
+refusing counterparts (`NoConditionalPutSuite`, `KeyDirectoryConflictSuite`). Every test runs twice: through `Store`,
 and through an `AsyncStore` over the same backend on one event loop, so the two classes meet one
 contract.
 
 `StoreSuite.test_state_machine` drives random sequences of `put`, `put_if_absent`, `put_if_match`,
 `put_many`, `delete`, `delete_if_match`, `delete_many`, `delete_dir` and listings through random views, and checks every step against a
-dict model (`zarr_storage.testing._stateful.StoreMachine`), again through both surfaces. After every
+dict model, again through both surfaces. After every
 step, each stored key reads back as the model says, through `get` and `get_many`, and
 `get_if_changed` with its generation is `Unchanged`. The obstore
 tests also fail any async run that makes a blocking obstore call.
@@ -235,9 +244,10 @@ object-store requests by wrapping the store in object_store's `LimitStore` and s
   `s3_request_concurrency` default). A default is shared state, but it changes only speed, never
   what an operation does.
 - **Every view carries a context**, `Context.default()` unless given one (`Store(backend,
-  context=...)`, `store.with_context(ctx)`). Every operation through the view holds a slot of
+  context=...)`, `store.with_context(ctx)`). Every operation the view runs holds a slot of
   `context.limiter(backend.resource_key)`; blocking work (a sync backend called through an
-  `AsyncStore`, and the operations of a `Store` batch) runs on `context.threads`. Stores sharing a
+  `AsyncStore`, and the operations of a `Store` batch) runs on `context.threads`. A backend's
+  native batch method is handed the context and draws on its resources itself. Stores sharing a
   context share its limits, whatever their backends. Like TensorStore's, a context is not part of a
   store's identity: `shares_backend` and `overlaps` ignore it.
 - **`store.limited(n)`** is a view whose operations, together, run at most `n` at once, for a burst
@@ -246,16 +256,23 @@ object-store requests by wrapping the store in object_store's `LimitStore` and s
   limit it narrows. Here the design departs from TensorStore, where a child context's resource
   replaces the parent's: replacing would let a scoped limit escape the process-wide one.
 - **Slots are taken innermost first**, so work queued on a narrow limit holds none of the wide one,
-  and **where the work runs**: a sync backend's operation called through an `AsyncStore` takes its
-  slot on the pool thread that runs it. No operation holds a slot while it waits for a thread, so
-  pool threads waiting for slots and slot holders waiting for threads can't block each other.
+  and **before work goes to the pool**: an `AsyncStore` takes the slot in its task, a `Store` batch
+  on its calling thread, and the pool thread gives it back when the work finishes. Pool threads
+  never wait for slots, so a narrowly limited burst occupies one thread per slot, never the whole
+  pool, and slot holders waiting for threads always get one. (An earlier draft took slots on the
+  pool threads; a `limited(1)` burst then parked every thread of the shared pool.)
+- **Cancellation**: an operation cancelled while it waits for its slot or for a thread never runs;
+  one cancelled while running on a thread finishes before the cancellation propagates. So once a
+  cancelled call returns, it has no further effect.
 - `limiter.slot()` is a sync or async context manager, and a slot is not re-entrant, as with a lock:
   stores take exactly one slot per operation, and never call each other while holding one. An
   earlier draft made slots re-entrant through a context variable; that leaked into every task and
   thread inheriting the context (`asyncio.gather`, and new threads on free-threaded Python 3.14),
   letting a fan-out run unbounded under one slot.
-- A batch started on one of its pool's own threads runs on that thread, one operation at a time:
-  waiting there for work queued on the same pool could wait forever once every thread does it.
+- A batch started on one of its pool's own threads runs on that thread, one operation at a time,
+  and so does an `AsyncStore` operation awaited on one (an event loop running inside the pool's
+  work): waiting there for work queued on the same pool could wait forever once every thread does
+  it.
 - Whoever creates a resource owns it; the default pool can't be shut down. Pickling a context
   pickles its resources' settings, and pickle stores each object once, so stores that shared a
   context or a resource share one after a round trip; a default unpickles as the receiving
@@ -345,6 +362,13 @@ resources are passed in a store's context.
 - Staged files left by a crash are never read but are never removed either.
 - Windows rules are implemented and unit-tested, not yet run on Windows.
 - Listings hold no slot of the context's limiter.
+- An `AsyncStore` batch makes its window of tasks at once; after a failure, those still waiting for a
+  slot run anyway (a `Store` batch cancels its queued ones).
+- A slot granted to a task whose event loop then closes without running it again is lost.
+- Case- and normalization-insensitive filesystems (APFS, NTFS) store distinct keys such as `a` and
+  `A` in one file, under `LocalBackend` and obstore's `LocalStore` alike.
+- `ObjectStoreBackend` passes obstore's own errors through for keys the grammar allows and obstore
+  refuses (control characters; on its `LocalStore`, names ending in `#` and digits).
 - `get_ranges_into`, `put_from`, and a GPU direct storage backend whose `get_into_many` submits one
   cuFile batch.
 - Caching: range reads of values the pool doesn't hold whole go to the source. Shard indexes are the

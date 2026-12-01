@@ -127,7 +127,13 @@ def test_runner_on_a_pool_gives_back_every_slot(fails: int | None) -> None:
     finally:
         pool.shutdown()
     assert limiter.in_use == 0
-    assert tracker.started == ({0} if fails == 0 else set(range(8)))
+    if fails is None:
+        assert tracker.started == set(range(8))
+    else:
+        # The pool's thread may take the next queued operation before the runner sees the failure;
+        # nothing past the first window starts.
+        assert 0 in tracker.started
+        assert tracker.started <= set(range(4))
 
 
 def test_batch_error_keeps_its_report_when_split() -> None:

@@ -118,6 +118,8 @@ class ClosableAsync(Backend, Protocol):
 
 
 class Readable(Backend, Protocol):
+    """Reads values and their metadata."""
+
     def get(self, path: str, byte_range: ByteRange | None) -> Found | Missing:
         """The value at `path`, or the requested part of it."""
         ...
@@ -155,6 +157,8 @@ class ReadableInto(Backend, Protocol[O_contra]):
 
 
 class Writable(Backend, Protocol):
+    """Writes and deletes values."""
+
     def put(self, path: str, value: memoryview) -> Written:
         """Write `value` at `path`."""
         ...
@@ -173,6 +177,8 @@ class Writable(Backend, Protocol):
 
 
 class WritableIfMatch(Backend, Protocol):
+    """Writes a value only over the generation the caller read (compare-and-swap)."""
+
     def put_if_match(
         self, path: str, value: memoryview, generation: Generation
     ) -> Written | Rejected | Missing:
@@ -181,6 +187,8 @@ class WritableIfMatch(Backend, Protocol):
 
 
 class DeletableIfMatch(Backend, Protocol):
+    """Deletes a value only if it still has the generation the caller read."""
+
     def delete_if_match(self, path: str, generation: Generation) -> Deleted | Rejected | Missing:
         """Delete the key at `path` if its value has `generation`."""
         ...
@@ -188,6 +196,9 @@ class DeletableIfMatch(Backend, Protocol):
 
 @runtime_checkable
 class ReadableMany(Backend, Protocol):
+    """Reads many values in one batch, beyond what single reads can do (one request for many
+    keys); `Store.get_many` uses it instead of running single reads."""
+
     def get_many(
         self, requests: Sequence[tuple[str, ByteRange | None]], context: Context
     ) -> Iterator[tuple[int, Found | Missing]]:
@@ -197,6 +208,9 @@ class ReadableMany(Backend, Protocol):
 
 @runtime_checkable
 class ReadableIntoMany(Backend, Protocol[O_contra]):
+    """Reads many values into caller buffers in one batch (one GPU submission, say);
+    `Store.get_into_many` uses it instead of running single reads."""
+
     def get_into_many(
         self, requests: Sequence[tuple[str, O_contra, ByteRange | None]], context: Context
     ) -> Iterator[tuple[int, Copied | Missing]]:
@@ -206,6 +220,9 @@ class ReadableIntoMany(Backend, Protocol[O_contra]):
 
 @runtime_checkable
 class WritableMany(Backend, Protocol):
+    """Writes or deletes many values in one batch; `Store.put_many` and `Store.delete_many`
+    use it instead of running single writes."""
+
     def put_many(
         self, requests: Sequence[tuple[str, memoryview]], context: Context
     ) -> Iterator[tuple[int, Written]]:
@@ -220,6 +237,8 @@ class WritableMany(Backend, Protocol):
 
 
 class Listable(Backend, Protocol):
+    """Lists keys and directories."""
+
     def list(self, directory: str) -> Iterator[str]:
         """Every key under `directory`, as backend paths, in no particular order."""
         ...
@@ -231,6 +250,8 @@ class Listable(Backend, Protocol):
 
 @runtime_checkable
 class ReadableAsync(Backend, Protocol):
+    """`Readable`, as coroutines. `AsyncStore` uses it instead of running `Readable` on a thread."""
+
     async def get_async(self, path: str, byte_range: ByteRange | None) -> Found | Missing: ...
 
     async def get_if_changed_async(
@@ -246,6 +267,8 @@ class ReadableAsync(Backend, Protocol):
 
 @runtime_checkable
 class ReadableIntoAsync(Backend, Protocol[O_contra]):
+    """`ReadableInto`, as a coroutine."""
+
     async def get_into_async(
         self, path: str, out: O_contra, byte_range: ByteRange | None
     ) -> Copied | Missing: ...
@@ -253,6 +276,8 @@ class ReadableIntoAsync(Backend, Protocol[O_contra]):
 
 @runtime_checkable
 class WritableAsync(Backend, Protocol):
+    """`Writable`, as coroutines."""
+
     async def put_async(self, path: str, value: memoryview) -> Written: ...
 
     async def put_if_absent_async(self, path: str, value: memoryview) -> Written | Rejected: ...
@@ -264,6 +289,8 @@ class WritableAsync(Backend, Protocol):
 
 @runtime_checkable
 class WritableIfMatchAsync(Backend, Protocol):
+    """`WritableIfMatch`, as a coroutine."""
+
     async def put_if_match_async(
         self, path: str, value: memoryview, generation: Generation
     ) -> Written | Rejected | Missing: ...
@@ -271,6 +298,8 @@ class WritableIfMatchAsync(Backend, Protocol):
 
 @runtime_checkable
 class DeletableIfMatchAsync(Backend, Protocol):
+    """`DeletableIfMatch`, as a coroutine."""
+
     async def delete_if_match_async(
         self, path: str, generation: Generation
     ) -> Deleted | Rejected | Missing: ...
@@ -278,6 +307,8 @@ class DeletableIfMatchAsync(Backend, Protocol):
 
 @runtime_checkable
 class ReadableManyAsync(Backend, Protocol):
+    """`ReadableMany`, as an async iterator."""
+
     def get_many_async(
         self, requests: Sequence[tuple[str, ByteRange | None]], context: Context
     ) -> AsyncIterator[tuple[int, Found | Missing]]: ...
@@ -285,6 +316,8 @@ class ReadableManyAsync(Backend, Protocol):
 
 @runtime_checkable
 class ReadableIntoManyAsync(Backend, Protocol[O_contra]):
+    """`ReadableIntoMany`, as an async iterator."""
+
     def get_into_many_async(
         self, requests: Sequence[tuple[str, O_contra, ByteRange | None]], context: Context
     ) -> AsyncIterator[tuple[int, Copied | Missing]]: ...
@@ -292,6 +325,8 @@ class ReadableIntoManyAsync(Backend, Protocol[O_contra]):
 
 @runtime_checkable
 class WritableManyAsync(Backend, Protocol):
+    """`WritableMany`, as async iterators."""
+
     def put_many_async(
         self, requests: Sequence[tuple[str, memoryview]], context: Context
     ) -> AsyncIterator[tuple[int, Written]]: ...
@@ -303,6 +338,8 @@ class WritableManyAsync(Backend, Protocol):
 
 @runtime_checkable
 class ListableAsync(Backend, Protocol):
+    """`Listable`, as async iterators."""
+
     def list_async(self, directory: str) -> AsyncIterator[str]: ...
 
     def list_dir_async(self, directory: str) -> AsyncIterator[ListItem]: ...
