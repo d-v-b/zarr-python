@@ -432,6 +432,13 @@ def test_dangling_symlink_is_not_a_key(tmp_path: Path) -> None:
     assert (list(store.list()), store.exists("link")) == ([], False)
 
 
+def test_put_under_a_symlink_loop_raises(tmp_path: Path) -> None:
+    store = Store(LocalBackend(tmp_path / "root"))
+    (tmp_path / "root" / "a").symlink_to("a")
+    with pytest.raises(KeyConflictError):
+        store.put("a/k", b"x")
+
+
 def test_put_under_a_dangling_symlink_raises(tmp_path: Path) -> None:
     store = Store(LocalBackend(tmp_path / "root"))
     (tmp_path / "root" / "link").symlink_to(tmp_path / "nowhere")

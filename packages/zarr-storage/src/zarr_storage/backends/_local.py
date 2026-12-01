@@ -739,6 +739,10 @@ class LocalBackend:
                     return True  # a dangling symlink
             except NotADirectoryError:
                 pass  # a name above it is not a directory; checked next
+            except OSError as e:
+                if e.errno == errno.ELOOP:
+                    return True  # a symlink loop, which no write can turn into a directory
+                raise
             else:
                 if not stat.S_ISDIR(st.st_mode):
                     return True
