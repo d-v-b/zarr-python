@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import pickle
 from typing import TYPE_CHECKING
 
@@ -405,3 +406,17 @@ def test_store_over_an_unwritable_backend_says_why_it_is_read_only() -> None:
     store = Store(_ReadOnlyBackend({}))
     with pytest.raises(ReadOnlyError, match="backend can't write"):
         store._writable_path("k")
+
+
+@pytest.mark.parametrize("path", ["/a", "a/", "a//b", "./a", "a/../b"])
+def test_location_of_an_unnormalized_path_raises(path: str) -> None:
+    with pytest.raises(InvalidKeyError):
+        Location(("s",), path)
+
+
+def test_shallow_copy_of_a_store_is_the_store() -> None:
+    """A shallow copy sharing the backend object would be a second owner; the store is immutable,
+    so the copy is the store itself."""
+    store = Store(MemoryBackend())
+    assert copy.copy(store) is store
+    assert copy.copy(store / "a").root == "a"

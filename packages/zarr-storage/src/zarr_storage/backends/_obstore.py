@@ -14,6 +14,7 @@ import os
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, TypeVar, cast
+from urllib.parse import urlsplit
 
 import obstore
 from obstore.exceptions import (
@@ -73,31 +74,51 @@ _PUT_ATTEMPTS = 16
 
 
 def _location(store: ObjectStore) -> Location:
+    """Where `store`'s keys live. Read once, when the backend is made: a `LocalStore`'s relative
+    prefix resolves against the working directory of that moment, as the store's own did."""
     if isinstance(store, LocalStore):
         prefix = store.prefix
         path = "" if prefix is None else Path(prefix).resolve().as_posix().strip("/")
         return Location(LOCAL_FILESYSTEM, path)
     if isinstance(store, HTTPStore):
-        return Location(("http", store.url), "")
-    if isinstance(store, (S3Store, GCSStore, AzureStore)):
-        config = cast("Mapping[str, object]", store.config)
-        space = _cloud_space(type(store).__name__, config)
-        prefix = store.prefix
-        if space is not None:
-            return Location(space, "" if prefix is None else str(prefix).strip("/"))
+        scheme, host, path = _url_parts(store.url)
+        return Location(("http", scheme, host), path)
+    space = _cloud_space(store)
+    if space is not None:
+        prefix = cast("S3Store | GCSStore | AzureStore", store).prefix
+        return Location(space, "" if prefix is None else str(prefix).strip("/"))
     return Location(Only(store), "")
 
 
-def _cloud_space(kind: str, config: Mapping[str, object]) -> tuple[str, ...] | None:
-    """What names a bucket (or container) in `config`; `None` if the config doesn't say."""
-    keys = {
-        "S3Store": ("endpoint", "bucket"),
-        "GCSStore": ("bucket",),
-        "AzureStore": ("account_name", "container_name"),
-    }[kind]
-    if any(config.get(key) is None for key in keys if key != "endpoint"):
+def _cloud_space(store: ObjectStore) -> tuple[str, ...] | None:
+    """What names `store`'s bucket (or container); `None` for another kind of store, or a config
+    that doesn't say."""
+    if not isinstance(store, (S3Store, GCSStore, AzureStore)):
         return None
-    return (kind, *(str(config.get(key, "")) for key in keys))
+    config = cast("Mapping[str, object]", store.config)
+    if isinstance(store, S3Store):
+        bucket, endpoint = config.get("bucket"), config.get("endpoint")
+        if bucket is None:
+            return None
+        server = ("", "", "") if endpoint is None else _url_parts(str(endpoint))
+        return ("s3", *server, str(bucket))
+    if isinstance(store, GCSStore):
+        bucket = config.get("bucket")
+        return None if bucket is None else ("gcs", str(bucket))
+    account, container = config.get("account_name"), config.get("container_name")
+    if account is None or container is None:
+        return None
+    return ("azure", str(account), str(container))
+
+
+def _url_parts(url: str) -> tuple[str, str, str]:
+    """`url`'s scheme, host (and port), and path, without the user name, password, query or
+    fragment, which may hold credentials (a presigned URL's signature) and don't name data."""
+    parts = urlsplit(url)
+    host = "" if parts.hostname is None else parts.hostname
+    if parts.port is not None:
+        host = f"{host}:{parts.port}"
+    return parts.scheme.lower(), host, parts.path.strip("/")
 
 
 # ---------------------------------------------------------------------------- generations
@@ -310,6 +331,7 @@ class ObjectStoreBackend:
         self._writable = not isinstance(store, HTTPStore) if writable is None else writable
         # Only a filesystem refuses a path that lies under a file; elsewhere a refusal is an error.
         self._filesystem = isinstance(store, LocalStore)
+        self._location = _location(store)
         self._closed = False
 
     @property
@@ -333,7 +355,7 @@ class ObjectStoreBackend:
         """The bucket (or account and container, or URL) and prefix the store reads; obstore's
         `LocalStore` shares the local filesystem's space with `LocalBackend`. A store of a kind it
         doesn't know, and a `MemoryStore`, is a space of its own."""
-        return _location(self._store)
+        return self._location
 
     @property
     def closed(self) -> bool:

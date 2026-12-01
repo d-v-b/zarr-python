@@ -214,6 +214,11 @@ class _View(Generic[B_co]):
         objects: their `location`s overlap (same space, nested paths)."""
         return self.location.overlaps(other.location)
 
+    def __copy__(self) -> Self:
+        """The store itself: a store is immutable, and a shallow copy would be a second owner of
+        the same backend object. `copy.deepcopy` copies the backend, and so gives a new owner."""
+        return self
+
     def __repr__(self) -> str:
         flags = ", read_only=True" if self._read_only else ""
         return f"{type(self).__name__}({self._backend!r}, root={self._root!r}{flags})"

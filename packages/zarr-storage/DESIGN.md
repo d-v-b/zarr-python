@@ -171,8 +171,11 @@ it, and `put_if_match` raises `UnsupportedOperationError`.
   be visible through both, even over different backend objects. Each backend names where its keys
   live as a `Location`, a `space` and a `path` in it (TensorStore's kvstore is likewise a driver
   spec plus a path): `("file",)` and the resolved root for `LocalBackend` and obstore's
-  `LocalStore` alike, the endpoint and bucket (or account and container, or URL) and prefix for
-  object stores, and an identity-only space for a memory store or a store of an unknown kind.
+  `LocalStore` alike (an obstore prefix resolved once, when the backend is made), the endpoint and
+  bucket (or account and container) and prefix for object stores, the scheme and host with the
+  URL's path for HTTP, and an identity-only space for a memory store or a store of an unknown kind.
+  User names, passwords and query strings are dropped from URLs and endpoints. `copy.copy` of a
+  store is the store itself, so it can't make a second owner.
   A store's `location` appends its root, and two stores overlap when their spaces are equal and one
   path lies within the other. A location never holds credentials. It can't see aliases the
   filesystem makes (hard links, bind mounts, case-insensitive names) or two endpoints that serve

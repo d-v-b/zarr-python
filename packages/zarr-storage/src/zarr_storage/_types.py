@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, NewType
 
-from zarr_storage._keys import is_within
+from zarr_storage._keys import check_key, is_within
 
 if TYPE_CHECKING:
     from collections.abc import Hashable
@@ -53,6 +53,10 @@ class Location:
 
     space: Hashable
     path: str
+
+    def __post_init__(self) -> None:
+        if self.path != "":
+            check_key(self.path)  # a normalized directory: no leading, trailing or doubled `/`
 
     def overlaps(self, other: Location) -> bool:
         """Whether a key could lie under both: same space, and one path within the other."""

@@ -9,7 +9,7 @@ from obstore.exceptions import GenericError
 from obstore.store import HTTPStore, LocalStore, MemoryStore, S3Store
 
 from zarr_storage import Found, Generation, ObjectMetadata, RangeRequest, Store, Unchanged
-from zarr_storage.backends import ObjectStoreBackend
+from zarr_storage.backends import LocalBackend, ObjectStoreBackend
 from zarr_storage.backends import _obstore as obstore_backend
 from zarr_storage.backends._obstore import _empty_read_or_raise, _generation
 from zarr_storage.testing import (
@@ -25,6 +25,8 @@ from zarr_storage.testing import (
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable
     from pathlib import Path
+
+    from obstore.store import ObjectStore
 
 
 _SYNC_CALLS = ["get", "get_ranges", "head", "put", "delete", "list_with_delimiter", "copy"]
@@ -220,6 +222,14 @@ def _s3(bucket: str, prefix: str | None = None) -> Store[ObjectStoreBackend]:
     return Store(ObjectStoreBackend(S3Store(bucket, prefix=prefix, region="us-east-1")))
 
 
+def _http(url: str) -> Store[ObjectStoreBackend]:
+    return Store(ObjectStoreBackend(HTTPStore.from_url(url)))
+
+
+def _endpoint(endpoint: str) -> Store[ObjectStoreBackend]:
+    return Store(ObjectStoreBackend(S3Store("b", region="us-east-1", endpoint=endpoint)))
+
+
 def _minio(bucket: str) -> Store[ObjectStoreBackend]:
     store = S3Store(bucket, region="us-east-1", endpoint="http://minio:9000")
     return Store(ObjectStoreBackend(store))
@@ -234,11 +244,11 @@ def _minio(bucket: str) -> Store[ObjectStoreBackend]:
         (_s3("b"), _s3("c"), False),
         (_minio("b"), _s3("b"), False),
         (Store(ObjectStoreBackend(MemoryStore())), Store(ObjectStoreBackend(MemoryStore())), False),
-        (
-            Store(ObjectStoreBackend(HTTPStore.from_url("https://example.com/d"))),
-            Store(ObjectStoreBackend(HTTPStore.from_url("https://example.com/d"))),
-            True,
-        ),
+        (_http("https://example.com/d"), _http("https://example.com/d/"), True),
+        (_http("https://example.com/d"), _http("https://example.com/d/sub"), True),
+        (_http("https://example.com/d"), _http("https://example.com/e"), False),
+        (_http("https://example.com/d"), _http("https://example.org/d"), False),
+        (_endpoint("http://localhost:9000"), _endpoint("http://localhost:9000/"), True),
     ],
 )
 def test_object_store_locations(
@@ -249,6 +259,27 @@ def test_object_store_locations(
     assert left.overlaps(right) is overlaps
 
 
-def test_object_store_location_has_no_credentials() -> None:
-    store = S3Store("b", region="us-east-1", access_key_id="AKIA", secret_access_key="secret")
+@pytest.mark.parametrize(
+    "store",
+    [
+        S3Store("b", region="us-east-1", access_key_id="AKIA", secret_access_key="secret"),
+        S3Store("b", region="us-east-1", endpoint="http://user:secret@localhost:9000"),
+        HTTPStore.from_url("https://user:secret@example.com/data"),
+        HTTPStore.from_url("https://example.com/data?sig=secret"),
+    ],
+    ids=["s3-keys", "endpoint-userinfo", "url-userinfo", "presigned-query"],
+)
+def test_object_store_location_has_no_credentials(store: ObjectStore) -> None:
     assert "secret" not in repr(Store(ObjectStoreBackend(store)).location)
+
+
+def test_local_store_location_is_fixed_when_the_backend_is_made(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A relative `LocalStore` prefix resolves once, as the store's own does, so changing directory
+    later doesn't move the location away from where writes land."""
+    (tmp_path / "data").mkdir()
+    monkeypatch.chdir(tmp_path)
+    store = Store(ObjectStoreBackend(LocalStore("data")))
+    monkeypatch.chdir(tmp_path / "data")
+    assert store.overlaps(Store(LocalBackend(tmp_path / "data")))
