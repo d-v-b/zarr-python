@@ -77,6 +77,21 @@ def test_failed_put_leaves_no_staged_files(tmp_path: Path) -> None:
     assert list((tmp_path / f"staging{RESERVED_SUFFIX}").iterdir()) == []
 
 
+def _disk_full(*_: object) -> None:
+    raise OSError(errno.ENOSPC, "No space left on device")
+
+
+def test_put_that_fails_while_staging_leaves_no_staged_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write that fails part way (a full disk) must not leave its partial file behind."""
+    store = Store(LocalBackend(tmp_path))
+    monkeypatch.setattr("zarr_storage.backends._local._set_mtime", _disk_full)
+    with pytest.raises(OSError, match="No space"):
+        store.put("k", b"x")
+    assert list((tmp_path / f"staging{RESERVED_SUFFIX}").iterdir()) == []
+
+
 def test_delete_dir_of_the_root_keeps_backend_files(tmp_path: Path) -> None:
     store = Store(LocalBackend(tmp_path))
     store.put("k", b"x")
@@ -108,6 +123,7 @@ def test_put_recreates_a_removed_root(tmp_path: Path) -> None:
         ("a\\b", False, None),
         (f"a{RESERVED_SUFFIX}", False, "reserved"),
         (f"a{RESERVED_SUFFIX}", True, "reserved"),
+        (f"a{RESERVED_SUFFIX.upper()}", False, "reserved"),
         ("a:b", True, "forbids"),
         ("a\\b", True, "forbids"),
         ("a?", True, "forbids"),
@@ -133,6 +149,13 @@ def test_segment_problem(segment: str, windows: bool, problem: str | None) -> No
 def test_missing_root_without_create_raises(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError):
         LocalBackend(tmp_path / "missing", create=False)
+
+
+@pytest.mark.parametrize("create", [True, False])
+def test_root_that_is_a_file_raises(tmp_path: Path, create: bool) -> None:
+    (tmp_path / "file").write_bytes(b"x")
+    with pytest.raises(NotADirectoryError, match="is a file"):
+        LocalBackend(tmp_path / "file", create=create)
 
 
 def test_reserved_key_raises(tmp_path: Path) -> None:
@@ -312,14 +335,45 @@ def test_delete_dir_waits_for_a_write_in_progress(
     assert isinstance(store.put_if_absent("P/D/k", b"y"), Written)
 
 
-def test_delete_dir_leaves_a_symlinked_directory_alone(tmp_path: Path) -> None:
+def test_symlinked_directory_is_outside_the_tree_listings_and_delete_dir_walk(
+    tmp_path: Path,
+) -> None:
+    """What lies beyond a symlink to a directory may lie outside the root: listings leave it out,
+    and `delete_dir` never deletes through it, at the link or below it."""
     outside = tmp_path / "outside"
-    outside.mkdir()
-    (outside / "keep").write_bytes(b"x")
+    (outside / "sub").mkdir(parents=True)
+    (outside / "sub" / "keep").write_bytes(b"x")
     store = Store(LocalBackend(tmp_path / "root"))
     (tmp_path / "root" / "link").symlink_to(outside)
+    assert (list(store.list()), list(store.list_dir())) == ([], [])
+    assert (list(store.list("link")), list(store.list_dir("link/sub"))) == ([], [])
+    store.delete_dir("link/sub")
     store.delete_dir("link")
-    assert (outside / "keep").exists()
+    assert (outside / "sub" / "keep").exists()
+
+
+def test_symlink_to_a_file_is_a_key(tmp_path: Path) -> None:
+    (tmp_path / "target").write_bytes(b"x")
+    store = Store(LocalBackend(tmp_path / "root"))
+    (tmp_path / "root" / "link").symlink_to(tmp_path / "target")
+    assert list(store.list()) == ["link"]
+    assert list(store.list_dir()) == [Key("link")]
+    found = store.get("link")
+    assert isinstance(found, Found)
+    assert bytes(found.value) == b"x"
+
+
+def test_dangling_symlink_is_not_a_key(tmp_path: Path) -> None:
+    store = Store(LocalBackend(tmp_path / "root"))
+    (tmp_path / "root" / "link").symlink_to(tmp_path / "nowhere")
+    assert (list(store.list()), store.exists("link")) == ([], False)
+
+
+def test_put_under_a_dangling_symlink_raises(tmp_path: Path) -> None:
+    store = Store(LocalBackend(tmp_path / "root"))
+    (tmp_path / "root" / "link").symlink_to(tmp_path / "nowhere")
+    with pytest.raises(KeyConflictError, match="dangling"):
+        store.put("link/k", b"x")
 
 
 def test_delete_dir_removes_a_nested_backends_staging(tmp_path: Path) -> None:

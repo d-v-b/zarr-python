@@ -129,8 +129,10 @@ def segment_problem(segment: str, *, windows: bool) -> str | None:
     characters, device names such as `NUL` or `com1.txt`, and names ending in `.` or a space, which
     Windows strips.
     """
-    if segment.endswith(RESERVED_SUFFIX):
-        return f"names ending in {RESERVED_SUFFIX!r} are reserved by the local backend"
+    if _is_reserved(segment):
+        return (
+            f"names ending in {RESERVED_SUFFIX!r}, in any case, are reserved by the local backend"
+        )
     if not windows:
         return None
     if not _WINDOWS_FORBIDDEN_CHARACTERS.isdisjoint(segment):
@@ -140,6 +142,11 @@ def segment_problem(segment: str, *, windows: bool) -> str | None:
     if segment.endswith((".", " ")):
         return "Windows strips a trailing '.' or space from names"
     return None
+
+
+def _is_reserved(name: str) -> bool:
+    """Whether `name` is the backend's own, as a filesystem that ignores case would read it."""
+    return name.casefold().endswith(RESERVED_SUFFIX)
 
 
 def _check_segments(path: str) -> None:
@@ -398,6 +405,8 @@ class LocalBackend:
         create: bool = True,
     ) -> None:
         self._root = Path(root).resolve()
+        if self._root.exists() and not self._root.is_dir():
+            raise NotADirectoryError(f"The root {str(self._root)!r} is a file, not a directory.")
         if create:
             self._root.mkdir(parents=True, exist_ok=True)
         elif not self._root.is_dir():
@@ -585,10 +594,17 @@ class LocalBackend:
         try:
             staging.mkdir(parents=True, exist_ok=True)
             with open(temp, "xb") as f:
-                f.write(value)
-                f.flush()
-                _set_mtime(f.fileno(), temp, _unique_stamp())
-                staged = _generation(os.fstat(f.fileno()))
+                try:
+                    f.write(value)
+                    f.flush()
+                    _set_mtime(f.fileno(), temp, _unique_stamp())
+                    staged = _generation(os.fstat(f.fileno()))
+                except BaseException:
+                    # A full disk or an interrupt: the partial file would stay forever.
+                    f.close()
+                    with contextlib.suppress(OSError):
+                        temp.unlink()
+                    raise
         except (FileExistsError, NotADirectoryError) as e:
             if self._root.exists() and not self._root.is_dir():
                 raise KeyConflictError(
@@ -603,10 +619,11 @@ class LocalBackend:
         return temp, staged
 
     def _has_key_parent(self, file: Path) -> bool:
-        """Whether a directory between the root and `file` is a regular file (a key)."""
+        """Whether a directory between the root and `file` is a regular file (a key), or a
+        dangling symlink, which no write can turn into a directory."""
         parent = file.parent
         while parent != self._root:
-            if _stat_key(parent) is not None:
+            if _stat_key(parent) is not None or (parent.is_symlink() and not parent.exists()):
                 return True
             parent = parent.parent
         return False
@@ -628,7 +645,8 @@ class LocalBackend:
         except (FileExistsError, NotADirectoryError) as e:
             if self._has_key_parent(file):
                 raise KeyConflictError(
-                    f"A parent of {path!r} is a key, so it can't also be a directory."
+                    f"A parent of {path!r} is a key (or a dangling symlink), so it can't also be "
+                    "a directory."
                 ) from e
             # `mkdir` saw the directory, then a concurrent delete removed it before `mkdir` checked
             # that it was one.
@@ -672,8 +690,20 @@ class LocalBackend:
         with _key_errors(directory):
             if target == self._root:
                 _remove_tree(self._root, remove_self=False)
-            elif target.is_dir() and not target.is_symlink():
+            elif not self._through_symlink(target) and target.is_dir():
                 _remove_tree(target, remove_self=True)
+
+    def _through_symlink(self, target: Path) -> bool:
+        """Whether `target`, or a directory between the root and it, is a symlink.
+
+        The tree that listings and `delete_dir` walk stops at a symlink to a directory: what lies
+        beyond one may lie outside the root, and deleting it could delete data no key names.
+        """
+        while target != self._root:
+            if target.is_symlink():
+                return True
+            target = target.parent
+        return False
 
     # --- Listable
 
@@ -681,11 +711,15 @@ class LocalBackend:
         target = self._directory(directory)
         prefix = "" if directory == "" else f"{directory}/"
         with _key_errors(directory):
+            if self._through_symlink(target):
+                return iter(())
             return iter(list(_walk(target, prefix)))
 
     def list_dir(self, directory: str) -> Iterator[ListItem]:
         target = self._directory(directory)
         with _key_errors(directory):
+            if self._through_symlink(target):
+                return iter(())
             try:
                 entries = list(os.scandir(target))
             except (FileNotFoundError, NotADirectoryError):
@@ -699,22 +733,34 @@ def _walk(directory: Path, prefix: str) -> Iterator[str]:
     except (FileNotFoundError, NotADirectoryError):
         return
     for entry in entries:
-        if entry.name.endswith(RESERVED_SUFFIX):
+        if _is_reserved(entry.name):
             continue
         if entry.is_dir(follow_symlinks=False):
             yield from _walk(Path(entry.path), f"{prefix}{entry.name}/")
-        else:
+        elif _is_key_file(entry):
             yield f"{prefix}{entry.name}"
 
 
 def _classify(entries: list[os.DirEntry[str]]) -> Iterator[ListItem]:
     for entry in entries:
-        if entry.name.endswith(RESERVED_SUFFIX):
+        if _is_reserved(entry.name):
             continue
         if entry.is_dir(follow_symlinks=False):
             yield Prefix(entry.name)
-        else:
+        elif _is_key_file(entry):
             yield Key(entry.name)
+
+
+def _is_key_file(entry: os.DirEntry[str]) -> bool:
+    """Whether `entry` reads as a key: a regular file, or a symlink to one (as `get` reads it).
+
+    A symlink to a directory, a dangling symlink, and special files are neither keys nor
+    directories, so listings leave them out.
+    """
+    try:
+        return entry.is_file()
+    except OSError:
+        return False
 
 
 if sys.platform == "win32":
