@@ -87,8 +87,8 @@ jobs:
       - name: Run ruff
         run: just lint
 
-  mypy:
-    name: mypy
+  typecheck:
+    name: mypy and pyright
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -107,7 +107,7 @@ jobs:
         with:
           repo: casey/just
           version: 1.58.0
-      - name: Run mypy
+      - name: Run mypy and pyright
         run: just typecheck
 
   legacy-in-sync:
@@ -158,7 +158,7 @@ jobs:
 
   zarr-storage-complete:
     name: zarr-storage complete
-    needs: [test, ruff, mypy, legacy-in-sync, docs]
+    needs: [test, ruff, typecheck, legacy-in-sync, docs]
     if: always()
     runs-on: ubuntu-latest
     steps:

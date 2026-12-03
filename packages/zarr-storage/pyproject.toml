@@ -40,7 +40,9 @@ dependencies = [
 [project.optional-dependencies]
 # `FsspecStore` and `ObjectStore`, with zarr's floors.
 remote = ["fsspec>=2023.10.0", "obstore>=0.5.1"]
-# The `zarr_storage.legacy.testing` conformance suite.
+# `zarr_storage.experimental.backends.ObjectStoreBackend`.
+obstore = ["obstore>=0.12"]
+# The conformance suites in `zarr_storage.legacy.testing` and `zarr_storage.experimental.testing`.
 testing = ["pytest>=9", "pytest-asyncio>=1.0", "hypothesis>=6.160"]
 
 [project.entry-points.pytest11]
@@ -58,7 +60,7 @@ test = [
     "pytest>=9",
     "pytest-asyncio>=1.0",
     "fsspec>=2023.10.0",
-    "obstore>=0.5.1",
+    "obstore>=0.12",
     "universal-pathlib",
     "hypothesis>=6.160",
     # `FsspecStore` against a mock S3 server.
@@ -102,6 +104,7 @@ include = [
     "/mkdocs.yml",
     "/justfile",
     "/CHANGELOG.md",
+    "/DESIGN.md",
 ]
 # The shared docs config and header script are symlinks out of the package
 # directory in the repository; ship the files they point at, since a link out
@@ -116,15 +119,26 @@ exclude = ["/mkdocs-base.yml", "/docs/_static/source-version.js"]
 extend = "../../pyproject.toml"
 target-version = "py312"
 
-# As zarr's own tests, which these are copies of.
+[tool.ruff.lint]
+# Use `object` for "any value"; a genuinely dynamic annotation needs a noqa
+# saying why. The legacy code is zarr's, which doesn't have this rule.
+extend-select = ["ANN401"]
+
 [tool.ruff.lint.extend-per-file-ignores]
-"tests/legacy/**" = ["ANN001", "ANN201", "E402", "SIM117"]
+"src/zarr_storage/legacy/**" = ["ANN401"]
+# Written with `TypeVar`s: `Store` is covariant in its backend, and its methods' `self` types share
+# the variables.
+"src/zarr_storage/experimental/**" = ["UP046", "UP047"]
+# As zarr's own tests, which these are copies of.
+"tests/legacy/**" = ["ANN001", "ANN201", "ANN401", "E402", "SIM117"]
 
 [tool.pytest.ini_options]
 minversion = "9"
 testpaths = ["tests"]
 strict = true
 addopts = ["-ra", "--import-mode=importlib"]
+# So processes that tests spawn can import the test modules.
+pythonpath = ["."]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 faulthandler_timeout = 600
@@ -143,9 +157,30 @@ markers = [
     "s3: mark a test as requiring a (mock) S3 backend via moto",
 ]
 
-# The root configuration: the code is zarr's, checked there with mypy.
+# Pyright checks the experimental API. The legacy code is zarr's, and is checked with mypy, as it
+# is there.
+[tool.pyright]
+include = ["src/zarr_storage/experimental", "tests/experimental"]
+enableTypeIgnoreComments = false
+reportUnnecessaryTypeIgnoreComment = "error"
+extraPaths = ["."]
+typeCheckingMode = "strict"
+pythonVersion = "3.12"
+
+[[tool.pyright.executionEnvironments]]
+root = "tests"
+reportMissingTypeArgument = false
+reportPrivateUsage = false
+reportUnknownArgumentType = false
+reportUnknownLambdaType = false
+reportUnknownMemberType = false
+reportUnknownParameterType = false
+reportUnknownVariableType = false
+reportUnusedFunction = false
+
+# The root configuration.
 [tool.mypy]
-files = ["src"]
+files = ["src/zarr_storage/__init__.py", "src/zarr_storage/_pytest_plugin.py", "src/zarr_storage/legacy"]
 python_version = "3.12"
 ignore_missing_imports = true
 namespace_packages = false

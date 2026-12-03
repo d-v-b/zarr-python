@@ -51,9 +51,10 @@ test-versions *args:
 lint:
     uvx ruff@{{ ruff_version }} check .
 
-# Type-check the package sources
+# Type-check the package: the legacy code with mypy, as zarr does, the rest with pyright
 typecheck:
     uv run --python 3.12 --group test --with mypy=={{ mypy_version }} mypy
+    uv run --python 3.12 --group test --with pyright pyright
 
 # Copy the store code of `src/zarr` to `zarr_storage.legacy`; with --check, only report differences
 sync-legacy *args:

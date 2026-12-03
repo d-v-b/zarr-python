@@ -20,10 +20,15 @@ validation:
 
 nav:
   - index.md
+  - The experimental API: experimental.md
+  - Design: design.md
   - API Reference:
       - api/index.md
       - '<code class="doc-symbol doc-symbol-toc doc-symbol-module"></code> <code>zarr_storage.legacy</code>': api/legacy.md
       - '<code class="doc-symbol doc-symbol-toc doc-symbol-module"></code> <code>zarr_storage.legacy.testing</code>': api/legacy_testing.md
+      - '<code class="doc-symbol doc-symbol-toc doc-symbol-module"></code> <code>zarr_storage.experimental</code>': api/experimental.md
+      - '<code class="doc-symbol doc-symbol-toc doc-symbol-module"></code> <code>zarr_storage.experimental.backends</code>': api/experimental_backends.md
+      - '<code class="doc-symbol doc-symbol-toc doc-symbol-module"></code> <code>zarr_storage.experimental.testing</code>': api/experimental_testing.md
   - Release notes: release-notes.md
   # This site is a Read the Docs subproject of zarr-python; give readers a way
   # back to the parent docs, which list every companion package.
