@@ -24,7 +24,8 @@ if TYPE_CHECKING:
     from zarr_storage.legacy.core.buffer import BufferPrototype
 
 
-logger = getLogger(__name__)
+# Not `__name__`: this module is in `zarr` and in `zarr_storage.legacy`, and logs as zarr in both.
+logger = getLogger("zarr.storage._memory")
 
 
 def _copy_buffer(value: Buffer) -> Buffer:
