@@ -32,6 +32,7 @@ from zarr_indexing import (
     IndexDomain,
     IndexTransform,
     LazyArray,
+    NoBasicSelectionError,
     ReadContext,
     VaryingDimension,
     dimension_grids_from_chunks,
@@ -2620,3 +2621,63 @@ def test_dask_is_only_required_for_tokenization(monkeypatch: pytest.MonkeyPatch)
     np.testing.assert_array_equal(view.result(), data[1:])
     with pytest.raises(ModuleNotFoundError):
         view.__dask_tokenize__()
+
+
+# ---------------------------------------------------------------------------
+# Backend-native selection lowering
+# ---------------------------------------------------------------------------
+
+
+def test_part_selections_carry_the_read() -> None:
+    """The lowered selections agree with the documented assemblies.
+
+    `out[part.out_selection] = data[part.source_selection]` reproduces the
+    view (the loop a consumer runs when it plans here but fetches through its
+    own I/O layer), and `chunk_local_selection` reads the same values from the
+    part's grid cell (the loop a decoded-chunk cache runs).
+    """
+    data = reference()
+    view = LazyArray.from_numpy(data).with_parts((3, 2, 3))
+    cases = (
+        view,
+        view[1:6, ::2, 1:],
+        view[::-1, 2, 1::2],
+        # The single-coordinate gather collapses to a constant and keeps its
+        # axis through a length-1 slice.
+        view.oindex[:, [2], :],
+        view[5, 1, 2],
+        view.unpartitioned()[2:6, :, ::2],
+        # Fabricated axes lower back to the newaxis that made them.
+        view[None, 1:6, :, None, ::2],
+        # A part's view, repartitioned, still plans over the source's own
+        # coordinates, so its cells are the source's cells.
+        next(view[1:6, 1:4, :].parts()).view.with_parts((2, 1, 2)),
+    )
+    for case in cases:
+        expected = np.asarray(case.result())
+        out = np.full(case.shape, -1, dtype=case.dtype)
+        for part in case.parts():
+            slab = data[part.source_selection]
+            chunk_domain = part.projection.chunk_domain
+            cell = data[
+                tuple(
+                    slice(lo, hi)
+                    for lo, hi in zip(
+                        chunk_domain.inclusive_min, chunk_domain.exclusive_max, strict=True
+                    )
+                )
+            ]
+            np.testing.assert_array_equal(cell[part.chunk_local_selection], slab)
+            out[part.out_selection] = slab
+        np.testing.assert_array_equal(out, expected)
+
+
+def test_query_part_selections_refuse_to_lower() -> None:
+    """A query part has no slab; both spellings must say so, not guess."""
+    view = LazyArray.from_numpy(reference()).with_parts((3, 2, 3)).oindex[[6, 1, 1], :, :]
+    part = next(view.parts())
+    assert not part.view.is_box
+    with pytest.raises(NoBasicSelectionError, match="ArrayMap"):
+        _ = part.source_selection
+    with pytest.raises(NoBasicSelectionError, match="ArrayMap"):
+        _ = part.chunk_local_selection

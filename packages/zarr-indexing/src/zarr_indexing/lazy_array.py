@@ -190,6 +190,8 @@ if TYPE_CHECKING:
 
     import numpy.typing as npt
 
+    from zarr_indexing.transform import BasicSelection
+
     SelectFn = Callable[[Any, SelectionMode], "LazyArray"]
 
 __all__ = ["LazyArray", "Partition"]
@@ -559,6 +561,76 @@ class Partition:
     def is_complete(self) -> bool:
         """Whether the projection proves it covers the entire selected cell."""
         return self.projection.coverage == "full"
+
+    @property
+    def source_selection(self) -> BasicSelection:
+        """The basic selection on the raw wrapped array that reads this part.
+
+        Lowered from `view.transform` by
+        [`IndexTransform.as_basic_selection`][zarr_indexing.transform.IndexTransform.as_basic_selection],
+        so the coordinates are global to `view.array` and
+        `view.array[part.source_selection]` reads the same block
+        `view.result()` reads, in the same order. This is the request to hand
+        to a consumer-owned I/O layer whose vocabulary is a basic selection
+        rather than a transform. When that backend accepts NumPy's complete
+        basic-selection dialect, assembly is one line per part:
+
+        ```python
+        out[part.out_selection] = await source.getitem(part.source_selection)
+        ```
+
+        A query part has no slab to request and raises
+        [`NoBasicSelectionError`][zarr_indexing.errors.NoBasicSelectionError],
+        as do the two degenerate boxes with no basic-selection spelling: an
+        axis restored by repetition (reached by gathering a collapsed constant
+        with duplicates) and an axis broadcast from one cell. `view.is_box` is
+        therefore necessary but not sufficient; catching the error is what
+        decides it, and a consumer mixing selection kinds falls back to
+        `view.result()` for the parts that refuse. A consumer that must stay
+        on its own I/O path even for query parts can instead fetch the cover
+        half of
+        [`view.transform.decompose()`][zarr_indexing.transform.IndexTransform.decompose]
+        and finish the gather in memory. A reversing view lowers to a
+        negative-step slice and a fabricated axis to `None`, which a backend
+        narrower than NumPy may not accept.
+
+        Examples
+        --------
+        >>> import numpy as np
+        >>> view = LazyArray.from_numpy(np.arange(12).reshape(3, 4)).with_parts((2, 2))
+        >>> [part.source_selection for part in view[1:, ::2].parts()]
+        [(slice(1, 2, 1), slice(0, 1, 2)), (slice(1, 2, 1), slice(2, 3, 2)), \
+(slice(2, 3, 1), slice(0, 1, 2)), (slice(2, 3, 1), slice(2, 3, 2))]
+        """
+        return self.view.transform.as_basic_selection()
+
+    @property
+    def chunk_local_selection(self) -> BasicSelection:
+        """The same read as `source_selection`, relative to the part's grid cell.
+
+        Lowered from `projection.chunk_transform`, so coordinate 0 per axis is
+        `projection.chunk_domain`'s origin. For a consumer that caches decoded
+        cells, this is the selection to apply to a cached cell: with `cell`
+        holding `view.array[projection.chunk_domain]`,
+        `cell[part.chunk_local_selection]` yields the same values as
+        `view.array[part.source_selection]`, and both land at `out_selection`
+        in the result buffer.
+
+        Defined exactly when `source_selection` is: the two lower the same
+        maps, so a part that refuses one spelling refuses both.
+
+        Examples
+        --------
+        >>> import numpy as np
+        >>> view = LazyArray.from_numpy(np.arange(12).reshape(3, 4)).with_parts((2, 2))
+        >>> part = next(view[1:, :2].parts())
+        >>> (part.base_coords, part.source_selection, part.chunk_local_selection)
+        ((0, 0), (slice(1, 2, 1), slice(0, 2, 1)), (slice(1, 2, 1), slice(0, 2, 1)))
+        >>> part = next(view[2:, :2].parts())
+        >>> (part.base_coords, part.source_selection, part.chunk_local_selection)
+        ((1, 0), (slice(2, 3, 1), slice(0, 2, 1)), (slice(0, 1, 1), slice(0, 2, 1)))
+        """
+        return self.projection.chunk_transform.as_basic_selection()
 
 
 def _validate_prepared_parts(parts: Sequence[Partition], out_shape: tuple[int, ...]) -> None:
