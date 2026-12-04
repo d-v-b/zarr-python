@@ -22,7 +22,8 @@ pip install zarr-storage
 ```
 
 The `remote` extra adds fsspec and obstore, for `FsspecStore` and `ObjectStore`.
-The `testing` extra adds what the store conformance suite needs.
+The `obstore` extra adds the newer obstore that the experimental API needs. The
+`testing` extra adds what the conformance suites need.
 
 ## Use
 
@@ -43,4 +44,6 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-See the [API reference](api/index.md).
+The next store API is being developed in
+[`zarr_storage.experimental`](experimental.md). See also the
+[API reference](api/index.md).

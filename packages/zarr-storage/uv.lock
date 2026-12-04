@@ -2863,6 +2863,9 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+obstore = [
+    { name = "obstore" },
+]
 remote = [
     { name = "fsspec" },
     { name = "obstore" },
@@ -2901,12 +2904,13 @@ requires-dist = [
     { name = "fsspec", marker = "extra == 'remote'", specifier = ">=2023.10.0" },
     { name = "hypothesis", marker = "extra == 'testing'", specifier = ">=6.160" },
     { name = "numpy", specifier = ">=2" },
+    { name = "obstore", marker = "extra == 'obstore'", specifier = ">=0.12" },
     { name = "obstore", marker = "extra == 'remote'", specifier = ">=0.5.1" },
     { name = "packaging", specifier = ">=24.0" },
     { name = "pytest", marker = "extra == 'testing'", specifier = ">=9" },
     { name = "pytest-asyncio", marker = "extra == 'testing'", specifier = ">=1.0" },
 ]
-provides-extras = ["remote", "testing"]
+provides-extras = ["obstore", "remote", "testing"]
 
 [package.metadata.requires-dev]
 docs = [
@@ -2922,7 +2926,7 @@ test = [
     { name = "fsspec", specifier = ">=2023.10.0" },
     { name = "hypothesis", specifier = ">=6.160" },
     { name = "moto", extras = ["s3", "server"] },
-    { name = "obstore", specifier = ">=0.5.1" },
+    { name = "obstore", specifier = ">=0.12" },
     { name = "pytest", specifier = ">=9" },
     { name = "pytest-asyncio", specifier = ">=1.0" },
     { name = "requests" },
