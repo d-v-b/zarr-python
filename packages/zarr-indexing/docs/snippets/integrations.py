@@ -4,7 +4,14 @@ from typing import Any
 
 import numpy as np
 
-from zarr_indexing import IndexDomain, LazyArray
+from zarr_indexing import (
+    IndexDomain,
+    LazyArray,
+    NoBasicSelectionError,
+    Partition,
+    ReadContext,
+    numpy_reader,
+)
 
 
 # --8<-- [start:zarr-consumer]
@@ -165,3 +172,32 @@ assert all(
     for key in slab_source.keys
 )
 # --8<-- [end:dense-box-repartition]
+
+
+# --8<-- [start:consumer-owned-io]
+def read_part(part: Partition, consumer_io: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
+    """Read one part through the consumer's own I/O, never through the wrapper."""
+    try:
+        selection = part.source_selection
+    except NoBasicSelectionError:
+        cover, residual = part.view.transform.decompose()
+        out = np.empty(part.view.shape, dtype=part.view.dtype)
+        numpy_reader.read_into(consumer_io[cover], ReadContext(residual), out)
+        return out
+    return consumer_io[selection]
+
+
+recorder = RecordingArray(np.arange(100).reshape(10, 10), chunks=(4, 4))
+planner = LazyArray(recorder)
+consumer_io = np.arange(100).reshape(10, 10)  # stands in for the consumer's I/O layer
+
+for request, expected in (
+    (planner[1:9:2, 4:], consumer_io[1:9:2, 4:]),  # each part is a basic selection
+    (planner.oindex[[9, 0, 0], 2:7], consumer_io[[9, 0, 0], 2:7]),  # no part is
+):
+    assembled = np.empty(request.shape, dtype=request.dtype)
+    for part in request.parts():
+        assembled[part.out_selection] = read_part(part, consumer_io)
+    assert (assembled == expected).all()
+assert recorder.keys == []  # the planner's own source was never read
+# --8<-- [end:consumer-owned-io]
