@@ -1480,19 +1480,33 @@ class _PausingReadStore(MemoryStore):
 
 
 class _PausingWriteStore(MemoryStore):
-    """A `MemoryStore` whose writes of `pause_value` pause after writing, until `resume` is set."""
+    """
+    A `MemoryStore` whose writes, while `pause` is true, pause after changing the store until
+    `resume` is set.
+    """
 
-    def __init__(self, pause_value: bytes) -> None:
+    def __init__(self) -> None:
         super().__init__()
-        self.pause_value = pause_value
+        self.pause = False
         self.written = asyncio.Event()
         self.resume = asyncio.Event()
 
-    async def set(self, key: str, value: Buffer, byte_range: tuple[int, int] | None = None) -> None:
-        await super().set(key, value, byte_range)
-        if value.to_bytes() == self.pause_value:
+    async def _pause_after_write(self) -> None:
+        if self.pause:
             self.written.set()
             await self.resume.wait()
+
+    async def set(self, key: str, value: Buffer, byte_range: tuple[int, int] | None = None) -> None:
+        await super().set(key, value, byte_range)
+        await self._pause_after_write()
+
+    async def delete(self, key: str) -> None:
+        await super().delete(key)
+        await self._pause_after_write()
+
+    async def clear(self) -> None:
+        await super().clear()
+        await self._pause_after_write()
 
 
 async def _assert_reads_match_source(cached: CacheStore, key: str) -> None:
@@ -1549,11 +1563,13 @@ async def test_overlapping_writes_leave_the_cache_matching_the_source() -> None:
     When two writes to one key overlap, the cache does not keep the value of the write that
     reached the source first.
     """
-    source = _PausingWriteStore(pause_value=b"first value")
+    source = _PausingWriteStore()
     cache = MemoryStore()
     cached = CacheStore(source, cache_store=cache)
+    source.pause = True
     first = asyncio.create_task(cached.set("d/k", CPUBuffer.from_bytes(b"first value")))
     await source.written.wait()
+    source.pause = False
 
     await cached.set("d/k", CPUBuffer.from_bytes(b"second value"))
     source.resume.set()
@@ -1566,25 +1582,35 @@ async def test_overlapping_writes_leave_the_cache_matching_the_source() -> None:
 
 
 @_cache_writes
+@pytest.mark.parametrize("cancelled_while", ["writing_source", "waiting_for_lock"])
 async def test_cancelled_write_still_updates_the_cache(
-    write: Callable[[CacheStore], Awaitable[None]],
+    write: Callable[[CacheStore], Awaitable[None]], cancelled_while: str
 ) -> None:
     """
-    Cancelling a write after it reached the source, while it waits to update the cache, does
-    not leave the old value cached.
+    Cancelling a write after it changed the source, either before the source call returned or
+    while the write waits to update the cache, does not leave the old value cached.
     """
-    source = MemoryStore()
+    source = _PausingWriteStore()
     cached = CacheStore(source, cache_store=MemoryStore())
     await cached.set("d/k", CPUBuffer.from_bytes(b"old value"))
-    snapshot = dict(source._store_dict)
-    async with cached._state.lock:
-        task = asyncio.ensure_future(write(cached))
-        for _ in range(10):
-            await asyncio.sleep(0)
-        assert source._store_dict != snapshot
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
+    match cancelled_while:
+        case "writing_source":
+            source.pause = True
+            task = asyncio.ensure_future(write(cached))
+            await source.written.wait()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        case "waiting_for_lock":
+            snapshot = dict(source._store_dict)
+            async with cached._state.lock:
+                task = asyncio.ensure_future(write(cached))
+                for _ in range(10):
+                    await asyncio.sleep(0)
+                assert source._store_dict != snapshot
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
     # Wait for the shielded cache update, which queued for the lock before this.
     async with cached._state.lock:
         pass

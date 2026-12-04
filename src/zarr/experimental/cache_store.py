@@ -210,17 +210,17 @@ class CacheStore(WrapperStore[Store]):
             return
         # Release the old entry first, so making room counts only the other entries.
         self._remove_from_tracking(entry_key)
-        await self._accommodate_value(value_size)
-        if isinstance(entry_key, str):
-            try:
+        try:
+            await self._accommodate_value(value_size)
+            if isinstance(entry_key, str):
                 await self._cache.set(entry_key, value)
-            except BaseException:
-                # The write may have left the old value behind, untracked.
-                await self._cache.delete(entry_key)
-                raise
-        else:
-            base_key, byte_range = entry_key
-            self._state.range_cache.setdefault(base_key, {})[byte_range] = value
+            else:
+                base_key, byte_range = entry_key
+                self._state.range_cache.setdefault(base_key, {})[byte_range] = value
+        except BaseException:
+            # A failed eviction or write can leave the replaced value behind, untracked.
+            await self._drop_entry(entry_key)
+            raise
         self._state.cache_order[entry_key] = None
         self._state.current_size += value_size
         self._state.key_sizes[entry_key] = value_size
@@ -282,12 +282,12 @@ class CacheStore(WrapperStore[Store]):
 
         Must be called while holding self._state.lock.
         """
-        await self._cache.clear()
         self._state.key_insert_times.clear()
         self._state.cache_order.clear()
         self._state.key_sizes.clear()
         self._state.range_cache.clear()
         self._state.current_size = 0
+        await self._cache.clear()
 
     # ------------------------------------------------------------------
     # source operations in flight
@@ -335,13 +335,16 @@ class CacheStore(WrapperStore[Store]):
         """Run `write`, a write of `key` to the source store, then settle the cache for it.
 
         A write that raises is taken to have left the source unchanged, so the cache is left
-        as it was. Once the write succeeded, settling is shielded from cancellation: the
-        cache must follow the source even if the caller is cancelled while waiting for the
-        lock.
+        as it was. A cancelled write may still have reached the source, so its entry is
+        dropped. Settling is shielded from cancellation: the cache must follow the source
+        even if the caller is cancelled while waiting for the lock.
         """
         op = self._begin(key)
         try:
             await write
+        except asyncio.CancelledError:
+            await asyncio.shield(self._settle_write(op, None))
+            raise
         except BaseException:
             self._end(op)
             raise
@@ -372,12 +375,12 @@ class CacheStore(WrapperStore[Store]):
         async with self._state.lock:
             for key in [key for key in self._state.pending if key.startswith(prefix)]:
                 self._supersede(key)
-            await self._cache.delete_dir(prefix)
             for key in [key for key in self._state.range_cache if key.startswith(prefix)]:
                 self._invalidate_range_entries(key)
             for entry_key in list(self._state.key_sizes):
                 if isinstance(entry_key, str) and entry_key.startswith(prefix):
                     self._remove_from_tracking(entry_key)
+            await self._cache.delete_dir(prefix)
 
     async def _settle_clear(self) -> None:
         """Drop every cache entry after a source `clear`."""
@@ -537,17 +540,28 @@ class CacheStore(WrapperStore[Store]):
     async def clear(self) -> None:
         """Clear the source store and both caches.
 
-        If clearing the source raises, the caches are left as they were.
+        If clearing the source raises, the caches are left as they were. If the caller is
+        cancelled, the caches are cleared anyway, since the source may have been.
         """
-        await super().clear()
+        try:
+            await super().clear()
+        except asyncio.CancelledError:
+            await asyncio.shield(self._settle_clear())
+            raise
         await asyncio.shield(self._settle_clear())
 
     async def delete_dir(self, prefix: str) -> None:
         """Delete a source directory and invalidate its cached entries.
 
-        If deleting from the source raises, the caches are left as they were.
+        If deleting from the source raises, the caches are left as they were. If the caller
+        is cancelled, the entries are invalidated anyway, since the source may have deleted
+        them.
         """
-        await super().delete_dir(prefix)
+        try:
+            await super().delete_dir(prefix)
+        except asyncio.CancelledError:
+            await asyncio.shield(self._settle_delete_dir(prefix))
+            raise
         await asyncio.shield(self._settle_delete_dir(prefix))
 
     def cache_info(self) -> dict[str, Any]:
