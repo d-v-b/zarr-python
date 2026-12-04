@@ -1,20 +1,49 @@
-"""Canonical index-error types raised by the transform algebra.
+"""Canonical error types raised by the transform algebra.
 
-Both subclass the built-in `IndexError`, so an `except IndexError` catch site
-keeps working unchanged whichever library raised.
+The two index errors subclass the built-in `IndexError`, so an
+`except IndexError` catch site keeps working unchanged whichever library
+raised. `zarr.errors` defines classes of the same names, and they are *not*
+these objects: `zarr.errors.BoundsCheckError is BoundsCheckError` is false.
+Catching zarr's class does not catch this package's errors. Import these from
+here, or catch their shared built-in `IndexError` base to handle both
+libraries.
 
-`zarr.errors` defines classes of the same names, and they are *not* these
-objects: `zarr.errors.BoundsCheckError is BoundsCheckError` is false. Catching
-zarr's class does not catch this package's errors. Import these from here,
-or catch their shared built-in `IndexError` base to handle both libraries.
+`NoBasicSelectionError`, the refusal to lower a transform to a basic
+selection, subclasses `ValueError` and has no `zarr.errors` counterpart.
 """
 
 from __future__ import annotations
 
 __all__ = [
     "BoundsCheckError",
+    "NoBasicSelectionError",
     "VindexInvalidSelectionError",
 ]
+
+
+class NoBasicSelectionError(ValueError):
+    """The transform has no basic-selection spelling.
+
+    `IndexTransform.as_basic_selection` is a partial function: integers,
+    slices, and `None` spell exactly the reads that take one source axis per
+    result axis, in increasing order, each an arithmetic progression of
+    nonnegative coordinates. A transform outside that set (a query's lookup
+    table, a stride-0 broadcast, transposed or repeated axes, a negative
+    coordinate) is refused with this error rather than approximated.
+    `IndexTransform.decompose` refuses only the negative coordinate.
+
+    A dedicated subclass, so a consumer's fallback
+    (`except NoBasicSelectionError: read through a reader instead`) cannot
+    silently absorb a defect that raises a plain `ValueError`.
+
+    Examples
+    --------
+    >>> from zarr_indexing import IndexTransform
+    >>> IndexTransform.from_shape((10,)).oindex[[3, 1, 1]].as_basic_selection()
+    Traceback (most recent call last):
+        ...
+    zarr_indexing.errors.NoBasicSelectionError: ...
+    """
 
 
 class VindexInvalidSelectionError(IndexError):

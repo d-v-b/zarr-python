@@ -11,11 +11,7 @@ import numpy as np
 from zarr_indexing._affine import checked_affine
 from zarr_indexing.chunk_resolution import ChunkProjection  # noqa: TC001 (runtime annotation)
 from zarr_indexing.output_map import ArrayMap, ConstantMap, DimensionMap
-from zarr_indexing.transform import (
-    IndexTransform,
-    _decompose_basic,
-    _decompose_unit_step,
-)
+from zarr_indexing.transform import IndexTransform  # noqa: TC001 (doctest runtime)
 
 __all__ = [
     "BasicReader",
@@ -142,7 +138,7 @@ class BasicReader:
     def read_into(self, source: Any, context: ReadContext, out: Any, /) -> None:
         """Read one transform through a positive-slice slab and residual lowering."""
         transform = context.transform
-        key, residual = _decompose_basic(transform)
+        key, residual = transform.decompose()
         block = np.asanyarray(source[key])
         out[...] = _lower(block, residual)
 
@@ -171,7 +167,7 @@ class NumPyReader:
     def read_into(self, source: Any, context: ReadContext, out: Any, /) -> None:
         """Read one transform through a narrowed slab into `out`."""
         transform = context.transform
-        key, residual = _decompose_basic(transform)
+        key, residual = transform.decompose()
         block = np.asanyarray(source[key])
         out[...] = _lower(block, residual)
 
@@ -214,7 +210,7 @@ class UnitStepReader:
     def read_into(self, source: Any, context: ReadContext, out: Any, /) -> None:
         """Read one transform through an ascending unit-step slab into `out`."""
         transform = context.transform
-        key, residual = _decompose_unit_step(transform)
+        key, residual = transform.decompose_unit_step()
         block = np.asanyarray(source[key])
         out[...] = _lower(block, residual)
 

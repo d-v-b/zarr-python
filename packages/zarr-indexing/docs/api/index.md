@@ -32,7 +32,9 @@ and the wire format built on top of it.
   one per storage dimension
 - [`zarr_indexing.transform`](transform.md) — `IndexTransform`, which pairs a
   domain with output maps, plus the indexing (`[...]`, `.oindex`, `.vindex`),
-  `intersect`, `translate`, and `compose` operations, and `selection_to_transform`
+  `intersect`, `translate`, and `compose` operations, and `selection_to_transform`;
+  `as_basic_selection` lowers a box transform to a NumPy `BasicSelection`, and
+  `decompose` factors any transform into a basic cover and an in-memory residual
 
 **Chunk resolution**
 
@@ -77,9 +79,11 @@ and the wire format built on top of it.
 
 **Errors**
 
-- [`zarr_indexing.errors`](errors.md) — the index-error types this package
-  raises, also exported at the top level. `zarr.errors` defines classes of the
-  same names, which are different objects; both subclass `IndexError`
+- [`zarr_indexing.errors`](errors.md) — the error types this package
+  raises, also exported at the top level. `zarr.errors` defines index errors of
+  the same names, which are different objects; both subclass `IndexError`.
+  `NoBasicSelectionError`, a `ValueError`, refuses a transform that has no
+  basic-selection spelling
 
 **Test support** (needs the `testing` extra)
 
