@@ -178,8 +178,6 @@ class CacheStore(WrapperStore[Store]):
         For ``(str, ByteRequest)`` keys the entry is removed from the
         in-memory range cache.
         """
-        key_size = self._state.key_sizes.get(entry_key, 0)
-
         if isinstance(entry_key, str):
             await self._cache.delete(entry_key)
         else:
@@ -190,10 +188,7 @@ class CacheStore(WrapperStore[Store]):
                 if not per_key:
                     del self._state.range_cache[base_key]
 
-        self._state.cache_order.pop(entry_key, None)
-        self._state.key_insert_times.pop(entry_key, None)
-        self._state.key_sizes.pop(entry_key, None)
-        self._state.current_size = max(0, self._state.current_size - key_size)
+        self._remove_from_tracking(entry_key)
         self._state.evictions += 1
 
     async def _track_entry(self, entry_key: _CacheEntryKey, value: Buffer) -> bool:
@@ -212,10 +207,9 @@ class CacheStore(WrapperStore[Store]):
             return False
 
         async with self._state.lock:
-            # If key already exists, subtract old size first
-            if entry_key in self._state.key_sizes:
-                old_size = self._state.key_sizes[entry_key]
-                self._state.current_size -= old_size
+            # Release the old entry first, so making room cannot evict the entry being replaced
+            # and release its size a second time.
+            self._remove_from_tracking(entry_key)
 
             # Make room for the new value
             await self._accommodate_value(value_size)
@@ -235,13 +229,16 @@ class CacheStore(WrapperStore[Store]):
                 self._state.cache_order.move_to_end(entry_key)
 
     def _remove_from_tracking(self, entry_key: _CacheEntryKey) -> None:
-        """Remove an entry from all tracking structures.
+        """Remove an entry from all tracking structures and release its size.
+
+        This is the only place a tracked entry leaves the size accounting, so
+        `current_size` always equals the sum of `key_sizes`.
 
         Must be called while holding self._state.lock.
         """
         self._state.cache_order.pop(entry_key, None)
         self._state.key_insert_times.pop(entry_key, None)
-        self._state.key_sizes.pop(entry_key, None)
+        self._state.current_size -= self._state.key_sizes.pop(entry_key, 0)
 
     def _invalidate_range_entries(self, key: str) -> None:
         """Remove all byte-range entries for *key* from the range cache and tracking.
@@ -251,11 +248,7 @@ class CacheStore(WrapperStore[Store]):
         per_key = self._state.range_cache.pop(key, None)
         if per_key is not None:
             for byte_range in per_key:
-                entry_key: _CacheEntryKey = (key, byte_range)
-                entry_size = self._state.key_sizes.pop(entry_key, 0)
-                self._state.cache_order.pop(entry_key, None)
-                self._state.key_insert_times.pop(entry_key, None)
-                self._state.current_size = max(0, self._state.current_size - entry_size)
+                self._remove_from_tracking((key, byte_range))
 
     # ------------------------------------------------------------------
     # get helpers
@@ -423,8 +416,13 @@ class CacheStore(WrapperStore[Store]):
         await self._invalidate_key(key)
 
     async def _set_many(self, values: Iterable[tuple[str, Buffer]]) -> None:
-        """Store each pair through `set`, so the cache sees every write."""
-        await asyncio.gather(*starmap(self.set, values))
+        """
+        Store each pair through `set`, so the cache sees every write.
+
+        Only the last value for a repeated key is written: concurrent `set` calls on one key
+        could otherwise leave the cache and the source holding different values.
+        """
+        await asyncio.gather(*starmap(self.set, dict(values).items()))
 
     def set_sync(self, key: str, value: Buffer) -> None:
         """
@@ -461,7 +459,6 @@ class CacheStore(WrapperStore[Store]):
                     self._invalidate_range_entries(key)
             for entry_key in list(self._state.key_sizes):
                 if isinstance(entry_key, str) and entry_key.startswith(prefix):
-                    self._state.current_size -= self._state.key_sizes[entry_key]
                     self._remove_from_tracking(entry_key)
 
     def cache_info(self) -> dict[str, Any]:

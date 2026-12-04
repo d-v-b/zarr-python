@@ -4,6 +4,7 @@ Tests for the dual-store cache implementation.
 
 import asyncio
 import time
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from types import FunctionType
 from typing import Literal
@@ -1220,9 +1221,10 @@ async def test_cache_coherent_after_fused_pipeline_write() -> None:
         np.testing.assert_array_equal(arr[:], np.arange(100, 108))
 
 
-# `WrapperStore` methods that `CacheStore` may inherit unchanged: they read from the source store
-# (correct, if uncached) or manage the wrapper's lifecycle, so they cannot leave the cache stale.
-# Every other `WrapperStore` method writes or deletes, and `CacheStore` must override it.
+# `WrapperStore` and `Store` methods that `CacheStore` may inherit unchanged: they read from the
+# source store (correct, if uncached), read through `get`, or manage the wrapper's lifecycle, so
+# they cannot leave the cache stale. Every other method writes or deletes, and `CacheStore` must
+# override it.
 _WRAPPER_METHODS_SAFE_TO_INHERIT = {
     "__enter__",
     "__eq__",
@@ -1239,15 +1241,20 @@ _WRAPPER_METHODS_SAFE_TO_INHERIT = {
     "exists",
     "get_partial_values",
     "get_ranges",
+    "get_ranges_sync",
     "get_sync",
+    "getsize",
+    "getsize_prefix",
     "is_empty",
     "list",
     "list_dir",
     "list_prefix",
     "open",
     "read_only",
+    "supports_consolidated_metadata",
     "supports_deletes",
     "supports_listing",
+    "supports_partial_writes",
     "supports_writes",
 }
 
@@ -1255,12 +1262,14 @@ _WRAPPER_METHODS_SAFE_TO_INHERIT = {
 def test_cache_store_overrides_every_wrapper_store_mutator() -> None:
     """
     Every `WrapperStore` method that writes or deletes forwards straight to the source store,
-    around the cache, unless `CacheStore` overrides it. A method added to `WrapperStore` fails
-    this test until it is classified as safe to inherit or overridden by `CacheStore`.
+    around the cache, unless `CacheStore` overrides it. A method added to `WrapperStore` or
+    `Store` fails this test until it is classified as safe to inherit or overridden by
+    `CacheStore`.
     """
     wrapper_methods = {
         name
-        for name, attr in vars(WrapperStore).items()
+        for klass in (WrapperStore, Store)
+        for name, attr in vars(klass).items()
         if isinstance(attr, FunctionType | property | classmethod | staticmethod)
     }
     inherited = wrapper_methods - set(vars(CacheStore))
@@ -1305,7 +1314,7 @@ async def test_set_if_not_exists_invalidates_cache(byte_range: RangeByteRequest 
     result = await cached.get("k", proto, byte_range)
     assert result is not None
     assert result.to_bytes() == (b"new-value" if byte_range is None else b"new")
-    # An existing source key is left alone, and the cache still serves its value.
+    # An existing source key is left alone; the read is a miss that fetches the source's value.
     await cached.set_if_not_exists("k", CPUBuffer.from_bytes(b"ignored"))
     result = await cached.get("k", proto)
     assert result is not None
@@ -1329,3 +1338,64 @@ def test_delete_sync_raises() -> None:
     with pytest.raises(TypeError, match="^CacheStore does not support synchronous delete\\.$"):
         cached.delete_sync("k")
     assert "k" in source._store_dict
+
+
+def _assert_size_accounting(cached: CacheStore) -> None:
+    """The cache's size budget counts exactly the entries it tracks."""
+    assert cached.cache_info()["current_size"] == sum(cached._state.key_sizes.values())
+    assert set(cached._state.key_sizes) == set(cached._state.cache_order)
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda cached: cached.delete("k"),
+        lambda cached: cached.set("k", CPUBuffer.from_bytes(b"replaced")),
+        lambda cached: cached.set_if_not_exists("k", CPUBuffer.from_bytes(b"ignored")),
+        lambda cached: cached._set_many([("k", CPUBuffer.from_bytes(b"replaced"))]),
+        lambda cached: cached.delete_dir(""),
+        lambda cached: cached.clear(),
+    ],
+    ids=["delete", "set", "set_if_not_exists", "_set_many", "delete_dir", "clear"],
+)
+@pytest.mark.parametrize("cache_set_data", [True, False])
+async def test_mutators_keep_size_accounting(
+    mutate: Callable[[CacheStore], Awaitable[None]], cache_set_data: bool
+) -> None:
+    """
+    Every mutator releases the size of each entry it drops, so `current_size` never counts
+    entries that are gone; a leak would shrink the usable budget until the cache holds nothing.
+    """
+    source = MemoryStore()
+    cached = CacheStore(
+        source, cache_store=MemoryStore(), max_size=1000, cache_set_data=cache_set_data
+    )
+    proto = default_buffer_prototype()
+    await cached.set("k", CPUBuffer.from_bytes(b"value-of-k"))
+    await cached.set("other", CPUBuffer.from_bytes(b"other-value"))
+    for byte_range in [None, RangeByteRequest(0, 3)]:
+        await cached.get("k", proto, byte_range)
+        await cached.get("other", proto, byte_range)
+    _assert_size_accounting(cached)
+
+    await mutate(cached)
+
+    _assert_size_accounting(cached)
+    for key in ["k", "other"]:
+        for byte_range in [None, RangeByteRequest(0, 3)]:
+            await cached.get(key, proto, byte_range)
+            _assert_size_accounting(cached)
+
+
+async def test_array_creation_keeps_size_accounting() -> None:
+    """
+    Creating arrays in a cached group writes the group's metadata with `set_if_not_exists`
+    each time; the cache's size budget must stay equal to what it tracks.
+    """
+    cached = CacheStore(MemoryStore(), cache_store=MemoryStore(), max_size=3000)
+    group = zarr.create_group(store=cached)
+    for i in range(20):
+        group.create_array(f"a{i}", shape=(4,), dtype="i4")
+        zarr.open_group(store=cached, mode="r")
+    _assert_size_accounting(cached)
+    assert len(cached._state.cache_order) > 1
