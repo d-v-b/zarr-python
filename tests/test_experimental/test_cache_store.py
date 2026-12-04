@@ -1483,7 +1483,7 @@ class _PausingWriteStore(MemoryStore):
     A `MemoryStore` whose writes pause, `"before"` or `"after"` changing the store as `pause`
     says, until `resume` is set.
 
-    Like a store that writes in a thread, a write keeps running when its caller is cancelled.
+    Like a store that writes in a thread, a write keeps running when its caller is canceled.
     """
 
     def __init__(self) -> None:
@@ -1589,6 +1589,7 @@ async def test_read_miss_racing_a_write_does_not_cache_the_old_value(
     source.resume.set()
     await read
 
+    await _assert_cache_coherent(cached)
     await _assert_reads_match_source(cached, "d/k")
     await _assert_cache_coherent(cached)
 
@@ -1612,26 +1613,27 @@ async def test_overlapping_writes_leave_the_cache_matching_the_source() -> None:
 
     assert (await source.get("d/k", default_buffer_prototype())) is not None
     assert "d/k" not in cache._store_dict or cache._store_dict["d/k"].to_bytes() == b"second value"
+    await _assert_cache_coherent(cached)
     await _assert_reads_match_source(cached, "d/k")
     await _assert_cache_coherent(cached)
 
 
 @_cache_writes
-@pytest.mark.parametrize("cancelled_while", ["source_call_running", "waiting_for_lock"])
-async def test_cancelled_write_still_updates_the_cache(
-    write: Callable[[CacheStore], Awaitable[None]], cancelled_while: str
+@pytest.mark.parametrize("canceled_while", ["source_call_running", "waiting_for_lock"])
+async def test_canceled_write_still_updates_the_cache(
+    write: Callable[[CacheStore], Awaitable[None]], canceled_while: str
 ) -> None:
     """
-    Cancelling a write's caller, either while the source call is still running or while the
+    Canceling a write's caller, either while the source call is still running or while the
     write waits to update the cache, does not leave the old value cached once the source
     call has landed.
     """
     source = _PausingWriteStore()
     cached = CacheStore(source, cache_store=MemoryStore())
     await cached.set("d/k", CPUBuffer.from_bytes(b"old value"))
-    match cancelled_while:
+    match canceled_while:
         case "source_call_running":
-            # The source call keeps running after its caller is cancelled, as a thread does,
+            # The source call keeps running after its caller is canceled, as a thread does,
             # and lands later. A read in between caches what the source holds until then.
             source.pause = "before"
             task = asyncio.ensure_future(write(cached))
@@ -1657,6 +1659,7 @@ async def test_cancelled_write_still_updates_the_cache(
     async with cached._state.lock:
         pass
 
+    await _assert_cache_coherent(cached)
     await _assert_reads_match_source(cached, "d/k")
     await _assert_cache_coherent(cached)
 
@@ -1682,8 +1685,8 @@ async def test_read_settling_ahead_of_a_queued_write_is_replaced_by_it() -> None
     await _assert_cache_coherent(cached)
 
 
-async def test_cancelled_read_leaves_the_cache_coherent() -> None:
-    """A read cancelled while waiting to cache its value leaves no trace and no half update."""
+async def test_canceled_read_leaves_the_cache_coherent() -> None:
+    """A read canceled while waiting to cache its value leaves no trace and no half update."""
     source = MemoryStore()
     await source.set("k", CPUBuffer.from_bytes(b"value"))
     cached = CacheStore(source, cache_store=MemoryStore())
@@ -1755,10 +1758,10 @@ async def test_cache_store_failure_does_not_leave_the_replaced_value(
     await _assert_reads_match_source(cached, "other")
 
 
-class _PartlyFailingDeleteStore(MemoryStore):
+class _PartlyFailingDeleteStore(_PausingReadStore):
     """
-    A `MemoryStore` whose deletes, one key at a time, fail after the first one, and whose
-    `exists` fails while `exists_fails` is true.
+    A `_PausingReadStore` whose deletes, one key at a time, fail after the first one, and
+    whose `exists` fails while `exists_fails` is true.
     """
 
     def __init__(self, *, exists_fails: bool) -> None:
@@ -1782,35 +1785,136 @@ class _PartlyFailingDeleteStore(MemoryStore):
             await self.delete(key)
 
 
-@pytest.mark.parametrize(
+_failing_deletions = pytest.mark.parametrize(
     "deletion",
     [lambda cached: cached.delete_dir("d"), lambda cached: cached.clear()],
     ids=["delete_dir", "clear"],
 )
+
+
+@_failing_deletions
 @pytest.mark.parametrize("exists_fails", [False, True])
+@pytest.mark.parametrize("byte_ranges", [[None, RangeByteRequest(0, 3)], [RangeByteRequest(0, 3)]])
 async def test_partly_failed_deletion_drops_deleted_keys(
-    deletion: Callable[[CacheStore], Awaitable[None]], exists_fails: bool
+    deletion: Callable[[CacheStore], Awaitable[None]],
+    exists_fails: bool,
+    byte_ranges: list[ByteRequest | None],
 ) -> None:
     """
-    A source deletion that raises after deleting some keys leaves none of those keys cached.
-    It keeps the entries for keys the source confirms it still holds, and drops them when
-    the source cannot say.
+    A source deletion that raises after deleting some keys leaves none of those keys cached,
+    whether as full values or only as byte ranges. It keeps the entries for keys the source
+    confirms it still holds, and drops them when the source cannot say.
     """
     source = _PartlyFailingDeleteStore(exists_fails=exists_fails)
+    source.resume.set()
     cache = MemoryStore()
-    cached = CacheStore(source, cache_store=cache)
+    cached = CacheStore(source, cache_store=cache, cache_set_data=False)
     for key in ["d/x", "d/y"]:
-        await cached.set(key, CPUBuffer.from_bytes(key.encode() * 2))
-        await cached.get(key, default_buffer_prototype(), RangeByteRequest(0, 3))
+        await source.set(key, CPUBuffer.from_bytes(key.encode() * 2))
+        for byte_range in byte_ranges:
+            await cached.get(key, default_buffer_prototype(), byte_range)
     with pytest.raises(OSError, match="source deletion failed"):
         await deletion(cached)
 
     source.exists_fails = False
     assert set(source._store_dict) == {"d/y"}
-    assert set(cache._store_dict) == (set() if exists_fails else {"d/y"})
+    kept = set() if exists_fails else {"d/y"}
+    assert set(cache._store_dict) == (kept if None in byte_ranges else set())
+    assert set(cached._state.range_cache) == kept
     await _assert_cache_coherent(cached)
     for key in ["d/x", "d/y"]:
         await _assert_reads_match_source(cached, key)
+
+
+@_failing_deletions
+@pytest.mark.parametrize("byte_range", [None, RangeByteRequest(0, 3)])
+async def test_partly_failed_deletion_supersedes_reads_in_flight(
+    deletion: Callable[[CacheStore], Awaitable[None]], byte_range: ByteRequest | None
+) -> None:
+    """
+    A read that fetched a key before a source deletion removed it and then raised does not
+    cache the deleted value.
+    """
+    source = _PartlyFailingDeleteStore(exists_fails=False)
+    for key in ["d/x", "d/y"]:
+        await source.set(key, CPUBuffer.from_bytes(key.encode() * 2))
+    cached = CacheStore(source, cache_store=MemoryStore())
+    read = asyncio.create_task(cached.get("d/x", default_buffer_prototype(), byte_range))
+    await source.fetched.wait()
+    with pytest.raises(OSError, match="source deletion failed"):
+        await deletion(cached)
+    source.resume.set()
+    await read
+
+    assert "d/x" not in source._store_dict
+    await _assert_cache_coherent(cached)
+
+
+@pytest.mark.parametrize("byte_range", [None, RangeByteRequest(0, 3)])
+async def test_clear_cache_keeps_reads_in_flight_supersedable(
+    byte_range: ByteRequest | None,
+) -> None:
+    """
+    `clear_cache` does not forget a read in flight, so a write that lands after it still keeps
+    the read from caching the value it replaced.
+    """
+    source = _PausingReadStore()
+    await source.set("k", CPUBuffer.from_bytes(b"old value"))
+    cached = CacheStore(source, cache_store=MemoryStore(), cache_set_data=False)
+    read = asyncio.create_task(cached.get("k", default_buffer_prototype(), byte_range))
+    await source.fetched.wait()
+    await cached.clear_cache()
+    await cached.set("k", CPUBuffer.from_bytes(b"new value"))
+    source.resume.set()
+    await read
+
+    await _assert_cache_coherent(cached)
+    await _assert_reads_match_source(cached, "k")
+
+
+class _FailingReadStore(MemoryStore):
+    """A `MemoryStore` whose reads raise."""
+
+    async def get(
+        self,
+        key: str,
+        prototype: BufferPrototype | None = None,
+        byte_range: ByteRequest | None = None,
+    ) -> Buffer | None:
+        raise OSError("source read failed")
+
+
+@pytest.mark.parametrize("byte_range", [None, RangeByteRequest(0, 3)])
+async def test_failed_source_read_leaves_the_cache_unchanged(
+    byte_range: ByteRequest | None,
+) -> None:
+    """A source read that raises caches nothing and leaves no operation registered."""
+    cached = CacheStore(_FailingReadStore(), cache_store=MemoryStore())
+    with pytest.raises(OSError, match="source read failed"):
+        await cached.get("k", default_buffer_prototype(), byte_range)
+
+    await _assert_cache_coherent(cached)
+    assert cached.cache_stats()["misses"] == 1
+
+
+async def test_entries_fill_max_size_exactly() -> None:
+    """
+    Entries fill the budget up to exactly `max_size`, and a replacement evicts only what it
+    must, counting the entry it replaces as free.
+    """
+    source = MemoryStore()
+    cache = MemoryStore()
+    cached = CacheStore(source, cache_store=cache, max_size=8)
+    await cached.set("a", CPUBuffer.from_bytes(b"aaa"))
+    await cached.set("b", CPUBuffer.from_bytes(b"bbbbb"))
+    assert set(cache._store_dict) == {"a", "b"}
+    await cached.set("b", CPUBuffer.from_bytes(b"BBBBB"))
+    assert set(cache._store_dict) == {"a", "b"}
+    assert cached.cache_stats()["evictions"] == 0
+    await cached.set("c", CPUBuffer.from_bytes(b"cccccccc"))
+    assert set(cache._store_dict) == {"c"}
+    assert cached.cache_stats()["evictions"] == 2
+    await _assert_cache_coherent(cached)
 
 
 async def test_untracked_cache_store_data_is_not_served() -> None:
@@ -1865,7 +1969,8 @@ class _YieldingStore(MemoryStore):
     A `MemoryStore` that yields to the event loop around every operation, as I/O-backed stores do.
 
     How many times it yields is drawn from `schedule`, so concurrent operations interleave in
-    varied orders.
+    varied orders. With `fail_deletes`, deletes fail at random, so `delete_dir` and `clear`
+    can fail partway.
     """
 
     def __init__(
@@ -1874,12 +1979,19 @@ class _YieldingStore(MemoryStore):
         *,
         read_only: bool = False,
         schedule: random.Random,
+        fail_deletes: bool = False,
     ) -> None:
         super().__init__(store_dict, read_only=read_only)
         self.schedule = schedule
+        self.fail_deletes = fail_deletes
 
     def with_read_only(self, read_only: bool = False) -> "_YieldingStore":
-        return type(self)(self._store_dict, read_only=read_only, schedule=self.schedule)
+        return type(self)(
+            self._store_dict,
+            read_only=read_only,
+            schedule=self.schedule,
+            fail_deletes=self.fail_deletes,
+        )
 
     async def _yield(self) -> None:
         for _ in range(self.schedule.randint(0, 3)):
@@ -1908,13 +2020,19 @@ class _YieldingStore(MemoryStore):
 
     async def delete(self, key: str) -> None:
         await self._yield()
+        if self.fail_deletes and self.schedule.random() < 0.15:
+            raise OSError("injected source delete failure")
         await super().delete(key)
         await self._yield()
 
     async def clear(self) -> None:
+        # Key by key, like a real store's clear: it can fail partway, and it checks read-only.
+        for key in sorted(self._store_dict):
+            await self.delete(key)
+
+    async def exists(self, key: str) -> bool:
         await self._yield()
-        await super().clear()
-        await self._yield()
+        return await super().exists(key)
 
 
 _SM_KEYS = ("a", "b", "d/x", "d/y", "e/z")
@@ -1926,21 +2044,23 @@ _SM_BYTE_RANGES = (
     SuffixByteRequest(4),
 )
 _SM_WRITES = frozenset({"set", "delete", "set_if_not_exists", "set_many", "delete_dir", "clear"})
+_SM_DELETIONS = frozenset({"delete", "delete_dir", "clear"})
 _sm_keys = st.sampled_from(_SM_KEYS)
 _sm_values = st.binary(max_size=24)
 _sm_get = st.tuples(st.just("get"), _sm_keys, st.sampled_from(_SM_BYTE_RANGES))
 _sm_set = st.tuples(st.just("set"), _sm_keys, _sm_values)
-# Each operation is `(through_read_only_view, (name, *arguments))`. Reads and writes are
-# repeated so they outnumber the operations that empty the cache, and the cache fills up.
+_sm_delete = st.tuples(st.just("delete"), _sm_keys)
+_sm_set_if_not_exists = st.tuples(st.just("set_if_not_exists"), _sm_keys, _sm_values)
+_sm_set_many = st.tuples(st.just("set_many"), st.lists(st.tuples(_sm_keys, _sm_values), max_size=3))
+_sm_delete_dir = st.tuples(st.just("delete_dir"), st.sampled_from(["", "d", "d/", "e", "a"]))
+# Each operation is `(through_read_only_view, (name, *arguments))`. Operations are repeated to
+# weight them: reads and writes outnumber the ones that empty the cache, so it fills up.
 _sm_operations = st.tuples(
     st.booleans(),
     st.one_of(
-        *([_sm_get] * 5),
-        *([_sm_set] * 3),
-        st.tuples(st.just("delete"), _sm_keys),
-        st.tuples(st.just("set_if_not_exists"), _sm_keys, _sm_values),
-        st.tuples(st.just("set_many"), st.lists(st.tuples(_sm_keys, _sm_values), max_size=3)),
-        st.tuples(st.just("delete_dir"), st.sampled_from(["", "d", "d/", "e", "a"])),
+        *([_sm_get] * 6),
+        *([_sm_set] * 4),
+        *([_sm_delete, _sm_set_if_not_exists, _sm_set_many, _sm_delete_dir] * 2),
         st.tuples(st.just("clear")),
         st.tuples(st.just("clear_cache")),
     ),
@@ -1972,14 +2092,23 @@ async def _apply_operation(store: CacheStore, operation: tuple[Any, ...]) -> Buf
 async def _apply_operations(
     machine: "CacheStoreMachine", operations: list[tuple[bool, tuple[Any, ...]]]
 ) -> list[Buffer | BaseException | None]:
-    """Run `operations` concurrently, through the read-only view where drawn."""
-    return await asyncio.gather(
+    """
+    Run `operations` concurrently, through the read-only view where drawn.
+
+    No task they start may outlive them: it would keep drawing from the finished example's
+    `schedule`, and run into the next step.
+    """
+    before = asyncio.all_tasks()
+    results = await asyncio.gather(
         *(
             _apply_operation(machine.read_only if read_only else machine.cached, operation)
             for read_only, operation in operations
         ),
         return_exceptions=True,
     )
+    leftover = asyncio.all_tasks() - before
+    assert not leftover, f"operations left tasks running: {leftover}"
+    return results
 
 
 class CacheStoreMachine(RuleBasedStateMachine):
@@ -1996,7 +2125,7 @@ class CacheStoreMachine(RuleBasedStateMachine):
         schedule=st.randoms(use_true_random=False),
     )
     def create(self, max_size: int | None, cache_set_data: bool, schedule: random.Random) -> None:
-        self.source = _YieldingStore(schedule=schedule)
+        self.source = _YieldingStore(schedule=schedule, fail_deletes=True)
         self.cache = _YieldingStore(schedule=schedule)
         self.cached = CacheStore(
             self.source, cache_store=self.cache, max_size=max_size, cache_set_data=cache_set_data
@@ -2008,14 +2137,19 @@ class CacheStoreMachine(RuleBasedStateMachine):
         operations: list[tuple[bool, tuple[Any, ...]]],
         results: list[Buffer | BaseException | None],
     ) -> None:
-        """Only writes through the read-only view may fail, and only because it is read-only."""
-        for (read_only, operation), result in zip(operations, results, strict=True):
+        """
+        Only writes through the read-only view may fail, because it is read-only, and
+        deletions, because of an injected source failure.
+        """
+        for (read_only, (name, *_)), result in zip(operations, results, strict=True):
             if isinstance(result, BaseException) and not isinstance(result, Exception):
                 # Hypothesis stops an overrunning example from inside the store's `schedule`.
                 raise result
-            if isinstance(result, BaseException):
-                if read_only and operation[0] in _SM_WRITES and isinstance(result, ValueError):
-                    continue
+            if isinstance(result, ValueError) and read_only and name in _SM_WRITES:
+                assert "read-only" in str(result)
+            elif isinstance(result, OSError) and name in _SM_DELETIONS:
+                assert "injected source delete failure" in str(result)
+            elif isinstance(result, BaseException):
                 raise result
 
     @rule(operation=_sm_operations)

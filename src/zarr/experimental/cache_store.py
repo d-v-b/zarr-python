@@ -336,9 +336,9 @@ class CacheStore(WrapperStore[Store]):
     ) -> None:
         """Run `write`, a write of `key` to the source store, then settle the cache for it.
 
-        The write and its settling run as one task that cancelling the caller does not stop,
+        The write and its settling run as one task that canceling the caller does not stop,
         so the cache settles when the source write has really ended: a thread-backed store
-        keeps writing after its caller is cancelled. A write that raises may still have
+        keeps writing after its caller is canceled. A write that raises may still have
         reached the source, so the key's entry is dropped.
         """
         await asyncio.shield(self._write_and_settle(key, write, value))
@@ -429,7 +429,7 @@ class CacheStore(WrapperStore[Store]):
     ) -> Buffer | None:
         """Read from the source store and cache the result.
 
-        Like a write, settling is shielded from cancellation, so a cancelled read cannot leave
+        Like a write, settling is shielded from cancellation, so a canceled read cannot leave
         the cache half updated.
         """
         self._state.misses += 1
@@ -585,7 +585,7 @@ class CacheStore(WrapperStore[Store]):
 
         If clearing the source raises, the entries for keys the source may no longer hold are
         dropped. Like `set`, the source call and the cache update run as one task that
-        cancelling the caller does not stop.
+        canceling the caller does not stop.
         """
         await asyncio.shield(self._clear_and_settle())
 
@@ -603,7 +603,7 @@ class CacheStore(WrapperStore[Store]):
 
         If deleting from the source raises, the entries for keys the source may no longer hold
         are dropped. Like `set`, the source call and the cache update run as one task that
-        cancelling the caller does not stop.
+        canceling the caller does not stop.
         """
         await asyncio.shield(self._delete_dir_and_settle(prefix))
 
