@@ -118,7 +118,7 @@ class ChunkCache:
 
     A part names its chunk with `projection.chunk_domain`, the region of the source that the
     cell of the view's grid covers. Views share cached chunks when their grids agree, as the
-    views derived from one `LazyArray` do. Keying by the whole domain, not only its origin,
+    views indexed from one `LazyArray` do. Keying by the whole domain, not only its origin,
     keeps a view partitioned differently from reading a chunk of the wrong extent.
 
     The cache holds tasks rather than arrays, so a read that needs a chunk that another read

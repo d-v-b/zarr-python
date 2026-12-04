@@ -104,9 +104,9 @@ stride, length, and endpoint alignment. Partitioning can reduce that cover.
 
 ### Consumer-owned I/O: parts as backend requests
 
-The slab and partitioned regimes above both read *through* the wrapper. A consumer with its own
-I/O layer (an async store, an HTTP endpoint, a connection pool) can instead use
-the wrapper only to plan, and perform every read itself.
+The slab and partitioned regimes above both read *through* the wrapper. A
+consumer with its own I/O layer (an async store, an HTTP endpoint, a connection
+pool) can instead use the wrapper only to plan, and perform every read itself.
 [`Partition.source_selection`][zarr_indexing.lazy_array.Partition.source_selection]
 lowers a part's read to a NumPy basic selection on the wrapped array, and the
 part's `out_selection` places whatever comes back. The lowering is conservative:
