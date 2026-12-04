@@ -334,19 +334,15 @@ class CacheStore(WrapperStore[Store]):
     ) -> None:
         """Run `write`, a write of `key` to the source store, then settle the cache for it.
 
-        A write that raises is taken to have left the source unchanged, so the cache is left
-        as it was. A cancelled write may still have reached the source, so its entry is
-        dropped. Settling is shielded from cancellation: the cache must follow the source
-        even if the caller is cancelled while waiting for the lock.
+        A write that raises or is cancelled may still have reached the source, so the key's
+        entry is dropped. Settling is shielded from cancellation: the cache must follow the
+        source even if the caller is cancelled while waiting for the lock.
         """
         op = self._begin(key)
         try:
             await write
-        except asyncio.CancelledError:
-            await asyncio.shield(self._settle_write(op, None))
-            raise
         except BaseException:
-            self._end(op)
+            await asyncio.shield(self._settle_write(op, None))
             raise
         await asyncio.shield(self._settle_write(op, value))
 
@@ -381,6 +377,29 @@ class CacheStore(WrapperStore[Store]):
                 if isinstance(entry_key, str) and entry_key.startswith(prefix):
                     self._remove_from_tracking(entry_key)
             await self._cache.delete_dir(prefix)
+
+    async def _settle_failed_delete_dir(self, prefix: str) -> None:
+        """Drop the cache entries under `prefix` whose keys a failed source deletion removed.
+
+        `Store.delete_dir` and `clear` need not be atomic: one that raises may have deleted
+        some keys. Entries for keys the source still holds are kept.
+        """
+        if prefix != "" and not prefix.endswith("/"):
+            prefix += "/"
+        async with self._state.lock:
+            # Pending keys too: a read in flight may have fetched a key that is now gone.
+            tracked = {key for key in self._state.key_sizes if isinstance(key, str)}
+            candidates = sorted(
+                key
+                for key in tracked.union(self._state.range_cache, self._state.pending)
+                if key.startswith(prefix)
+            )
+            present = await asyncio.gather(*map(self._store.exists, candidates))
+            for key, exists in zip(candidates, present, strict=True):
+                if not exists:
+                    self._supersede(key)
+                    self._invalidate_range_entries(key)
+                    await self._drop_entry(key)
 
     async def _settle_clear(self) -> None:
         """Drop every cache entry after a source `clear`."""
@@ -540,27 +559,34 @@ class CacheStore(WrapperStore[Store]):
     async def clear(self) -> None:
         """Clear the source store and both caches.
 
-        If clearing the source raises, the caches are left as they were. If the caller is
-        cancelled, the caches are cleared anyway, since the source may have been.
+        If clearing the source raises, only the entries for keys the source no longer holds
+        are dropped. If the caller is cancelled, the caches are cleared anyway, since the
+        source may yet be.
         """
         try:
             await super().clear()
         except asyncio.CancelledError:
             await asyncio.shield(self._settle_clear())
             raise
+        except BaseException:
+            await asyncio.shield(self._settle_failed_delete_dir(""))
+            raise
         await asyncio.shield(self._settle_clear())
 
     async def delete_dir(self, prefix: str) -> None:
         """Delete a source directory and invalidate its cached entries.
 
-        If deleting from the source raises, the caches are left as they were. If the caller
-        is cancelled, the entries are invalidated anyway, since the source may have deleted
-        them.
+        If deleting from the source raises, only the entries for keys the source no longer
+        holds are dropped. If the caller is cancelled, every entry under `prefix` is dropped,
+        since the source may yet delete them.
         """
         try:
             await super().delete_dir(prefix)
         except asyncio.CancelledError:
             await asyncio.shield(self._settle_delete_dir(prefix))
+            raise
+        except BaseException:
+            await asyncio.shield(self._settle_failed_delete_dir(prefix))
             raise
         await asyncio.shield(self._settle_delete_dir(prefix))
 

@@ -13,7 +13,6 @@ from typing import Any, Literal
 import hypothesis.strategies as st
 import numpy as np
 import pytest
-from hypothesis import settings
 from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, rule
 
 import zarr
@@ -1520,6 +1519,38 @@ async def _assert_reads_match_source(cached: CacheStore, key: str) -> None:
             assert result.to_bytes() == expected.to_bytes()
 
 
+async def _assert_cache_coherent(cached: CacheStore) -> None:
+    """
+    The cache's tracking describes exactly what it holds, and everything it holds equals the
+    source's current value. Both stores must be `MemoryStore`s.
+    """
+    state = cached._state
+    cache = cached._cache
+    source = cached._store
+    assert isinstance(cache, MemoryStore)
+    assert isinstance(source, MemoryStore)
+    assert not state.pending, "a finished operation is still registered"
+    assert state.current_size == sum(state.key_sizes.values())
+    assert set(state.key_sizes) == set(state.cache_order) == set(state.key_insert_times)
+    if cached.max_size is not None:
+        assert state.current_size <= cached.max_size
+    tracked_keys = {key for key in state.key_sizes if isinstance(key, str)}
+    assert set(cache._store_dict) == tracked_keys, "cache store and tracking disagree"
+    tracked_ranges = {key for key in state.key_sizes if isinstance(key, tuple)}
+    assert all(state.range_cache.values()), "empty per-key range dict left behind"
+    assert {
+        (key, byte_range) for key, ranges in state.range_cache.items() for byte_range in ranges
+    } == tracked_ranges
+    proto = default_buffer_prototype()
+    for entry_key in tracked_keys | tracked_ranges:
+        key, byte_range = (entry_key, None) if isinstance(entry_key, str) else entry_key
+        held = cache._store_dict[key] if byte_range is None else state.range_cache[key][byte_range]
+        expected = await source.get(key, proto, byte_range)
+        assert expected is not None, f"{entry_key!r} is cached but absent from the source"
+        assert state.key_sizes[entry_key] == len(held)
+        assert held.to_bytes() == expected.to_bytes(), f"{entry_key!r} is stale"
+
+
 _cache_writes = pytest.mark.parametrize(
     "write",
     [
@@ -1555,7 +1586,7 @@ async def test_read_miss_racing_a_write_does_not_cache_the_old_value(
     await read
 
     await _assert_reads_match_source(cached, "d/k")
-    _assert_size_accounting(cached)
+    await _assert_cache_coherent(cached)
 
 
 async def test_overlapping_writes_leave_the_cache_matching_the_source() -> None:
@@ -1578,7 +1609,7 @@ async def test_overlapping_writes_leave_the_cache_matching_the_source() -> None:
     assert (await source.get("d/k", default_buffer_prototype())) is not None
     assert "d/k" not in cache._store_dict or cache._store_dict["d/k"].to_bytes() == b"second value"
     await _assert_reads_match_source(cached, "d/k")
-    _assert_size_accounting(cached)
+    await _assert_cache_coherent(cached)
 
 
 @_cache_writes
@@ -1616,14 +1647,139 @@ async def test_cancelled_write_still_updates_the_cache(
         pass
 
     await _assert_reads_match_source(cached, "d/k")
-    _assert_size_accounting(cached)
+    await _assert_cache_coherent(cached)
+
+
+async def test_read_settling_ahead_of_a_queued_write_is_replaced_by_it() -> None:
+    """
+    A read whose cache update is queued for the lock ahead of a write's update to the same key
+    does not overwrite the write's update.
+    """
+    source = MemoryStore()
+    await source.set("k", CPUBuffer.from_bytes(b"old value"))
+    cached = CacheStore(source, cache_store=MemoryStore())
+    async with cached._state.lock:
+        read = asyncio.ensure_future(cached.get("k", default_buffer_prototype()))
+        for _ in range(10):
+            await asyncio.sleep(0)
+        write = asyncio.ensure_future(cached.set("k", CPUBuffer.from_bytes(b"new value")))
+        for _ in range(10):
+            await asyncio.sleep(0)
+        assert source._store_dict["k"].to_bytes() == b"new value"
+    await asyncio.gather(read, write)
+
+    await _assert_cache_coherent(cached)
+
+
+async def test_cancelled_read_leaves_the_cache_coherent() -> None:
+    """A read cancelled while waiting to cache its value leaves no trace and no half update."""
+    source = MemoryStore()
+    await source.set("k", CPUBuffer.from_bytes(b"value"))
+    cached = CacheStore(source, cache_store=MemoryStore())
+    async with cached._state.lock:
+        read = asyncio.ensure_future(cached.get("k", default_buffer_prototype()))
+        for _ in range(10):
+            await asyncio.sleep(0)
+        read.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await read
+    async with cached._state.lock:
+        pass
+
+    await _assert_cache_coherent(cached)
+
+
+class _FailingCacheStore(MemoryStore):
+    """A cache `MemoryStore` whose next `set` or `delete` raises when `fail_next` names it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.fail_next: str | None = None
+
+    def _maybe_fail(self, method: str) -> None:
+        if self.fail_next == method:
+            self.fail_next = None
+            raise OSError(f"cache {method} failed")
+
+    async def set(self, key: str, value: Buffer, byte_range: tuple[int, int] | None = None) -> None:
+        self._maybe_fail("set")
+        await super().set(key, value, byte_range)
+
+    async def delete(self, key: str) -> None:
+        self._maybe_fail("delete")
+        await super().delete(key)
+
+
+@pytest.mark.parametrize("failing", ["set", "delete"])
+async def test_cache_store_failure_does_not_leave_the_replaced_value(failing: str) -> None:
+    """
+    When writing an entry to the cache store, or evicting another to make room for it, fails,
+    the value it was replacing is not served afterwards.
+    """
+    source = MemoryStore()
+    cache = _FailingCacheStore()
+    cached = CacheStore(source, cache_store=cache, max_size=12)
+    await cached.set("other", CPUBuffer.from_bytes(b"other"))
+    await cached.set("k", CPUBuffer.from_bytes(b"old"))
+    cache.fail_next = failing
+    with pytest.raises(OSError, match=f"cache {failing} failed"):
+        await cached.set("k", CPUBuffer.from_bytes(b"new value"))
+
+    await _assert_cache_coherent(cached)
+    await _assert_reads_match_source(cached, "k")
+
+
+class _PartlyFailingDeleteStore(MemoryStore):
+    """A `MemoryStore` whose deletes, one key at a time, fail after the first one."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.deletes = 0
+
+    async def delete(self, key: str) -> None:
+        self.deletes += 1
+        if self.deletes > 1:
+            raise OSError("source deletion failed")
+        await super().delete(key)
+
+    async def clear(self) -> None:
+        for key in sorted(self._store_dict):
+            await self.delete(key)
+
+
+@pytest.mark.parametrize(
+    "deletion",
+    [lambda cached: cached.delete_dir("d"), lambda cached: cached.clear()],
+    ids=["delete_dir", "clear"],
+)
+async def test_partly_failed_deletion_drops_deleted_keys(
+    deletion: Callable[[CacheStore], Awaitable[None]],
+) -> None:
+    """
+    A source deletion that raises after deleting some keys leaves none of those keys cached,
+    and keeps the entries for keys the source still holds.
+    """
+    source = _PartlyFailingDeleteStore()
+    cache = MemoryStore()
+    cached = CacheStore(source, cache_store=cache)
+    for key in ["d/x", "d/y"]:
+        await cached.set(key, CPUBuffer.from_bytes(key.encode() * 2))
+        await cached.get(key, default_buffer_prototype(), RangeByteRequest(0, 3))
+    with pytest.raises(OSError, match="source deletion failed"):
+        await deletion(cached)
+
+    assert set(source._store_dict) == {"d/y"}
+    assert set(cache._store_dict) == {"d/y"}
+    await _assert_cache_coherent(cached)
+    for key in ["d/x", "d/y"]:
+        await _assert_reads_match_source(cached, key)
 
 
 @pytest.mark.parametrize("arrival", ["set", "get", "get_range"])
 async def test_values_larger_than_max_size_are_not_cached(arrival: str) -> None:
     """
-    A value larger than `max_size` is not written to the cache store, and the entry it
-    replaces is dropped, whether the value arrives by a write or by a read miss.
+    A value larger than `max_size` is not written to the cache store, whether it arrives by a
+    write or by a read miss. A write of one also drops the entry it replaces.
     """
     source = MemoryStore()
     cache = MemoryStore()
@@ -1645,8 +1801,7 @@ async def test_values_larger_than_max_size_are_not_cached(arrival: str) -> None:
 
     assert cache._store_dict == {}
     assert cached._state.range_cache == {}
-    assert cached.cache_info()["current_size"] == 0
-    _assert_size_accounting(cached)
+    await _assert_cache_coherent(cached)
     result = await cached.get("k", proto)
     assert result is not None
     assert result.to_bytes() == big.to_bytes()
@@ -1720,12 +1875,15 @@ _SM_BYTE_RANGES = (
 _SM_WRITES = frozenset({"set", "delete", "set_if_not_exists", "set_many", "delete_dir", "clear"})
 _sm_keys = st.sampled_from(_SM_KEYS)
 _sm_values = st.binary(max_size=24)
-# Each operation is `(through_read_only_view, (name, *arguments))`.
+_sm_get = st.tuples(st.just("get"), _sm_keys, st.sampled_from(_SM_BYTE_RANGES))
+_sm_set = st.tuples(st.just("set"), _sm_keys, _sm_values)
+# Each operation is `(through_read_only_view, (name, *arguments))`. Reads and writes are
+# repeated so they outnumber the operations that empty the cache, and the cache fills up.
 _sm_operations = st.tuples(
     st.booleans(),
     st.one_of(
-        st.tuples(st.just("set"), _sm_keys, _sm_values),
-        st.tuples(st.just("get"), _sm_keys, st.sampled_from(_SM_BYTE_RANGES)),
+        *([_sm_get] * 5),
+        *([_sm_set] * 3),
         st.tuples(st.just("delete"), _sm_keys),
         st.tuples(st.just("set_if_not_exists"), _sm_keys, _sm_values),
         st.tuples(st.just("set_many"), st.lists(st.tuples(_sm_keys, _sm_values), max_size=3)),
@@ -1780,7 +1938,7 @@ class CacheStoreMachine(RuleBasedStateMachine):
     """
 
     @initialize(
-        max_size=st.one_of(st.none(), st.integers(0, 48)),
+        max_size=st.one_of(st.none(), st.integers(0, 48), st.integers(4, 12)),
         cache_set_data=st.booleans(),
         schedule=st.randoms(use_true_random=False),
     )
@@ -1799,6 +1957,9 @@ class CacheStoreMachine(RuleBasedStateMachine):
     ) -> None:
         """Only writes through the read-only view may fail, and only because it is read-only."""
         for (read_only, operation), result in zip(operations, results, strict=True):
+            if isinstance(result, BaseException) and not isinstance(result, Exception):
+                # Hypothesis stops an overrunning example from inside the store's `schedule`.
+                raise result
             if isinstance(result, BaseException):
                 if read_only and operation[0] in _SM_WRITES and isinstance(result, ValueError):
                     continue
@@ -1809,14 +1970,17 @@ class CacheStoreMachine(RuleBasedStateMachine):
         """Run one operation alone; a `get` returns the source's current value."""
         (result,) = sync(_apply_operations(self, [operation]))
         self._check_results([operation], [result])
-        _, (name, *arguments) = operation
-        if name == "get":
-            key, byte_range = arguments
-            expected = sync(self.source.get(key, default_buffer_prototype(), byte_range))
-            assert isinstance(result, Buffer | None)
-            assert (result is None) == (expected is None)
-            if result is not None and expected is not None:
-                assert result.to_bytes() == expected.to_bytes()
+        read_only, (name, *arguments) = operation
+        match name, arguments:
+            case "get", [key, byte_range]:
+                expected = sync(self.source.get(key, default_buffer_prototype(), byte_range))
+                assert isinstance(result, Buffer | None)
+                assert (result is None) == (expected is None)
+                if result is not None and expected is not None:
+                    assert result.to_bytes() == expected.to_bytes()
+            case "set_many", [pairs] if not read_only:
+                for key, data in dict(pairs).items():
+                    assert self.source._store_dict[key].to_bytes() == data
 
     @rule(operations=st.lists(_sm_operations, min_size=2, max_size=4))
     def apply_concurrently(self, operations: list[tuple[bool, tuple[Any, ...]]]) -> None:
@@ -1824,29 +1988,8 @@ class CacheStoreMachine(RuleBasedStateMachine):
         self._check_results(operations, sync(_apply_operations(self, operations)))
 
     @invariant()
-    def tracking_matches_cache(self) -> None:
-        state = self.cached._state
-        assert state.current_size == sum(state.key_sizes.values())
-        assert set(state.key_sizes) == set(state.cache_order) == set(state.key_insert_times)
-        if self.cached.max_size is not None:
-            assert state.current_size <= self.cached.max_size
-        tracked_keys = {key for key in state.key_sizes if isinstance(key, str)}
-        assert set(self.cache._store_dict) == tracked_keys
-        tracked_ranges = {key for key in state.key_sizes if isinstance(key, tuple)}
-        assert {
-            (key, byte_range) for key, ranges in state.range_cache.items() for byte_range in ranges
-        } == tracked_ranges
-        for key in tracked_keys:
-            value = self.cache._store_dict[key].to_bytes()
-            assert state.key_sizes[key] == len(value)
-            assert value == self.source._store_dict[key].to_bytes()
-        for key, byte_range in tracked_ranges:
-            value = state.range_cache[key][byte_range].to_bytes()
-            expected = sync(self.source.get(key, default_buffer_prototype(), byte_range))
-            assert state.key_sizes[(key, byte_range)] == len(value)
-            assert expected is not None
-            assert value == expected.to_bytes()
+    def cache_is_coherent(self) -> None:
+        sync(_assert_cache_coherent(self.cached))
 
 
 TestCacheStoreMachine = CacheStoreMachine.TestCase
-TestCacheStoreMachine.settings = settings(max_examples=300, stateful_step_count=20, deadline=None)
