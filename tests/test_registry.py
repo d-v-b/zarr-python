@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import json
+import re
+from typing import TYPE_CHECKING, Any
 
 import numcodecs.registry
 import pytest
 
 import zarr
 import zarr.registry
+from zarr.codecs import BytesCodec, ZstdCodec
 from zarr.core.buffer import default_buffer_prototype
 from zarr.core.config import BadConfigError, config
 from zarr.core.metadata.v3 import parse_codecs
@@ -19,10 +22,18 @@ from zarr.registry import (
     _ZARR_CODEC_DOCS_URL,
     _missing_codec_message,
     _packages_for_codec,
+    _parse_array_array_codec,
+    _parse_array_bytes_codec,
+    _parse_bytes_bytes_codec,
     get_codec_class,
     get_numcodec,
 )
 from zarr.storage import MemoryStore
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from zarr.abc.codec import Codec
 
 
 @pytest.fixture
@@ -459,3 +470,35 @@ async def test_open_with_argless_keyerror_codec_raises_value_error(keyerror_code
     )
     with pytest.raises(MetadataValidationError, match=keyerror_codec):
         zarr.open(store=store, mode="r")
+
+
+# Each codec parser, the codec class it expects as written in its error messages, and a codec of
+# a different kind that it must reject.
+_CODEC_PARSER_CASES = [
+    (_parse_bytes_bytes_codec, "a BytesBytesCodec", BytesCodec()),
+    (_parse_array_bytes_codec, "an ArrayBytesCodec", ZstdCodec()),
+    (_parse_array_array_codec, "an ArrayArrayCodec", BytesCodec()),
+]
+
+
+@pytest.mark.parametrize(("parse", "expected", "wrong_codec"), _CODEC_PARSER_CASES)
+def test_parse_codec_rejects_dict_of_wrong_kind(
+    parse: Callable[[Any], Codec], expected: str, wrong_codec: Codec
+) -> None:
+    """A dict that resolves to a codec of the wrong kind raises a `TypeError` naming both kinds."""
+    msg = (
+        f"Expected a dict representation of {expected}; got a dict representation of a "
+        f"{type(wrong_codec)} instead."
+    )
+    with pytest.raises(TypeError, match=f"^{re.escape(msg)}$"):
+        parse(wrong_codec.to_dict())
+
+
+@pytest.mark.parametrize(("parse", "expected", "wrong_codec"), _CODEC_PARSER_CASES)
+def test_parse_codec_rejects_instance_of_wrong_kind(
+    parse: Callable[[Any], Codec], expected: str, wrong_codec: Codec
+) -> None:
+    """A codec instance of the wrong kind raises a `TypeError` naming both kinds."""
+    msg = f"Expected {expected}. Got {type(wrong_codec)} instead."
+    with pytest.raises(TypeError, match=f"^{re.escape(msg)}$"):
+        parse(wrong_codec)
