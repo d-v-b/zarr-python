@@ -104,7 +104,7 @@ stride, length, and endpoint alignment. Partitioning can reduce that cover.
 
 ### Consumer-owned I/O: parts as backend requests
 
-Both regimes above still read *through* the wrapper. A consumer with its own
+The slab and partitioned regimes above both read *through* the wrapper. A consumer with its own
 I/O layer (an async store, an HTTP endpoint, a connection pool) can instead use
 the wrapper only to plan, and perform every read itself.
 [`Partition.source_selection`][zarr_indexing.lazy_array.Partition.source_selection]
@@ -113,8 +113,8 @@ part's `out_selection` places whatever comes back. The lowering is conservative:
 it raises
 [`NoBasicSelectionError`][zarr_indexing.errors.NoBasicSelectionError], a
 `ValueError`, for every part it cannot spell exactly. That includes every part
-of a query (`oindex`, `vindex`, a mask) and a few boxes, such as transposed or
-broadcast axes. For those parts,
+of a query of more than one coordinate (`oindex`, `vindex`, a mask) and a few
+boxes, such as transposed or broadcast axes. For those parts,
 [`IndexTransform.decompose`][zarr_indexing.transform.IndexTransform.decompose]
 splits the read into a cover of ascending slices to fetch and a residual to
 read from the fetched block in memory. It refuses only a transform that reads a
@@ -128,8 +128,10 @@ negative coordinate.
 is the same read relative to the part's chunk, for a consumer that caches
 decoded chunks, and it refuses exactly when `source_selection` does.
 `projection.chunk_domain` locates that chunk in the source, so it is what to
-fetch and a sound cache key. `base_coords` counts cells of whatever grid the
-view was partitioned with, so it keys a cache only together with that grid.
+fetch, and the whole domain, not only its origin, is a sound cache key: views
+partitioned with different grids can have chunks that start at one point and
+differ in extent. `base_coords` counts cells of whatever grid the view was
+partitioned with, so it keys a cache only together with that grid.
 
 A backend may accept less than NumPy does. `source_selection` can contain a new
 axis (`None`) or a negative-step slice, and `zarr.AsyncArray.getitem` accepts

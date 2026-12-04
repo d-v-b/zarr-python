@@ -93,7 +93,8 @@ async def fetch_part(part: Partition, source: zarr.AsyncArray) -> np.ndarray:
     if selection is not None:
         return np.asarray(await source.getitem(selection))
     # Every other part fetches its cover, one ascending slice per axis, which Zarr always
-    # accepts. The residual then adds the new axis, reverses, or gathers, in memory.
+    # accepts. The residual then does the rest in memory: it adds a new axis, reverses,
+    # gathers, transposes or broadcasts.
     cover, residual = part.view.transform.decompose()
     block = np.asarray(await source.getitem(cover))
     return finish_in_memory(block, residual, part.view)
@@ -113,11 +114,12 @@ async def read(view: LazyArray, source: zarr.AsyncArray) -> np.ndarray:
 
 
 class ChunkCache:
-    """Chunks of `source`, each fetched once, keyed by where the chunk starts in the source.
+    """Chunks of `source`, each fetched once, keyed by the chunk's domain in the source.
 
-    A part names its chunk with `projection.chunk_domain`, whose origin is the same however a
-    view reached the chunk. `base_coords` counts cells of the grid a view was partitioned
-    with, which can differ between views of one source.
+    A part names its chunk with `projection.chunk_domain`, the region of the source that the
+    cell of the view's grid covers. Views share cached chunks when their grids agree, as the
+    views derived from one `LazyArray` do. Keying by the whole domain, not only its origin,
+    keeps a view partitioned differently from reading a chunk of the wrong extent.
 
     The cache holds tasks rather than arrays, so a read that needs a chunk that another read
     is fetching waits for that fetch. A failed fetch stays cached; a real cache would drop it.
@@ -125,15 +127,15 @@ class ChunkCache:
 
     def __init__(self, source: zarr.AsyncArray) -> None:
         self.source = source
-        self.chunks: dict[tuple[int, ...], asyncio.Task[np.ndarray]] = {}
+        self.chunks: dict[IndexDomain, asyncio.Task[np.ndarray]] = {}
 
     def chunk(self, domain: IndexDomain) -> asyncio.Task[np.ndarray]:
         """The chunk whose domain is `domain`, fetched now if no read has needed it yet."""
-        if domain.inclusive_min not in self.chunks:
+        if domain not in self.chunks:
             bounds = zip(domain.inclusive_min, domain.exclusive_max, strict=True)
             region = tuple(slice(start, stop) for start, stop in bounds)
-            self.chunks[domain.inclusive_min] = asyncio.create_task(self.fetch(region))
-        return self.chunks[domain.inclusive_min]
+            self.chunks[domain] = asyncio.create_task(self.fetch(region))
+        return self.chunks[domain]
 
     async def fetch(self, region: tuple[slice, ...]) -> np.ndarray:
         return np.asarray(await self.source.getitem(region))
@@ -141,7 +143,9 @@ class ChunkCache:
     async def read(self, view: LazyArray) -> np.ndarray:
         """Read `view` from cached chunks, fetching the ones it needs at once."""
         parts = list(view.parts())
-        chunks = await asyncio.gather(*(self.chunk(part.projection.chunk_domain) for part in parts))
+        # Shielded, so that cancelling this read does not cancel a fetch other reads await.
+        fetches = (asyncio.shield(self.chunk(part.projection.chunk_domain)) for part in parts)
+        chunks = await asyncio.gather(*fetches)
         out = np.empty(view.shape, dtype=view.dtype)
         for part, chunk in zip(parts, chunks, strict=True):
             try:
@@ -177,7 +181,8 @@ async def read_each_part(
         np.testing.assert_array_equal(result, expected)
     parts = sum(len(list(view.parts())) for view, _ in views_and_expected)
     print(f"read {len(results)} views of {parts} parts with {store.reads} chunk reads")
-    assert store.reads == parts  # each part lies in one chunk
+    # Each part lies in one chunk, because the planner's grid is the array's chunk grid.
+    assert store.reads == parts
 
 
 async def read_through_cache(
@@ -196,7 +201,7 @@ async def read_through_cache(
     np.testing.assert_array_equal(gathered, data[[30, 2, 2]][:, 4:10])
     print(f"read 3 views through the cache with {store.reads} chunk reads")
     # The first view needs 9 chunks and the second 9, of which 3 are new. The gather needs
-    # 2 chunks, both already fetched for the other views.
+    # 2 chunks, both already requested for the other views.
     assert store.reads == len(cache.chunks) == 12
 
 

@@ -12,15 +12,16 @@ The example shows how to:
   `AsyncArray.getitem`, and place each block at the part's `out_selection`
 - Fetch the parts that Zarr cannot request directly through their cover instead: a
   part with a new axis (`None`) or a negative step, which NumPy accepts and Zarr does not,
-  and a part of a gather (`oindex`, `vindex`, a mask), for which `source_selection` raises
-  `NoBasicSelectionError`. `IndexTransform.decompose()` splits the part's read into a cover
-  of ascending slices, which Zarr always accepts, and a residual that `numpy_reader` reads
-  from the fetched block
+  and a part of a gather of more than one coordinate (`oindex`, `vindex`, a mask), for which
+  `source_selection` raises `NoBasicSelectionError`. `IndexTransform.decompose()` splits
+  the part's read into a cover of ascending slices, which Zarr always accepts, and a
+  residual that `numpy_reader` reads from the fetched block
 - Cache decoded chunks for many overlapping views: fetch each chunk a part needs
-  (`projection.chunk_domain`) once, keyed by its origin, then read the part from the cached
+  (`projection.chunk_domain`) once, keyed by that domain, then read the part from the cached
   chunk with `chunk_local_selection`. Overlapping views read at once share the fetches
 - Prove that the consumer did all the I/O: the wrapper's reader fails if it is ever used,
-  and a store that counts reads shows that each chunk is read once
+  and a store that counts reads shows one read for each part, and through the cache, one
+  read for each chunk
 
 `AsyncArray` is only one possible backend. The adapter needs a single
 `async def getitem(selection)` that accepts integers and positive-step slices, so the same
