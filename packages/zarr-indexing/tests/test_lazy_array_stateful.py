@@ -72,6 +72,23 @@ def test_reader_set_keeps_a_declared_projection_reader() -> None:
     assert readers == (basic_reader, declared)
 
 
+def test_projection_reader_reads_like_the_basic_reader() -> None:
+    """Gathering from the cell matches the transform's read, a rank-0 cell included."""
+    data = np.arange(24).reshape(4, 6)
+    views = (
+        LazyArray(data).with_parts((3, 4))[1:, ::-2],
+        LazyArray(data).with_parts((3, 4)).oindex[[3, 0, 0], 1:5],
+        LazyArray(data).with_parts((3, 4))[None, 2],
+        # Every point of a rank-0 cell repeats its one value.
+        LazyArray(np.array(7))[None].oindex[[0, 0, 0]],
+    )
+    for view in views:
+        np.testing.assert_array_equal(
+            np.asarray(view.with_reader(ProjectionReader()).result()),
+            np.asarray(view.with_reader(basic_reader).result()),
+        )
+
+
 def test_projection_reader_rejects_an_unplanned_read() -> None:
     """Without a projection there is no cell to gather from."""
     out = np.empty(3, dtype=np.int64)

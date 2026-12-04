@@ -524,7 +524,10 @@ class ProjectionReader:
         chunk_points = projection.chunk_transform.apply_many(
             _domain_points(projection.chunk_transform.domain)
         )
-        values = cell[tuple(chunk_points.T)]
+        # One value per point. A rank-0 cell is indexed by the empty tuple,
+        # which NumPy answers with the single value however many points
+        # repeat it, so the broadcast restores one entry per point.
+        values = np.broadcast_to(cell[tuple(chunk_points.T)], (len(chunk_points),))
         # The projection's synthetic domain and the buffer's domain enumerate
         # the same cells in the same order and at the same shape, which is the
         # pairing `ChunkProjection` documents; a reshape that fails has caught

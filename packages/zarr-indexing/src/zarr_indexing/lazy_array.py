@@ -581,9 +581,10 @@ class Partition:
 
         A query part has no slab to request and raises
         [`NoBasicSelectionError`][zarr_indexing.errors.NoBasicSelectionError],
-        as do the two degenerate boxes with no basic-selection spelling: an
-        axis restored by repetition (reached by gathering a collapsed constant
-        with duplicates) and an axis broadcast from one cell. `view.is_box` is
+        as do boxes with no basic-selection spelling: an axis restored by
+        repetition (reached by gathering a collapsed constant with
+        duplicates), an axis broadcast from one cell, and axes transposed or
+        repeated by an `IndexTransform` key. `view.is_box` is
         therefore necessary but not sufficient; catching the error is what
         decides it, and a consumer mixing selection kinds falls back to
         `view.result()` for the parts that refuse. A consumer that must stay
