@@ -38,9 +38,20 @@ only that `result()` is self-consistent.
 
 The `choose_reader` rule draws a reader and applies it to the view, so the
 execution strategy becomes part of the chain. Every reader listed by a subclass
-must preserve the NumPy model for its source. The universal `basic_reader` is
-always eligible to be drawn, even when a subclass lists only specialized readers; with no
-declared readers it is the sole strategy drawn.
+must preserve the NumPy model for its source. Two universal readers are always
+eligible to be drawn, even when a subclass lists only specialized ones:
+`basic_reader`, which answers from the read's transform, and
+`ProjectionReader`, which answers from its projection instead, fetching whole
+grid cells and gathering out of them the way a decoded-chunk cache does.
+Between them both halves of a `ReadContext` are checked against the model. A
+projection describing a different read than the transform it arrives with is
+invisible to every reader that ignores it, which is how such a pairing can be
+wrong while every value assertion passes.
+
+The lowering invariant runs the consumer-owned-I/O assembly literally: every
+part's `source_selection` and `chunk_local_selection`, applied with plain NumPy
+to the values the source holds, must reproduce the model, and every part,
+query parts included, must satisfy the `decompose` factorization law.
 
 Requires the `testing` extra (`pip install zarr-indexing[testing]`).
 """
@@ -56,10 +67,13 @@ from hypothesis import HealthCheck, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, precondition, rule
 
+from zarr_indexing.errors import NoBasicSelectionError
 from zarr_indexing.lazy_array import LazyArray
-from zarr_indexing.reader import Reader, basic_reader
+from zarr_indexing.output_map import DimensionMap
+from zarr_indexing.reader import ReadContext, Reader, basic_reader
 from zarr_indexing.testing.strategies import (
     basic_selections,
+    newaxis_selections,
     orthogonal_selections,
     slice_selections,
     vectorized_selections,
@@ -67,12 +81,15 @@ from zarr_indexing.testing.strategies import (
 
 if TYPE_CHECKING:
     from zarr_indexing.boundary import SelectionMode
+    from zarr_indexing.domain import IndexDomain
+    from zarr_indexing.transform import IndexTransform
 
 __all__ = [
     "DEFAULT_DATA",
     "DEFAULT_PARTITIONINGS",
     "DEFAULT_SETTINGS",
     "ChainedIndexingStateMachine",
+    "ProjectionReader",
     "apply_selection",
     "outer_selection",
     "repartition",
@@ -207,8 +224,10 @@ class ChainedIndexingStateMachine(RuleBasedStateMachine):
         mid-chain does, and spends the whole step budget on indexing.
     readers
         Execution strategies `choose_reader` may draw. Every listed reader must
-        preserve the model for the source. `basic_reader` is always included;
-        `None` means the reader already carried by the constructed view.
+        preserve the model for the source. `basic_reader` and a
+        `ProjectionReader` are always included, since between them they check
+        both halves of a `ReadContext`; `None` means the reader already carried
+        by the constructed view.
     """
 
     data: ClassVar[Any] = DEFAULT_DATA
@@ -295,6 +314,19 @@ class ChainedIndexingStateMachine(RuleBasedStateMachine):
         """
         self._step("orthogonal", data.draw(slice_selections(self.model.shape)))
 
+    @precondition(lambda self: self._indexable())
+    @rule(data=st.data())
+    def fabricates_an_axis(self, data: st.DataObject) -> None:
+        """A basic step carrying `None`, which adds an axis no source axis backs.
+
+        Its own rule for the reason `slices_only` is: a domain axis that no
+        output map reads is a distinct shape for everything downstream (the
+        lowering to a basic selection most of all, which has to produce that
+        axis without reading one), and folding the spelling into `basic` would
+        leave it drawn a fraction of the time.
+        """
+        self._step("basic", data.draw(newaxis_selections(self.model.shape)))
+
     @rule(data=st.data())
     def choose_reader(self, data: st.DataObject) -> None:
         """Read the rest of the chain through another conforming strategy."""
@@ -365,12 +397,158 @@ class ChainedIndexingStateMachine(RuleBasedStateMachine):
             hits, np.ones(self.view.shape, dtype=np.int64), err_msg=str(self.chain)
         )
 
+    @invariant()
+    def box_parts_lower_to_basic_selections(self) -> None:
+        """The consumer-owned-I/O assembly, run literally.
+
+        [`Partition`][zarr_indexing.lazy_array.Partition] documents
+        `out[part.out_selection] = source[part.source_selection]` as the
+        assembly for a consumer fetching box parts through its own I/O layer,
+        and `cell[part.chunk_local_selection]` as the equivalent read from a
+        cached grid cell. Both selections are applied here under plain NumPy
+        semantics to the values the source holds and checked against the
+        model; a query part must refuse to lower instead of guessing a slab.
+
+        Every part, query parts included, must also satisfy the factorization
+        law: `transform.decompose()` yields a cover and a residual whose
+        resolution against `data[cover]` reproduces the model, the read a
+        consumer performs when it fetches a bounding slab through its own I/O
+        layer and finishes the gather in memory.
+        """
+        data = np.asarray(type(self).data)
+        for part in self.view.parts():
+            expected_block = self.model[part.out_selection]
+            cover, residual = part.view.transform.decompose()
+            decomposed = np.empty(expected_block.shape, dtype=data.dtype)
+            basic_reader.read_into(data[cover], ReadContext(residual), decomposed)
+            np.testing.assert_array_equal(decomposed, expected_block, err_msg=str(self.chain))
+            try:
+                source_selection = part.source_selection
+            except NoBasicSelectionError:
+                # Refusal is the documented answer for a query part and for
+                # the two degenerate boxes: an axis restored by repetition
+                # (gathering a collapsed constant with duplicates) and an axis
+                # broadcast from one cell. Every other box must lower, an
+                # integer-indexed one included, which is the shape a laxer
+                # check would quietly excuse.
+                assert not part.view.is_box or _is_degenerate_box(part.view.transform), (
+                    f"a plain box part refused to lower: {self.chain}"
+                )
+                # The paired spellings lower the same maps, so refusing one
+                # and answering the other would leave a consumer holding a
+                # cell selection that no source selection matches.
+                cell_lowered = True
+                try:
+                    _ = part.chunk_local_selection
+                except NoBasicSelectionError:
+                    cell_lowered = False
+                assert not cell_lowered, (
+                    f"chunk_local_selection lowered a part whose source_selection "
+                    f"refused to: {self.chain}"
+                )
+                continue
+            np.testing.assert_array_equal(
+                data[source_selection], expected_block, err_msg=str(self.chain)
+            )
+            np.testing.assert_array_equal(
+                _cell(data, part.projection.chunk_domain)[part.chunk_local_selection],
+                expected_block,
+                err_msg=str(self.chain),
+            )
+
+
+def _is_degenerate_box(transform: IndexTransform) -> bool:
+    """Whether `transform` is one of the boxes with no basic-selection spelling.
+
+    Either an axis no output map reads but that a length-1 slice or a newaxis
+    cannot produce because its extent is not 1 (an axis restored by
+    repetition), or an axis broadcast from a single source cell by a stride-0
+    map. Both name more values than the cells they read, which no slab does.
+    """
+    referenced = {m.input_dimension for m in transform.output if isinstance(m, DimensionMap)}
+    return any(
+        axis not in referenced and extent != 1 for axis, extent in enumerate(transform.domain.shape)
+    ) or any(isinstance(m, DimensionMap) and m.stride == 0 for m in transform.output)
+
+
+def _cell(source: Any, domain: IndexDomain) -> Any:
+    """The block of `source` that `domain` names, read with plain slices."""
+    return source[
+        tuple(
+            slice(lo, hi) for lo, hi in zip(domain.inclusive_min, domain.exclusive_max, strict=True)
+        )
+    ]
+
+
+def _domain_points(domain: IndexDomain) -> np.ndarray[Any, np.dtype[np.intp]]:
+    """Every coordinate in `domain`, one row per point, in C order."""
+    axes = [
+        np.arange(lo, hi, dtype=np.intp)
+        for lo, hi in zip(domain.inclusive_min, domain.exclusive_max, strict=True)
+    ]
+    if not axes:
+        # A rank-zero domain holds exactly one point, which has no coordinates.
+        return np.zeros((1, 0), dtype=np.intp)
+    mesh = np.meshgrid(*axes, indexing="ij")
+    return np.stack([axis.ravel() for axis in mesh], axis=1)
+
+
+class ProjectionReader:
+    """Read each part by gathering it out of the whole grid cell it lives in.
+
+    The built-in readers answer from `context.transform` alone, so a
+    projection describing a different read than the transform it arrives with
+    cannot change what they return, and no assertion about values can see it.
+    This one fetches the cell `projection.chunk_domain` names and gathers the
+    request out of it with `projection.chunk_transform`, as a decoded-chunk
+    cache does, which puts the pairing of the two under the same NumPy model
+    as everything else.
+
+    Deliberately naive: whole cells, gathered pointwise. It is a contract
+    check, not a strategy to copy for performance.
+    """
+
+    def read_into(self, source: Any, context: ReadContext, out: np.ndarray[Any, Any], /) -> None:
+        """Fill `out` through the projection rather than the transform.
+
+        Raises
+        ------
+        ValueError
+            If `context` carries no projection. `LazyArray` always supplies
+            one; only a direct caller can omit it.
+        """
+        projection = context.projection
+        if projection is None:
+            raise ValueError("ProjectionReader reads through a projection; this context has none")
+        cell = np.asanyarray(_cell(source, projection.chunk_domain))
+        chunk_points = projection.chunk_transform.apply_many(
+            _domain_points(projection.chunk_transform.domain)
+        )
+        values = cell[tuple(chunk_points.T)]
+        # The projection's synthetic domain and the buffer's domain enumerate
+        # the same cells in the same order and at the same shape, which is the
+        # pairing `ChunkProjection` documents; a reshape that fails has caught
+        # that promise breaking.
+        out[...] = values.reshape(out.shape)
+
+
+_PROJECTION_READER = ProjectionReader()
+"""The `ProjectionReader` `choose_reader` draws when a subclass declares none."""
+
 
 def _reader_set(view: LazyArray, declared: Sequence[Reader] | None) -> tuple[Reader, ...]:
-    """The readers `choose_reader` draws from, `basic_reader` always among them."""
+    """The readers `choose_reader` draws from.
+
+    `basic_reader` and a `ProjectionReader` are always among them: neither
+    knows anything about a particular source beyond the slab reads every
+    source already serves, and between them they check both halves of a
+    `ReadContext` against the model.
+    """
     readers = list(declared) if declared is not None else [view.reader]
     if all(reader is not basic_reader for reader in readers):
         readers.insert(0, basic_reader)
+    if all(not isinstance(reader, ProjectionReader) for reader in readers):
+        readers.insert(1, _PROJECTION_READER)
     unique: list[Reader] = []
     for reader in readers:
         if all(reader is not existing for existing in unique):
