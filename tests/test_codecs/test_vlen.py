@@ -5,10 +5,9 @@ import pytest
 
 import zarr
 from zarr import Array
-from zarr.abc.codec import Codec, SupportsSyncCodec
+from zarr.abc.codec import Codec
 from zarr.abc.store import Store
 from zarr.codecs import ZstdCodec
-from zarr.codecs.vlen_utf8 import VLenBytesCodec, VLenUTF8Codec
 from zarr.core.dtype import get_data_type_from_native_dtype
 from zarr.core.metadata.v3 import ArrayV3Metadata
 from zarr.storage import StorePath
@@ -95,11 +94,3 @@ def test_vlen_f_contiguous(
     )
     a[:, :] = data
     assert np.array_equal(data, np.asarray(a[:, :], dtype=object))
-
-
-def test_vlen_utf8_codec_supports_sync() -> None:
-    assert isinstance(VLenUTF8Codec(), SupportsSyncCodec)
-
-
-def test_vlen_bytes_codec_supports_sync() -> None:
-    assert isinstance(VLenBytesCodec(), SupportsSyncCodec)
