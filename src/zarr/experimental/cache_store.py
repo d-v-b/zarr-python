@@ -451,7 +451,7 @@ class CacheStore(WrapperStore[Store]):
                 for result in await asyncio.gather(
                     *map(self._cache.delete, absent), return_exceptions=True
                 )
-                if result is not None
+                if isinstance(result, BaseException)
             ]
             if failures:
                 raise failures[0]

@@ -1892,7 +1892,9 @@ async def test_error_after_the_caller_was_canceled_is_logged(
 
     with caplog.at_level(logging.WARNING, logger="zarr.experimental.cache_store"):
         source.resume.set()
-        for _ in range(10):
+        for _ in range(100):
+            if not cached._state.orphans:
+                break
             await asyncio.sleep(0)
 
     assert "failed after its caller was canceled" in caplog.text
