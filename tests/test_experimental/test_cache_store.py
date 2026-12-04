@@ -3,6 +3,7 @@ Tests for the dual-store cache implementation.
 """
 
 import asyncio
+import logging
 import random
 import time
 from collections.abc import Awaitable, Callable, Coroutine, MutableMapping
@@ -1523,10 +1524,13 @@ async def _assert_reads_match_source(cached: CacheStore, key: str) -> None:
             assert result.to_bytes() == expected.to_bytes()
 
 
-async def _assert_cache_coherent(cached: CacheStore) -> None:
+async def _assert_cache_coherent(cached: CacheStore, *, allow_untracked_data: bool = False) -> None:
     """
     The cache's tracking describes exactly what it holds, and everything it holds equals the
     source's current value. Both stores must be `MemoryStore`s.
+
+    With `allow_untracked_data`, the cache store may also hold data the tracking does not
+    describe, as a failed cache-store delete leaves behind; it is never served.
     """
     state = cached._state
     cache = cached._cache
@@ -1539,7 +1543,9 @@ async def _assert_cache_coherent(cached: CacheStore) -> None:
     if cached.max_size is not None:
         assert state.current_size <= cached.max_size
     tracked_keys = {key for key in state.key_sizes if isinstance(key, str)}
-    assert set(cache._store_dict) == tracked_keys, "cache store and tracking disagree"
+    assert tracked_keys <= set(cache._store_dict), "tracked keys missing from the cache store"
+    if not allow_untracked_data:
+        assert set(cache._store_dict) == tracked_keys, "cache store holds untracked data"
     tracked_ranges = {key for key in state.key_sizes if isinstance(key, tuple)}
     assert all(state.range_cache.values()), "empty per-key range dict left behind"
     assert {
@@ -1634,7 +1640,7 @@ async def test_canceled_write_still_updates_the_cache(
     match canceled_while:
         case "source_call_running":
             # The source call keeps running after its caller is canceled, as a thread does,
-            # and lands later. A read in between caches what the source holds until then.
+            # and lands later. A read in between must not leave the old value cached.
             source.pause = "before"
             task = asyncio.ensure_future(write(cached))
             await source.paused.wait()
@@ -1750,24 +1756,22 @@ async def test_cache_store_failure_does_not_leave_the_replaced_value(
     with pytest.raises(OSError, match=f"cache {failing} failed"):
         await write(cached)
 
-    # A failed cache-store delete may leave data behind, but untracked, so it is not served.
-    state = cached._state
-    assert state.current_size == sum(state.key_sizes.values())
-    assert {key for key in state.key_sizes if isinstance(key, str)} <= set(cache._store_dict)
+    await _assert_cache_coherent(cached, allow_untracked_data=True)
     await _assert_reads_match_source(cached, "k")
     await _assert_reads_match_source(cached, "other")
 
 
 class _PartlyFailingDeleteStore(_PausingReadStore):
     """
-    A `_PausingReadStore` whose deletes, one key at a time, fail after the first one, and
-    whose `exists` fails while `exists_fails` is true.
+    A `_PausingReadStore` whose deletes, one key at a time, fail after the first
+    `succeeding_deletes`, and whose `exists` fails while `exists_fails` is true.
     """
 
-    def __init__(self, *, exists_fails: bool) -> None:
+    def __init__(self, *, exists_fails: bool, succeeding_deletes: int = 1) -> None:
         super().__init__()
         self.deletes = 0
         self.exists_fails = exists_fails
+        self.succeeding_deletes = succeeding_deletes
 
     async def exists(self, key: str) -> bool:
         if self.exists_fails:
@@ -1776,7 +1780,7 @@ class _PartlyFailingDeleteStore(_PausingReadStore):
 
     async def delete(self, key: str) -> None:
         self.deletes += 1
-        if self.deletes > 1:
+        if self.deletes > self.succeeding_deletes:
             raise OSError("source deletion failed")
         await super().delete(key)
 
@@ -1824,6 +1828,76 @@ async def test_partly_failed_deletion_drops_deleted_keys(
     await _assert_cache_coherent(cached)
     for key in ["d/x", "d/y"]:
         await _assert_reads_match_source(cached, key)
+
+
+@_failing_deletions
+async def test_cache_store_failure_after_partly_failed_deletion_serves_nothing_deleted(
+    deletion: Callable[[CacheStore], Awaitable[None]],
+) -> None:
+    """
+    When dropping the keys a failed source deletion removed fails in the cache store, none of
+    those keys is served from the cache afterwards.
+    """
+    source = _PartlyFailingDeleteStore(exists_fails=False, succeeding_deletes=2)
+    source.resume.set()
+    cache = _FailingCacheStore()
+    cached = CacheStore(source, cache_store=cache)
+    for key in ["d/a", "d/b", "d/c"]:
+        await cached.set(key, CPUBuffer.from_bytes(key.encode() * 2))
+    cache.fail_next = "delete"
+    with pytest.raises(OSError, match="cache delete failed"):
+        await deletion(cached)
+
+    assert set(source._store_dict) == {"d/c"}
+    await _assert_cache_coherent(cached, allow_untracked_data=True)
+    for key in ["d/a", "d/b", "d/c"]:
+        await _assert_reads_match_source(cached, key)
+
+
+class _FailingWriteStore(MemoryStore):
+    """
+    A `MemoryStore` whose writes fail once `resume` is set, and keep running when their caller
+    is canceled, as a thread does.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.started = asyncio.Event()
+        self.resume = asyncio.Event()
+
+    async def _fail_when_resumed(self) -> None:
+        self.started.set()
+        await self.resume.wait()
+        raise OSError("source write failed")
+
+    async def set(self, key: str, value: Buffer, byte_range: tuple[int, int] | None = None) -> None:
+        await asyncio.shield(self._fail_when_resumed())
+
+
+async def test_error_after_the_caller_was_canceled_is_logged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """
+    A write that fails after its caller was canceled logs the error, since no caller is left
+    to receive it, and leaves nothing behind.
+    """
+    source = _FailingWriteStore()
+    cached = CacheStore(source, cache_store=MemoryStore())
+    task = asyncio.ensure_future(cached.set("k", CPUBuffer.from_bytes(b"value")))
+    await source.started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert cached._state.orphans
+
+    with caplog.at_level(logging.WARNING, logger="zarr.experimental.cache_store"):
+        source.resume.set()
+        for _ in range(10):
+            await asyncio.sleep(0)
+
+    assert "failed after its caller was canceled" in caplog.text
+    assert not cached._state.orphans
+    await _assert_cache_coherent(cached)
 
 
 @_failing_deletions
