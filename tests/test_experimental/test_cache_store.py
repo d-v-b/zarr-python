@@ -5,6 +5,7 @@ Tests for the dual-store cache implementation.
 import asyncio
 import time
 from pathlib import Path
+from types import FunctionType
 from typing import Literal
 
 import numpy as np
@@ -16,6 +17,7 @@ from zarr.core.buffer.core import default_buffer_prototype
 from zarr.core.buffer.cpu import Buffer as CPUBuffer
 from zarr.experimental.cache_store import CacheStore
 from zarr.storage import LocalStore, MemoryStore
+from zarr.storage._wrapper import WrapperStore
 
 
 class TestCacheStore:
@@ -1216,3 +1218,114 @@ async def test_cache_coherent_after_fused_pipeline_write() -> None:
         # must observe the overwrite, not a cached copy of the first write.
         arr[:] = np.arange(100, 108, dtype="int32")
         np.testing.assert_array_equal(arr[:], np.arange(100, 108))
+
+
+# `WrapperStore` methods that `CacheStore` may inherit unchanged: they read from the source store
+# (correct, if uncached) or manage the wrapper's lifecycle, so they cannot leave the cache stale.
+# Every other `WrapperStore` method writes or deletes, and `CacheStore` must override it.
+_WRAPPER_METHODS_SAFE_TO_INHERIT = {
+    "__enter__",
+    "__eq__",
+    "__exit__",
+    "__init__",
+    "__repr__",
+    "__str__",
+    "_check_writable",
+    "_ensure_open",
+    "_get_many",
+    "_is_open",
+    "_open",
+    "close",
+    "exists",
+    "get_partial_values",
+    "get_ranges",
+    "get_sync",
+    "is_empty",
+    "list",
+    "list_dir",
+    "list_prefix",
+    "open",
+    "read_only",
+    "supports_deletes",
+    "supports_listing",
+    "supports_writes",
+}
+
+
+def test_cache_store_overrides_every_wrapper_store_mutator() -> None:
+    """
+    Every `WrapperStore` method that writes or deletes forwards straight to the source store,
+    around the cache, unless `CacheStore` overrides it. A method added to `WrapperStore` fails
+    this test until it is classified as safe to inherit or overridden by `CacheStore`.
+    """
+    wrapper_methods = {
+        name
+        for name, attr in vars(WrapperStore).items()
+        if isinstance(attr, FunctionType | property | classmethod | staticmethod)
+    }
+    inherited = wrapper_methods - set(vars(CacheStore))
+    assert inherited <= _WRAPPER_METHODS_SAFE_TO_INHERIT, (
+        inherited - _WRAPPER_METHODS_SAFE_TO_INHERIT
+    )
+
+
+@pytest.mark.parametrize("byte_range", [None, RangeByteRequest(0, 3)])
+async def test_set_many_invalidates_cache(byte_range: RangeByteRequest | None) -> None:
+    """`_set_many` writes through `set`, so a cached value is replaced, not served stale."""
+    source = MemoryStore()
+    cached = CacheStore(source, cache_store=MemoryStore())
+    proto = default_buffer_prototype()
+    await cached.set("k", CPUBuffer.from_bytes(b"old-value"))
+    assert await cached.get("k", proto, byte_range) is not None
+
+    await cached._set_many([("k", CPUBuffer.from_bytes(b"new-value"))])
+
+    result = await cached.get("k", proto, byte_range)
+    assert result is not None
+    assert result.to_bytes() == (b"new-value" if byte_range is None else b"new")
+
+
+@pytest.mark.parametrize("byte_range", [None, RangeByteRequest(0, 3)])
+async def test_set_if_not_exists_invalidates_cache(byte_range: RangeByteRequest | None) -> None:
+    """
+    `set_if_not_exists` drops the cached entries for its key, so a write to an absent source key
+    is not hidden by an entry the cache already holds, such as one a persistent cache kept from
+    an earlier session after the source changed.
+    """
+    source = MemoryStore()
+    cache = MemoryStore()
+    cached = CacheStore(source, cache_store=cache)
+    proto = default_buffer_prototype()
+    await cached.set("k", CPUBuffer.from_bytes(b"old-value"))
+    assert await cached.get("k", proto, byte_range) is not None
+    await source.delete("k")  # the source changes behind the cache
+
+    await cached.set_if_not_exists("k", CPUBuffer.from_bytes(b"new-value"))
+
+    result = await cached.get("k", proto, byte_range)
+    assert result is not None
+    assert result.to_bytes() == (b"new-value" if byte_range is None else b"new")
+    # An existing source key is left alone, and the cache still serves its value.
+    await cached.set_if_not_exists("k", CPUBuffer.from_bytes(b"ignored"))
+    result = await cached.get("k", proto)
+    assert result is not None
+    assert result.to_bytes() == b"new-value"
+
+
+def test_set_sync_raises() -> None:
+    """A synchronous write would change the source behind the cache, so it is refused."""
+    source = MemoryStore()
+    cached = CacheStore(source, cache_store=MemoryStore())
+    with pytest.raises(TypeError, match="^CacheStore does not support synchronous set\\.$"):
+        cached.set_sync("k", CPUBuffer.from_bytes(b"value"))
+    assert "k" not in source._store_dict
+
+
+def test_delete_sync_raises() -> None:
+    """A synchronous delete would leave the deleted value in the cache, so it is refused."""
+    source = MemoryStore()
+    source.set_sync("k", CPUBuffer.from_bytes(b"value"))
+    cached = CacheStore(source, cache_store=MemoryStore())
+    with pytest.raises(TypeError, match="^CacheStore does not support synchronous delete\\.$"):
+        cached.delete_sync("k")
+    assert "k" in source._store_dict
