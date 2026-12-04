@@ -102,6 +102,51 @@ view = LazyArray(source).with_reader(unit_step_reader)
 For strided selections, the ratio of cover cells to selected cells depends on
 stride, length, and endpoint alignment. Partitioning can reduce that cover.
 
+### Consumer-owned I/O: parts as backend requests
+
+The slab and partitioned regimes above both read *through* the wrapper. A
+consumer with its own I/O layer (an async store, an HTTP endpoint, a connection
+pool) can instead use the wrapper only to plan, and perform every read itself.
+[`Partition.source_selection`][zarr_indexing.lazy_array.Partition.source_selection]
+lowers a part's read to a NumPy basic selection on the wrapped array, and the
+part's `out_selection` places whatever comes back. The lowering is conservative:
+it raises
+[`NoBasicSelectionError`][zarr_indexing.errors.NoBasicSelectionError], a
+`ValueError`, for every part it cannot spell exactly. That includes every part
+of a query of more than one coordinate (`oindex`, `vindex`, a mask) and a few
+boxes, such as transposed or broadcast axes. For those parts,
+[`IndexTransform.decompose`][zarr_indexing.transform.IndexTransform.decompose]
+splits the read into a cover of ascending slices to fetch and a residual to
+read from the fetched block in memory. It refuses only a transform that reads a
+negative coordinate.
+
+```python
+--8<-- "snippets/integrations.py:consumer-owned-io"
+```
+
+[`Partition.chunk_local_selection`][zarr_indexing.lazy_array.Partition.chunk_local_selection]
+is the same read relative to the part's chunk, for a consumer that caches
+decoded chunks, and it refuses exactly when `source_selection` does.
+`projection.chunk_domain` locates that chunk in the source, so it is what to
+fetch, and the whole domain, not only its origin, is a sound cache key: views
+partitioned with different grids can have chunks that start at one point and
+differ in extent. `base_coords` counts cells of whatever grid the view was
+partitioned with, so it keys a cache only together with that grid.
+
+A backend may accept less than NumPy does. `source_selection` can contain a new
+axis (`None`) or a negative-step slice, and `zarr.AsyncArray.getitem` accepts
+neither, so a Zarr consumer fetches the cover for those parts too. A source that
+accepts only unit-step slices fetches the cover of
+[`decompose_unit_step`][zarr_indexing.transform.IndexTransform.decompose_unit_step]
+for every part. The [asyncio example](../examples/lazy_indexing_asyncio.md)
+reads through `zarr.AsyncArray` with `asyncio.gather`: one request per part, the
+cover for the parts Zarr cannot request, and a cache of decoded chunks that
+overlapping views share.
+
+When the wrapper's own reader can perform the I/O,
+[`zarr_indexing.iteration`](../api/iteration.md) reads many views and loads each
+chunk they share once, synchronously.
+
 ## napari-like consumer
 
 This is a **napari-like consumer**, not a napari integration. It models the
