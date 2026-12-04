@@ -14,7 +14,7 @@ from zarr.storage._wrapper import WrapperStore
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Coroutine, Iterable
 
     from zarr.core.buffer.core import Buffer, BufferPrototype
 
@@ -35,6 +35,23 @@ class _CacheState:
     evictions: int = 0
     key_insert_times: dict[_CacheEntryKey, float] = field(default_factory=dict)
     range_cache: dict[str, dict[ByteRequest, Buffer]] = field(default_factory=dict)
+    pending: dict[str, set[_PendingOp]] = field(default_factory=dict)
+
+
+@dataclass(slots=True, eq=False)
+class _PendingOp:
+    """
+    A source read or write of `key` that is in flight.
+
+    `current` turns false when a write to `key` reaches the source and settles while this
+    operation is in flight. A read that is no longer current may have fetched the value that
+    write replaced, so it does not cache it. A write that is no longer current cannot tell
+    whether its value or the other write's value ended up in the source, so it drops the
+    cache entry instead of caching its value.
+    """
+
+    key: str
+    current: bool = True
 
 
 class CacheStore(WrapperStore[Store]):
@@ -49,6 +66,11 @@ class CacheStore(WrapperStore[Store]):
     cached in a separate in-memory dictionary so that partial reads never
     pollute the filesystem (or other persistent backend).  Both caches share
     the same ``max_size`` budget and LRU eviction policy.
+
+    Concurrent reads and writes keep the cache consistent with the source store. A read that
+    misses while a write to the same key is in flight does not cache the value that write
+    replaces, and when two writes to one key overlap, the key's entry is dropped rather than
+    guessing which value the source kept.
 
     Parameters
     ----------
@@ -156,27 +178,61 @@ class CacheStore(WrapperStore[Store]):
         return elapsed < self.max_age_seconds
 
     async def _accommodate_value(self, value_size: int) -> None:
-        """Ensure there is enough space in the cache for a new value.
+        """Evict least recently used entries until a value of `value_size` bytes fits.
 
         Must be called while holding self._state.lock.
         """
         if self.max_size is None:
             return
-
-        # Remove least recently used items until we have enough space
         while self._state.current_size + value_size > self.max_size and self._state.cache_order:
-            # Get the least recently used key (first in OrderedDict)
-            lru_key = next(iter(self._state.cache_order))
-            await self._evict_key(lru_key)
+            await self._evict_key(next(iter(self._state.cache_order)))
 
     async def _evict_key(self, entry_key: _CacheEntryKey) -> None:
-        """Evict a cache entry.
+        """Drop a cache entry to make room, counting it as an eviction.
 
         Must be called while holding self._state.lock.
+        """
+        await self._drop_entry(entry_key)
+        self._state.evictions += 1
 
-        For ``str`` keys the entry is deleted from the Store-backed cache.
-        For ``(str, ByteRequest)`` keys the entry is removed from the
-        in-memory range cache.
+    async def _install_entry(self, entry_key: _CacheEntryKey, value: Buffer) -> None:
+        """Make `value` the cache entry for `entry_key`: write it and track its size and recency.
+
+        A value larger than `max_size` is not cached, and any entry it replaces is dropped.
+        Writing and tracking happen in this one locked step, so the cache never holds data
+        that the size budget does not count.
+
+        Must be called while holding self._state.lock.
+        """
+        value_size = len(value)
+        if self.max_size is not None and value_size > self.max_size:
+            await self._drop_entry(entry_key)
+            return
+        # Release the old entry first, so making room counts only the other entries.
+        self._remove_from_tracking(entry_key)
+        await self._accommodate_value(value_size)
+        if isinstance(entry_key, str):
+            try:
+                await self._cache.set(entry_key, value)
+            except BaseException:
+                # The write may have left the old value behind, untracked.
+                await self._cache.delete(entry_key)
+                raise
+        else:
+            base_key, byte_range = entry_key
+            self._state.range_cache.setdefault(base_key, {})[byte_range] = value
+        self._state.cache_order[entry_key] = None
+        self._state.current_size += value_size
+        self._state.key_sizes[entry_key] = value_size
+        self._state.key_insert_times[entry_key] = time.monotonic()
+
+    async def _drop_entry(self, entry_key: _CacheEntryKey) -> None:
+        """Delete a cache entry's data and release its tracking.
+
+        For `str` keys the entry is deleted from the Store-backed cache, whether or not it is
+        tracked. For `(str, ByteRequest)` keys it is removed from the in-memory range cache.
+
+        Must be called while holding self._state.lock.
         """
         if isinstance(entry_key, str):
             await self._cache.delete(entry_key)
@@ -187,40 +243,7 @@ class CacheStore(WrapperStore[Store]):
                 per_key.pop(byte_range, None)
                 if not per_key:
                     del self._state.range_cache[base_key]
-
         self._remove_from_tracking(entry_key)
-        self._state.evictions += 1
-
-    async def _track_entry(self, entry_key: _CacheEntryKey, value: Buffer) -> bool:
-        """Register *entry_key* in the shared size / LRU tracking.
-
-        Returns ``True`` if the entry was tracked, ``False`` if the value
-        exceeds ``max_size`` and was skipped.  Callers should roll back any
-        data they already stored when this returns ``False``.
-
-        This method holds the lock for the entire operation to ensure atomicity.
-        """
-        value_size = len(value)
-
-        # Check if value exceeds max size
-        if self.max_size is not None and value_size > self.max_size:
-            return False
-
-        async with self._state.lock:
-            # Release the old entry first, so making room cannot evict the entry being replaced
-            # and release its size a second time.
-            self._remove_from_tracking(entry_key)
-
-            # Make room for the new value
-            await self._accommodate_value(value_size)
-
-            # Update tracking atomically
-            self._state.cache_order[entry_key] = None
-            self._state.current_size += value_size
-            self._state.key_sizes[entry_key] = value_size
-            self._state.key_insert_times[entry_key] = time.monotonic()
-
-        return True
 
     async def _update_access_order(self, entry_key: _CacheEntryKey) -> None:
         """Update the access order for LRU tracking.
@@ -254,43 +277,136 @@ class CacheStore(WrapperStore[Store]):
             for byte_range in per_key:
                 self._remove_from_tracking((key, byte_range))
 
+    async def _reset_cache(self) -> None:
+        """Empty the Store-backed cache, the range cache, and all tracking.
+
+        Must be called while holding self._state.lock.
+        """
+        await self._cache.clear()
+        self._state.key_insert_times.clear()
+        self._state.cache_order.clear()
+        self._state.key_sizes.clear()
+        self._state.range_cache.clear()
+        self._state.current_size = 0
+
+    # ------------------------------------------------------------------
+    # source operations in flight
+    # ------------------------------------------------------------------
+
+    def _begin(self, key: str) -> _PendingOp:
+        """Register a source read or write of `key`, before it starts."""
+        op = _PendingOp(key)
+        self._state.pending.setdefault(key, set()).add(op)
+        return op
+
+    def _end(self, op: _PendingOp) -> None:
+        """Forget a source operation registered by `_begin`, so no later write marks it."""
+        ops = self._state.pending.get(op.key)
+        if ops is not None:
+            ops.discard(op)
+            if not ops:
+                del self._state.pending[op.key]
+
+    def _supersede(self, key: str) -> None:
+        """Mark every source operation on `key` still in flight as overlapped by a write.
+
+        Must be called while holding self._state.lock, after the write reached the source.
+        """
+        for op in self._state.pending.pop(key, ()):
+            op.current = False
+
+    async def _settle_read(
+        self, op: _PendingOp, byte_range: ByteRequest | None, result: Buffer | None
+    ) -> None:
+        """Cache what a source read returned, unless a write to its key completed meanwhile."""
+        entry_key: _CacheEntryKey = op.key if byte_range is None else (op.key, byte_range)
+        async with self._state.lock:
+            self._end(op)
+            if not op.current:
+                return
+            if result is None:
+                await self._drop_entry(entry_key)
+            else:
+                await self._install_entry(entry_key, result)
+
+    async def _write(
+        self, key: str, write: Coroutine[Any, Any, None], value: Buffer | None
+    ) -> None:
+        """Run `write`, a write of `key` to the source store, then settle the cache for it.
+
+        A write that raises is taken to have left the source unchanged, so the cache is left
+        as it was. Once the write succeeded, settling is shielded from cancellation: the
+        cache must follow the source even if the caller is cancelled while waiting for the
+        lock.
+        """
+        op = self._begin(key)
+        try:
+            await write
+        except BaseException:
+            self._end(op)
+            raise
+        await asyncio.shield(self._settle_write(op, value))
+
+    async def _settle_write(self, op: _PendingOp, value: Buffer | None) -> None:
+        """Bring the cache in line with a completed source write of `op.key`.
+
+        `value` is cached when it is given and no other write to the key overlapped this one.
+        Otherwise the source's value is unknown here, and the key's entry is dropped. Either
+        way, its byte-range entries are dropped and the reads in flight for it will not cache
+        what they fetched.
+        """
+        async with self._state.lock:
+            self._end(op)
+            overlapped = not op.current
+            self._supersede(op.key)
+            self._invalidate_range_entries(op.key)
+            if value is None or overlapped:
+                await self._drop_entry(op.key)
+            else:
+                await self._install_entry(op.key, value)
+
+    async def _settle_delete_dir(self, prefix: str) -> None:
+        """Drop every cache entry under `prefix` after a source `delete_dir`."""
+        if prefix != "" and not prefix.endswith("/"):
+            prefix += "/"
+        async with self._state.lock:
+            for key in [key for key in self._state.pending if key.startswith(prefix)]:
+                self._supersede(key)
+            await self._cache.delete_dir(prefix)
+            for key in [key for key in self._state.range_cache if key.startswith(prefix)]:
+                self._invalidate_range_entries(key)
+            for entry_key in list(self._state.key_sizes):
+                if isinstance(entry_key, str) and entry_key.startswith(prefix):
+                    self._remove_from_tracking(entry_key)
+
+    async def _settle_clear(self) -> None:
+        """Drop every cache entry after a source `clear`."""
+        async with self._state.lock:
+            for key in list(self._state.pending):
+                self._supersede(key)
+            await self._reset_cache()
+
     # ------------------------------------------------------------------
     # get helpers
     # ------------------------------------------------------------------
 
-    async def _cache_miss(
-        self, key: str, byte_range: ByteRequest | None, result: Buffer | None
-    ) -> None:
-        """Handle a cache miss by storing or cleaning up after a source-store fetch."""
-        if result is None:
-            if byte_range is None:
-                await self._cache.delete(key)
-                async with self._state.lock:
-                    self._remove_from_tracking(key)
-            else:
-                entry_key: _CacheEntryKey = (key, byte_range)
-                async with self._state.lock:
-                    per_key = self._state.range_cache.get(key)
-                    if per_key is not None:
-                        per_key.pop(byte_range, None)
-                        if not per_key:
-                            del self._state.range_cache[key]
-                    self._remove_from_tracking(entry_key)
-        else:
-            if byte_range is None:
-                await self._cache.set(key, result)
-                await self._track_entry(key, result)
-            else:
-                entry_key = (key, byte_range)
-                self._state.range_cache.setdefault(key, {})[byte_range] = result
-                tracked = await self._track_entry(entry_key, result)
-                if not tracked:
-                    # Value too large for the cache — roll back the insertion
-                    per_key = self._state.range_cache.get(key)
-                    if per_key is not None:
-                        per_key.pop(byte_range, None)
-                        if not per_key:
-                            del self._state.range_cache[key]
+    async def _fetch(
+        self, key: str, prototype: BufferPrototype, byte_range: ByteRequest | None
+    ) -> Buffer | None:
+        """Read from the source store and cache the result.
+
+        Like a write, settling is shielded from cancellation, so a cancelled read cannot leave
+        the cache half updated.
+        """
+        self._state.misses += 1
+        op = self._begin(key)
+        try:
+            result = await super().get(key, prototype, byte_range)
+        except BaseException:
+            self._end(op)
+            raise
+        await asyncio.shield(self._settle_read(op, byte_range, result))
+        return result
 
     async def _get_try_cache(
         self, key: str, prototype: BufferPrototype, byte_range: ByteRequest | None = None
@@ -313,21 +429,13 @@ class CacheStore(WrapperStore[Store]):
                     self._state.hits += 1
                     await self._update_access_order(entry_key)
                     return cached_buf
-
-        # Cache miss — fetch from source store
-        self._state.misses += 1
-        result = await super().get(key, prototype, byte_range)
-        await self._cache_miss(key, byte_range, result)
-        return result
+        return await self._fetch(key, prototype, byte_range)
 
     async def _get_no_cache(
         self, key: str, prototype: BufferPrototype, byte_range: ByteRequest | None = None
     ) -> Buffer | None:
         """Get data directly from source store and update cache."""
-        self._state.misses += 1
-        result = await super().get(key, prototype, byte_range)
-        await self._cache_miss(key, byte_range, result)
-        return result
+        return await self._fetch(key, prototype, byte_range)
 
     @property
     def _supports_sync_io(self) -> bool:
@@ -377,17 +485,7 @@ class CacheStore(WrapperStore[Store]):
         value : Buffer
             The data to store
         """
-        await super().set(key, value)
-        # Invalidate all cached byte-range entries (source data changed)
-        async with self._state.lock:
-            self._invalidate_range_entries(key)
-        if self.cache_set_data:
-            await self._cache.set(key, value)
-            await self._track_entry(key, value)
-        else:
-            await self._cache.delete(key)
-            async with self._state.lock:
-                self._remove_from_tracking(key)
+        await self._write(key, super().set(key, value), value if self.cache_set_data else None)
 
     async def delete(self, key: str) -> None:
         """
@@ -398,16 +496,7 @@ class CacheStore(WrapperStore[Store]):
         key : str
             The key to delete
         """
-        await super().delete(key)
-        await self._invalidate_key(key)
-
-    async def _invalidate_key(self, key: str) -> None:
-        """Drop every cached entry for `key`: its byte ranges, its full value, and its tracking."""
-        async with self._state.lock:
-            self._invalidate_range_entries(key)
-        await self._cache.delete(key)
-        async with self._state.lock:
-            self._remove_from_tracking(key)
+        await self._write(key, super().delete(key), None)
 
     async def set_if_not_exists(self, key: str, value: Buffer) -> None:
         """
@@ -416,15 +505,14 @@ class CacheStore(WrapperStore[Store]):
         Whether the source store wrote `value` is not reported, so the cached entries for `key`
         are dropped either way; the next read fetches the source's value.
         """
-        await super().set_if_not_exists(key, value)
-        await self._invalidate_key(key)
+        await self._write(key, super().set_if_not_exists(key, value), None)
 
     async def _set_many(self, values: Iterable[tuple[str, Buffer]]) -> None:
         """
         Store each pair through `set`, so the cache sees every write.
 
-        Only the last value for a repeated key is written: concurrent `set` calls on one key
-        could otherwise leave the cache and the source holding different values.
+        Only the last value for a repeated key is written, so the source ends up holding it:
+        concurrent `set` calls on one key could leave either value there.
         """
         await asyncio.gather(*starmap(self.set, dict(values).items()))
 
@@ -447,23 +535,20 @@ class CacheStore(WrapperStore[Store]):
         raise TypeError(f"{type(self).__name__} does not support synchronous delete.")
 
     async def clear(self) -> None:
-        """Clear the source store and both caches."""
+        """Clear the source store and both caches.
+
+        If clearing the source raises, the caches are left as they were.
+        """
         await super().clear()
-        await self.clear_cache()
+        await asyncio.shield(self._settle_clear())
 
     async def delete_dir(self, prefix: str) -> None:
-        """Delete a source directory and invalidate its cached entries."""
+        """Delete a source directory and invalidate its cached entries.
+
+        If deleting from the source raises, the caches are left as they were.
+        """
         await super().delete_dir(prefix)
-        await self._cache.delete_dir(prefix)
-        if prefix != "" and not prefix.endswith("/"):
-            prefix += "/"
-        async with self._state.lock:
-            for key in list(self._state.range_cache):
-                if key.startswith(prefix):
-                    self._invalidate_range_entries(key)
-            for entry_key in list(self._state.key_sizes):
-                if isinstance(entry_key, str) and entry_key.startswith(prefix):
-                    self._remove_from_tracking(entry_key)
+        await asyncio.shield(self._settle_delete_dir(prefix))
 
     def cache_info(self) -> dict[str, Any]:
         """Return information about the cache state."""
@@ -493,17 +578,8 @@ class CacheStore(WrapperStore[Store]):
 
     async def clear_cache(self) -> None:
         """Clear all cached data and tracking information."""
-        # Clear the cache store if it supports clear
-        if hasattr(self._cache, "clear"):
-            await self._cache.clear()
-
-        # Reset tracking
         async with self._state.lock:
-            self._state.key_insert_times.clear()
-            self._state.cache_order.clear()
-            self._state.key_sizes.clear()
-            self._state.range_cache.clear()
-            self._state.current_size = 0
+            await self._reset_cache()
 
     def __repr__(self) -> str:
         """Return string representation of the cache store."""

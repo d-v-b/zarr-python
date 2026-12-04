@@ -3,19 +3,31 @@ Tests for the dual-store cache implementation.
 """
 
 import asyncio
+import random
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, MutableMapping
 from pathlib import Path
 from types import FunctionType
-from typing import Literal
+from typing import Any, Literal
 
+import hypothesis.strategies as st
 import numpy as np
 import pytest
+from hypothesis import settings
+from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, rule
 
 import zarr
-from zarr.abc.store import RangeByteRequest, Store, SuffixByteRequest
+from zarr.abc.store import (
+    ByteRequest,
+    OffsetByteRequest,
+    RangeByteRequest,
+    Store,
+    SuffixByteRequest,
+)
+from zarr.core.buffer import Buffer, BufferPrototype
 from zarr.core.buffer.core import default_buffer_prototype
 from zarr.core.buffer.cpu import Buffer as CPUBuffer
+from zarr.core.sync import sync
 from zarr.experimental.cache_store import CacheStore
 from zarr.storage import LocalStore, MemoryStore
 from zarr.storage._wrapper import WrapperStore
@@ -698,8 +710,8 @@ class TestCacheStore:
 
         # First, add key to cache tracking but not to source
         test_data = CPUBuffer.from_bytes(b"test data")
-        await cache_store.set("phantom_key", test_data)
-        await cached_store._track_entry("phantom_key", test_data)
+        async with cached_store._state.lock:
+            await cached_store._install_entry("phantom_key", test_data)
 
         # Verify it's in tracking
         assert "phantom_key" in cached_store._state.cache_order
@@ -1445,3 +1457,370 @@ async def test_concurrent_reads_tolerate_eviction() -> None:
 
     assert [result.to_bytes() for result in results if result is not None] == [b"xxxx", b"xxxx"]
     _assert_size_accounting(cached)
+
+
+class _PausingReadStore(MemoryStore):
+    """A `MemoryStore` whose reads pause after fetching their value, until `resume` is set."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.fetched = asyncio.Event()
+        self.resume = asyncio.Event()
+
+    async def get(
+        self,
+        key: str,
+        prototype: BufferPrototype | None = None,
+        byte_range: ByteRequest | None = None,
+    ) -> Buffer | None:
+        result = await super().get(key, prototype, byte_range)
+        self.fetched.set()
+        await self.resume.wait()
+        return result
+
+
+class _PausingWriteStore(MemoryStore):
+    """A `MemoryStore` whose writes of `pause_value` pause after writing, until `resume` is set."""
+
+    def __init__(self, pause_value: bytes) -> None:
+        super().__init__()
+        self.pause_value = pause_value
+        self.written = asyncio.Event()
+        self.resume = asyncio.Event()
+
+    async def set(self, key: str, value: Buffer, byte_range: tuple[int, int] | None = None) -> None:
+        await super().set(key, value, byte_range)
+        if value.to_bytes() == self.pause_value:
+            self.written.set()
+            await self.resume.wait()
+
+
+async def _assert_reads_match_source(cached: CacheStore, key: str) -> None:
+    """Every read of `key` through `cached` returns the source's current value."""
+    proto = default_buffer_prototype()
+    for byte_range in [None, RangeByteRequest(0, 3)]:
+        result = await cached.get(key, proto, byte_range)
+        expected = await cached._store.get(key, proto, byte_range)
+        assert (result is None) == (expected is None)
+        if result is not None and expected is not None:
+            assert result.to_bytes() == expected.to_bytes()
+
+
+_cache_writes = pytest.mark.parametrize(
+    "write",
+    [
+        lambda cached: cached.set("d/k", CPUBuffer.from_bytes(b"new value")),
+        lambda cached: cached.delete("d/k"),
+        lambda cached: cached.delete_dir("d"),
+        lambda cached: cached.clear(),
+    ],
+    ids=["set", "delete", "delete_dir", "clear"],
+)
+
+
+@_cache_writes
+@pytest.mark.parametrize("byte_range", [None, RangeByteRequest(0, 3)])
+@pytest.mark.parametrize("cache_set_data", [True, False])
+async def test_read_miss_racing_a_write_does_not_cache_the_old_value(
+    write: Callable[[CacheStore], Awaitable[None]],
+    byte_range: ByteRequest | None,
+    cache_set_data: bool,
+) -> None:
+    """
+    A read that fetched a value before a write to the same key completed does not cache that
+    value once the write has replaced it.
+    """
+    source = _PausingReadStore()
+    await source.set("d/k", CPUBuffer.from_bytes(b"old value"))
+    cached = CacheStore(source, cache_store=MemoryStore(), cache_set_data=cache_set_data)
+    read = asyncio.create_task(cached.get("d/k", default_buffer_prototype(), byte_range))
+    await source.fetched.wait()
+
+    await write(cached)
+    source.resume.set()
+    await read
+
+    await _assert_reads_match_source(cached, "d/k")
+    _assert_size_accounting(cached)
+
+
+async def test_overlapping_writes_leave_the_cache_matching_the_source() -> None:
+    """
+    When two writes to one key overlap, the cache does not keep the value of the write that
+    reached the source first.
+    """
+    source = _PausingWriteStore(pause_value=b"first value")
+    cache = MemoryStore()
+    cached = CacheStore(source, cache_store=cache)
+    first = asyncio.create_task(cached.set("d/k", CPUBuffer.from_bytes(b"first value")))
+    await source.written.wait()
+
+    await cached.set("d/k", CPUBuffer.from_bytes(b"second value"))
+    source.resume.set()
+    await first
+
+    assert (await source.get("d/k", default_buffer_prototype())) is not None
+    assert "d/k" not in cache._store_dict or cache._store_dict["d/k"].to_bytes() == b"second value"
+    await _assert_reads_match_source(cached, "d/k")
+    _assert_size_accounting(cached)
+
+
+@_cache_writes
+async def test_cancelled_write_still_updates_the_cache(
+    write: Callable[[CacheStore], Awaitable[None]],
+) -> None:
+    """
+    Cancelling a write after it reached the source, while it waits to update the cache, does
+    not leave the old value cached.
+    """
+    source = MemoryStore()
+    cached = CacheStore(source, cache_store=MemoryStore())
+    await cached.set("d/k", CPUBuffer.from_bytes(b"old value"))
+    snapshot = dict(source._store_dict)
+    async with cached._state.lock:
+        task = asyncio.ensure_future(write(cached))
+        for _ in range(10):
+            await asyncio.sleep(0)
+        assert source._store_dict != snapshot
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    # Wait for the shielded cache update, which queued for the lock before this.
+    async with cached._state.lock:
+        pass
+
+    await _assert_reads_match_source(cached, "d/k")
+    _assert_size_accounting(cached)
+
+
+@pytest.mark.parametrize("arrival", ["set", "get", "get_range"])
+async def test_values_larger_than_max_size_are_not_cached(arrival: str) -> None:
+    """
+    A value larger than `max_size` is not written to the cache store, and the entry it
+    replaces is dropped, whether the value arrives by a write or by a read miss.
+    """
+    source = MemoryStore()
+    cache = MemoryStore()
+    cached = CacheStore(source, cache_store=cache, max_size=8)
+    proto = default_buffer_prototype()
+    await cached.set("k", CPUBuffer.from_bytes(b"small"))
+    big = CPUBuffer.from_bytes(b"larger than max_size")
+    match arrival:
+        case "set":
+            await cached.set("k", big)
+        case "get":
+            await cached.clear_cache()
+            await source.set("k", big)
+            await cached.get("k", proto)
+        case "get_range":
+            await cached.clear_cache()
+            await source.set("k", big)
+            await cached.get("k", proto, OffsetByteRequest(0))
+
+    assert cache._store_dict == {}
+    assert cached._state.range_cache == {}
+    assert cached.cache_info()["current_size"] == 0
+    _assert_size_accounting(cached)
+    result = await cached.get("k", proto)
+    assert result is not None
+    assert result.to_bytes() == big.to_bytes()
+
+
+class _YieldingStore(MemoryStore):
+    """
+    A `MemoryStore` that yields to the event loop around every operation, as I/O-backed stores do.
+
+    How many times it yields is drawn from `schedule`, so concurrent operations interleave in
+    varied orders.
+    """
+
+    def __init__(
+        self,
+        store_dict: MutableMapping[str, Buffer] | None = None,
+        *,
+        read_only: bool = False,
+        schedule: random.Random,
+    ) -> None:
+        super().__init__(store_dict, read_only=read_only)
+        self.schedule = schedule
+
+    def with_read_only(self, read_only: bool = False) -> "_YieldingStore":
+        return type(self)(self._store_dict, read_only=read_only, schedule=self.schedule)
+
+    async def _yield(self) -> None:
+        for _ in range(self.schedule.randint(0, 3)):
+            await asyncio.sleep(0)
+
+    async def get(
+        self,
+        key: str,
+        prototype: BufferPrototype | None = None,
+        byte_range: ByteRequest | None = None,
+    ) -> Buffer | None:
+        await self._yield()
+        result = await super().get(key, prototype, byte_range)
+        await self._yield()
+        return result
+
+    async def set(self, key: str, value: Buffer, byte_range: tuple[int, int] | None = None) -> None:
+        await self._yield()
+        await super().set(key, value, byte_range)
+        await self._yield()
+
+    async def set_if_not_exists(self, key: str, value: Buffer) -> None:
+        await self._yield()
+        await super().set_if_not_exists(key, value)
+        await self._yield()
+
+    async def delete(self, key: str) -> None:
+        await self._yield()
+        await super().delete(key)
+        await self._yield()
+
+    async def clear(self) -> None:
+        await self._yield()
+        await super().clear()
+        await self._yield()
+
+
+_SM_KEYS = ("a", "b", "d/x", "d/y", "e/z")
+_SM_BYTE_RANGES = (
+    None,
+    RangeByteRequest(0, 3),
+    RangeByteRequest(2, 9),
+    OffsetByteRequest(1),
+    SuffixByteRequest(4),
+)
+_SM_WRITES = frozenset({"set", "delete", "set_if_not_exists", "set_many", "delete_dir", "clear"})
+_sm_keys = st.sampled_from(_SM_KEYS)
+_sm_values = st.binary(max_size=24)
+# Each operation is `(through_read_only_view, (name, *arguments))`.
+_sm_operations = st.tuples(
+    st.booleans(),
+    st.one_of(
+        st.tuples(st.just("set"), _sm_keys, _sm_values),
+        st.tuples(st.just("get"), _sm_keys, st.sampled_from(_SM_BYTE_RANGES)),
+        st.tuples(st.just("delete"), _sm_keys),
+        st.tuples(st.just("set_if_not_exists"), _sm_keys, _sm_values),
+        st.tuples(st.just("set_many"), st.lists(st.tuples(_sm_keys, _sm_values), max_size=3)),
+        st.tuples(st.just("delete_dir"), st.sampled_from(["", "d", "d/", "e", "a"])),
+        st.tuples(st.just("clear")),
+        st.tuples(st.just("clear_cache")),
+    ),
+)
+
+
+async def _apply_operation(store: CacheStore, operation: tuple[Any, ...]) -> Buffer | None:
+    """Run one drawn operation against `store`, returning what a `get` returned."""
+    match operation:
+        case ("set", key, data):
+            await store.set(key, CPUBuffer.from_bytes(data))
+        case ("get", key, byte_range):
+            return await store.get(key, default_buffer_prototype(), byte_range)
+        case ("delete", key):
+            await store.delete(key)
+        case ("set_if_not_exists", key, data):
+            await store.set_if_not_exists(key, CPUBuffer.from_bytes(data))
+        case ("set_many", pairs):
+            await store._set_many([(key, CPUBuffer.from_bytes(data)) for key, data in pairs])
+        case ("delete_dir", prefix):
+            await store.delete_dir(prefix)
+        case ("clear",):
+            await store.clear()
+        case ("clear_cache",):
+            await store.clear_cache()
+    return None
+
+
+async def _apply_operations(
+    machine: "CacheStoreMachine", operations: list[tuple[bool, tuple[Any, ...]]]
+) -> list[Buffer | BaseException | None]:
+    """Run `operations` concurrently, through the read-only view where drawn."""
+    return await asyncio.gather(
+        *(
+            _apply_operation(machine.read_only if read_only else machine.cached, operation)
+            for read_only, operation in operations
+        ),
+        return_exceptions=True,
+    )
+
+
+class CacheStoreMachine(RuleBasedStateMachine):
+    """
+    Drive a `CacheStore` through random sequences of reads and writes, some of them concurrent.
+
+    After every step the cache's size and LRU tracking describe exactly what the cache holds,
+    and everything the cache holds equals the source's current value.
+    """
+
+    @initialize(
+        max_size=st.one_of(st.none(), st.integers(0, 48)),
+        cache_set_data=st.booleans(),
+        schedule=st.randoms(use_true_random=False),
+    )
+    def create(self, max_size: int | None, cache_set_data: bool, schedule: random.Random) -> None:
+        self.source = _YieldingStore(schedule=schedule)
+        self.cache = _YieldingStore(schedule=schedule)
+        self.cached = CacheStore(
+            self.source, cache_store=self.cache, max_size=max_size, cache_set_data=cache_set_data
+        )
+        self.read_only = self.cached.with_read_only(True)
+
+    def _check_results(
+        self,
+        operations: list[tuple[bool, tuple[Any, ...]]],
+        results: list[Buffer | BaseException | None],
+    ) -> None:
+        """Only writes through the read-only view may fail, and only because it is read-only."""
+        for (read_only, operation), result in zip(operations, results, strict=True):
+            if isinstance(result, BaseException):
+                if read_only and operation[0] in _SM_WRITES and isinstance(result, ValueError):
+                    continue
+                raise result
+
+    @rule(operation=_sm_operations)
+    def apply_one(self, operation: tuple[bool, tuple[Any, ...]]) -> None:
+        """Run one operation alone; a `get` returns the source's current value."""
+        (result,) = sync(_apply_operations(self, [operation]))
+        self._check_results([operation], [result])
+        _, (name, *arguments) = operation
+        if name == "get":
+            key, byte_range = arguments
+            expected = sync(self.source.get(key, default_buffer_prototype(), byte_range))
+            assert isinstance(result, Buffer | None)
+            assert (result is None) == (expected is None)
+            if result is not None and expected is not None:
+                assert result.to_bytes() == expected.to_bytes()
+
+    @rule(operations=st.lists(_sm_operations, min_size=2, max_size=4))
+    def apply_concurrently(self, operations: list[tuple[bool, tuple[Any, ...]]]) -> None:
+        """Run operations concurrently, so their awaits interleave."""
+        self._check_results(operations, sync(_apply_operations(self, operations)))
+
+    @invariant()
+    def tracking_matches_cache(self) -> None:
+        state = self.cached._state
+        assert state.current_size == sum(state.key_sizes.values())
+        assert set(state.key_sizes) == set(state.cache_order) == set(state.key_insert_times)
+        if self.cached.max_size is not None:
+            assert state.current_size <= self.cached.max_size
+        tracked_keys = {key for key in state.key_sizes if isinstance(key, str)}
+        assert set(self.cache._store_dict) == tracked_keys
+        tracked_ranges = {key for key in state.key_sizes if isinstance(key, tuple)}
+        assert {
+            (key, byte_range) for key, ranges in state.range_cache.items() for byte_range in ranges
+        } == tracked_ranges
+        for key in tracked_keys:
+            value = self.cache._store_dict[key].to_bytes()
+            assert state.key_sizes[key] == len(value)
+            assert value == self.source._store_dict[key].to_bytes()
+        for key, byte_range in tracked_ranges:
+            value = state.range_cache[key][byte_range].to_bytes()
+            expected = sync(self.source.get(key, default_buffer_prototype(), byte_range))
+            assert state.key_sizes[(key, byte_range)] == len(value)
+            assert expected is not None
+            assert value == expected.to_bytes()
+
+
+TestCacheStoreMachine = CacheStoreMachine.TestCase
+TestCacheStoreMachine.settings = settings(max_examples=300, stateful_step_count=20, deadline=None)
