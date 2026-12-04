@@ -65,6 +65,7 @@ EXECUTABLES = (*sorted(DOC_SNIPPETS_DIR.glob("*.py")), *sorted(STANDALONE_EXAMPL
 # Modules an example imports beyond this package's test dependencies. Where one
 # is missing, as in an environment built from the sdist alone, the example skips.
 EXAMPLE_REQUIRES: dict[str, tuple[str, ...]] = {
+    "lazy_indexing_asyncio": ("zarr",),
     "lazy_indexing_dask": ("dask.array", "zarr"),
     "training_on_patches": ("zarr",),
 }
