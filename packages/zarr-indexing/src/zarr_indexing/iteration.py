@@ -64,11 +64,8 @@ import numpy as np
 
 from zarr_indexing.chunk_resolution import plan_chunks
 from zarr_indexing.lazy_array import LazyArray
-from zarr_indexing.reader import (
-    _decompose_basic,
-    _lower,
-)
-from zarr_indexing.transform import IndexTransform
+from zarr_indexing.reader import _lower
+from zarr_indexing.transform import IndexTransform, _decompose_basic
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Hashable, Iterable, Iterator, Sequence

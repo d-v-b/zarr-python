@@ -50,7 +50,7 @@ from zarr_indexing.output_map import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
     import numpy.typing as npt
 
@@ -1535,6 +1535,112 @@ def _reshape_to_axis(
     shape = [1] * ndim
     shape[axis] = flat.shape[0]
     return flat.reshape(shape)
+
+
+# --------------------------------------------------------------------------- #
+# Cover-and-residual decomposition
+# --------------------------------------------------------------------------- #
+
+
+def _push_slice_for_dimension_map(
+    m: DimensionMap, transform: IndexTransform
+) -> tuple[slice, DimensionMap]:
+    """The positive-step slice covering a `DimensionMap`, and its block-local map.
+
+    A negative step is read forwards and reversed by the residual: a source is
+    only asked for positive-stride slices. Supporting those slices is part of
+    this reader's source contract.
+    """
+    d = m.input_dimension
+    lo = transform.domain.inclusive_min[d]
+    hi = max(transform.domain.exclusive_max[d], lo)
+    if hi == lo:
+        return slice(0, 0, 1), DimensionMap(input_dimension=d, offset=-lo, stride=1)
+    first = checked_affine(m.offset, m.stride, lo)
+    last = checked_affine(m.offset, m.stride, hi - 1)
+    if m.stride > 0:
+        return (
+            slice(first, last + 1, m.stride),
+            DimensionMap(input_dimension=d, offset=-lo, stride=1),
+        )
+    if m.stride == 0:
+        return (
+            slice(first, first + 1, 1),
+            DimensionMap(input_dimension=d, offset=0, stride=0),
+        )
+    # Descending: the block holds the same coordinates in ascending order, so
+    # the residual walks it backwards from the last block position.
+    return (
+        slice(last, first + 1, -m.stride),
+        DimensionMap(input_dimension=d, offset=hi - 1, stride=-1),
+    )
+
+
+def _push_unit_slice_for_dimension_map(
+    m: DimensionMap, transform: IndexTransform
+) -> tuple[slice, DimensionMap]:
+    """The unit-step slice covering a `DimensionMap`, and its block-local map.
+
+    Strides and reversals stay in the residual: the source is only ever asked
+    for a contiguous ascending slice, and the original stride is replayed
+    against the in-memory block. The cover may include unselected elements;
+    for n distinct points at spacing k it has (n - 1) * k + 1 elements.
+    """
+    d = m.input_dimension
+    lo = transform.domain.inclusive_min[d]
+    hi = max(transform.domain.exclusive_max[d], lo)
+    if hi == lo:
+        return slice(0, 0, 1), DimensionMap(input_dimension=d, offset=-lo, stride=1)
+    first = checked_affine(m.offset, m.stride, lo)
+    if m.stride == 0:
+        return (
+            slice(first, first + 1, 1),
+            DimensionMap(input_dimension=d, offset=0, stride=0),
+        )
+    last = checked_affine(m.offset, m.stride, hi - 1)
+    origin = min(first, last)
+    return (
+        slice(origin, max(first, last) + 1, 1),
+        DimensionMap(input_dimension=d, offset=m.offset - origin, stride=m.stride),
+    )
+
+
+def _decompose_basic(transform: IndexTransform) -> tuple[tuple[slice, ...], IndexTransform]:
+    return _decompose(transform, _push_slice_for_dimension_map)
+
+
+def _decompose_unit_step(transform: IndexTransform) -> tuple[tuple[slice, ...], IndexTransform]:
+    return _decompose(transform, _push_unit_slice_for_dimension_map)
+
+
+def _decompose(
+    transform: IndexTransform,
+    push_dimension_map: Callable[[DimensionMap, IndexTransform], tuple[slice, DimensionMap]],
+) -> tuple[tuple[slice, ...], IndexTransform]:
+    key: list[slice] = []
+    residual: list[OutputIndexMap] = []
+    for output_map in transform.output:
+        if isinstance(output_map, ConstantMap):
+            coordinate = checked_affine(output_map.offset, 0, 0)
+            key.append(slice(coordinate, coordinate + 1, 1))
+            residual.append(ConstantMap(offset=0))
+        elif isinstance(output_map, DimensionMap):
+            pushed, local = push_dimension_map(output_map, transform)
+            key.append(pushed)
+            residual.append(local)
+        else:
+            coordinates = checked_affine(
+                output_map.offset, output_map.stride, output_map.index_array
+            )
+            if coordinates.size == 0:
+                key.append(slice(0, 0, 1))
+                local_index = coordinates
+            else:
+                origin = int(coordinates.min())
+                key.append(slice(origin, int(coordinates.max()) + 1, 1))
+                local_index = checked_affine(-origin, 1, coordinates)
+            residual.append(ArrayMap(index_array=local_index))
+    return tuple(key), IndexTransform(domain=transform.domain, output=tuple(residual))
 
 
 class _OIndexHelper:
