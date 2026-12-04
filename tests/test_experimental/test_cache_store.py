@@ -1399,3 +1399,49 @@ async def test_array_creation_keeps_size_accounting() -> None:
         zarr.open_group(store=cached, mode="r")
     _assert_size_accounting(cached)
     assert len(cached._state.cache_order) > 1
+
+
+async def test_replacing_an_entry_under_size_pressure_keeps_it_cached() -> None:
+    """
+    Replacing a tracked value releases the old entry before making room, so eviction neither
+    releases its size twice nor deletes the new value from the cache store.
+    """
+    cache = MemoryStore()
+    cached = CacheStore(MemoryStore(), cache_store=cache, max_size=10)
+    await cached.set("a", CPUBuffer.from_bytes(b"aaaaa"))
+    await cached.set("b", CPUBuffer.from_bytes(b"bbbbb"))
+
+    await cached.set("a", CPUBuffer.from_bytes(b"AAAAAAAA"))
+
+    _assert_size_accounting(cached)
+    assert list(cached._state.cache_order) == ["a"]
+    stored = await cache.get("a", default_buffer_prototype())
+    assert stored is not None
+    assert stored.to_bytes() == b"AAAAAAAA"
+
+
+class _SuspendingDeleteStore(MemoryStore):
+    """A cache store whose `delete` yields to the event loop, as any I/O-backed store does."""
+
+    async def delete(self, key: str) -> None:
+        await asyncio.sleep(0)
+        await super().delete(key)
+
+
+async def test_concurrent_reads_tolerate_eviction() -> None:
+    """
+    A cache hit whose entry is evicted by a concurrent miss, while the hit waits for the lock,
+    still returns the value instead of raising `KeyError` from the LRU bookkeeping.
+    """
+    source = MemoryStore()
+    for key in ["a", "b", "c"]:
+        await source.set(key, CPUBuffer.from_bytes(b"xxxx"))
+    cached = CacheStore(source, cache_store=_SuspendingDeleteStore(), max_size=8)
+    proto = default_buffer_prototype()
+    await cached.get("a", proto)
+    await cached.get("b", proto)
+
+    results = await asyncio.gather(cached.get("c", proto), cached.get("a", proto))
+
+    assert [result.to_bytes() for result in results if result is not None] == [b"xxxx", b"xxxx"]
+    _assert_size_accounting(cached)
