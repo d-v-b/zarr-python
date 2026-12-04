@@ -591,7 +591,10 @@ class Partition:
         on its own I/O path even for query parts can instead fetch the cover
         half of
         [`view.transform.decompose()`][zarr_indexing.transform.IndexTransform.decompose]
-        and finish the gather in memory. A reversing view lowers to a
+        and finish the gather in memory by reading the residual half from the
+        fetched block, for example
+        `numpy_reader.read_into(block, ReadContext(residual), out)`. A
+        reversing view lowers to a
         negative-step slice and a fabricated axis to `None`, which a backend
         narrower than NumPy may not accept.
 

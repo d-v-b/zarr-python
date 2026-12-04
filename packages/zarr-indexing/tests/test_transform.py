@@ -490,6 +490,12 @@ class TestAsBasicSelection:
         with pytest.raises(NoBasicSelectionError, match="only a singleton axis"):
             transform.as_basic_selection()
 
+    def test_rejects_an_empty_fabricated_dimension(self) -> None:
+        """A newaxis sliced to extent 0: `None` would read extent 1, the wrong shape."""
+        transform = IndexTransform.from_shape((5,))[None][0:0]
+        with pytest.raises(NoBasicSelectionError, match="only a singleton axis"):
+            transform.as_basic_selection()
+
     def test_a_trailing_singleton_axis_lowers_to_a_newaxis(self) -> None:
         """No output map reads it, so nothing but a newaxis can produce it."""
         transform = IndexTransform(IndexDomain.from_shape((2, 1)), (DimensionMap(0),))

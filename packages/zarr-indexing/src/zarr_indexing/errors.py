@@ -24,12 +24,15 @@ __all__ = [
 class NoBasicSelectionError(ValueError):
     """The transform has no basic-selection spelling.
 
-    `IndexTransform.as_basic_selection` is a partial function: integers,
-    slices, and `None` spell exactly the reads that take one source axis per
-    result axis, in increasing order, each an arithmetic progression of
-    nonnegative coordinates. A transform outside that set (a query's lookup
-    table, a stride-0 broadcast, transposed or repeated axes, a negative
-    coordinate) is refused with this error rather than approximated.
+    `IndexTransform.as_basic_selection` is a conservative partial function.
+    It lowers the reads that take one source axis per result axis, in
+    increasing order, each an arithmetic progression of nonnegative
+    coordinates, and refuses everything else with this error rather than
+    approximating: a query's lookup table, a stride-0 broadcast, transposed
+    or repeated axes, a negative coordinate. It also refuses a few
+    degenerate transforms NumPy could spell, such as a transposed or
+    broadcast axis of extent 0 or 1. A refusal never means the read is
+    impossible, only that it needs `IndexTransform.decompose` or a reader.
     `IndexTransform.decompose` refuses only the negative coordinate.
 
     A dedicated subclass, so a consumer's fallback

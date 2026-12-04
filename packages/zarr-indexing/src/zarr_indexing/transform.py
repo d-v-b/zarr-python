@@ -67,8 +67,9 @@ type BasicSelection = tuple[int | slice | None, ...]
 The request vocabulary of `source[selection]` under NumPy basic indexing: an
 `int` reads one coordinate and drops its axis, a `slice` reads an arithmetic
 progression, and `None` fabricates an axis no source axis backs. It is
-deliberately wider than `zarr.AsyncArray.getitem`'s selection type: Zarr
-rejects `None` and negative-step slices, so an integration with that backend
+deliberately wider than `zarr.AsyncArray.getitem`'s selection type, and a
+different object from `zarr.core.indexing.BasicSelection`, which admits
+`Ellipsis`: Zarr rejects `None` and negative-step slices, so an integration with that backend
 must normalize those two forms before making the request. Produced by
 [`IndexTransform.as_basic_selection`][zarr_indexing.transform.IndexTransform.as_basic_selection];
 which cells a value denotes is relative to the array it is applied to.
@@ -687,9 +688,10 @@ selection: output[0] is an ArrayMap; a query selection is a lookup table, not a 
         ------
         NoBasicSelectionError
             If an output coordinate is negative: NumPy would count it from
-            the end of the source, so no cover slice can spell it. This is
-            the one transform shape with no factorization; every other
-            transform, including queries and broadcasts, decomposes.
+            the end of the source, so no cover slice can spell it. The check
+            applies even when the domain is empty and nothing would be read.
+            Every other transform, including queries and broadcasts,
+            decomposes.
 
         Examples
         --------
