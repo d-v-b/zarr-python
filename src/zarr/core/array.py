@@ -5811,6 +5811,41 @@ async def _getitem(
     )
 
 
+def _broadcast_to_selection(value: NDBuffer, shape: tuple[int, ...]) -> NDBuffer:
+    """Broadcast `value` to the shape of the selection it is written to.
+
+    The write path splits the value by each chunk's `out_selection`, which
+    indexes an array of the selection's shape, so the value must have that
+    shape. NumPy assignment rules apply: leading length-1 axes beyond the
+    selection's rank are dropped, then the value is broadcast. A value with a
+    single element becomes 0-d, which the write path treats as a scalar.
+    Otherwise the result is a read-only view, so no region-sized copy is made,
+    and it stays on the value's device.
+
+    Raises `ValueError` if `value` does not broadcast to `shape`. Without this
+    check, splitting a value of the wrong shape by chunk would silently write
+    truncated or repeated data.
+    """
+    array = value.as_ndarray_like()
+    if isinstance(array, np.ndarray) or not hasattr(array, "reshape"):
+        # Host values only: a subclass such as `np.matrix` cannot change rank,
+        # and a duck array such as `xarray.DataArray` cannot reshape.
+        array = cast("NDArrayLike", np.asarray(array))
+    if array.size == 1:
+        array = array.reshape(())
+    else:
+        extra = len(array.shape) - len(shape)
+        if extra > 0 and all(length == 1 for length in array.shape[:extra]):
+            array = array.reshape(array.shape[extra:])
+        try:
+            array = np.broadcast_to(array, shape)
+        except ValueError as e:
+            raise ValueError(
+                f"could not broadcast input array from shape {value.shape} into shape {shape}"
+            ) from e
+    return value.from_ndarray_like(array)
+
+
 async def _set_selection(
     store_path: StorePath,
     metadata: ArrayMetadata,
@@ -5900,6 +5935,8 @@ async def _set_selection(
     # to an NDBuffer (or subclass). From this point onwards, we only pass
     # Buffer and NDBuffer between components.
     value_buffer = prototype.nd_buffer.from_ndarray_like(value)
+    if value_buffer.shape not in ((), indexer.shape):
+        value_buffer = _broadcast_to_selection(value_buffer, indexer.shape)
 
     # Determine memory order
     if metadata.zarr_format == 2:
