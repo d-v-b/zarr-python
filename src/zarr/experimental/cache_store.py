@@ -231,9 +231,12 @@ class CacheStore(WrapperStore[Store]):
 
         For `str` keys the entry is deleted from the Store-backed cache, whether or not it is
         tracked. For `(str, ByteRequest)` keys it is removed from the in-memory range cache.
+        Tracking is released first, so the entry is no longer served even if the cache-store
+        delete fails.
 
         Must be called while holding self._state.lock.
         """
+        self._remove_from_tracking(entry_key)
         if isinstance(entry_key, str):
             await self._cache.delete(entry_key)
         else:
@@ -243,17 +246,16 @@ class CacheStore(WrapperStore[Store]):
                 per_key.pop(byte_range, None)
                 if not per_key:
                     del self._state.range_cache[base_key]
-        self._remove_from_tracking(entry_key)
 
     async def _update_access_order(self, entry_key: _CacheEntryKey) -> None:
         """Update the access order for LRU tracking.
 
-        The membership check happens under the lock: another task can evict the entry while
-        this one waits for the lock.
+        This takes no lock: nothing is awaited between the membership check and the move, so
+        no other task can evict the entry in between, and hits need not queue behind cache
+        writes.
         """
-        async with self._state.lock:
-            if entry_key in self._state.cache_order:
-                self._state.cache_order.move_to_end(entry_key)
+        if entry_key in self._state.cache_order:
+            self._state.cache_order.move_to_end(entry_key)
 
     def _remove_from_tracking(self, entry_key: _CacheEntryKey) -> None:
         """Remove an entry from all tracking structures and release its size.
@@ -334,17 +336,24 @@ class CacheStore(WrapperStore[Store]):
     ) -> None:
         """Run `write`, a write of `key` to the source store, then settle the cache for it.
 
-        A write that raises or is cancelled may still have reached the source, so the key's
-        entry is dropped. Settling is shielded from cancellation: the cache must follow the
-        source even if the caller is cancelled while waiting for the lock.
+        The write and its settling run as one task that cancelling the caller does not stop,
+        so the cache settles when the source write has really ended: a thread-backed store
+        keeps writing after its caller is cancelled. A write that raises may still have
+        reached the source, so the key's entry is dropped.
         """
+        await asyncio.shield(self._write_and_settle(key, write, value))
+
+    async def _write_and_settle(
+        self, key: str, write: Coroutine[Any, Any, None], value: Buffer | None
+    ) -> None:
+        """The body of `_write`."""
         op = self._begin(key)
         try:
             await write
         except BaseException:
-            await asyncio.shield(self._settle_write(op, None))
+            await self._settle_write(op, None)
             raise
-        await asyncio.shield(self._settle_write(op, value))
+        await self._settle_write(op, value)
 
     async def _settle_write(self, op: _PendingOp, value: Buffer | None) -> None:
         """Bring the cache in line with a completed source write of `op.key`.
@@ -379,10 +388,11 @@ class CacheStore(WrapperStore[Store]):
             await self._cache.delete_dir(prefix)
 
     async def _settle_failed_delete_dir(self, prefix: str) -> None:
-        """Drop the cache entries under `prefix` whose keys a failed source deletion removed.
+        """Drop the cache entries under `prefix` whose keys a failed source deletion may have removed.
 
         `Store.delete_dir` and `clear` need not be atomic: one that raises may have deleted
-        some keys. Entries for keys the source still holds are kept.
+        some keys. Only entries for keys the source confirms it still holds are kept; if
+        asking the source fails, the entry is dropped.
         """
         if prefix != "" and not prefix.endswith("/"):
             prefix += "/"
@@ -394,9 +404,11 @@ class CacheStore(WrapperStore[Store]):
                 for key in tracked.union(self._state.range_cache, self._state.pending)
                 if key.startswith(prefix)
             )
-            present = await asyncio.gather(*map(self._store.exists, candidates))
+            present = await asyncio.gather(
+                *map(self._store.exists, candidates), return_exceptions=True
+            )
             for key, exists in zip(candidates, present, strict=True):
-                if not exists:
+                if exists is not True:
                     self._supersede(key)
                     self._invalidate_range_entries(key)
                     await self._drop_entry(key)
@@ -435,8 +447,14 @@ class CacheStore(WrapperStore[Store]):
     ) -> Buffer | None:
         """Try to get data from cache first, falling back to source store."""
         if byte_range is None:
-            # Full-key read — use Store-backed cache
-            maybe_cached = await self._cache.get(key, prototype)
+            # Full-key read — use Store-backed cache. Only tracked keys are served: data the
+            # tracking does not describe (left by an earlier session, or by a failed cache-store
+            # delete) may be stale.
+            maybe_cached = (
+                await self._cache.get(key, prototype)
+                if key in self._state.key_insert_times
+                else None
+            )
             if maybe_cached is not None:
                 self._state.hits += 1
                 await self._update_access_order(key)
@@ -534,9 +552,15 @@ class CacheStore(WrapperStore[Store]):
         Store each pair through `set`, so the cache sees every write.
 
         Only the last value for a repeated key is written, so the source ends up holding it:
-        concurrent `set` calls on one key could leave either value there.
+        concurrent `set` calls on one key could leave either value there. Every write ends
+        before this returns or raises the first write's error, so no write is left running.
         """
-        await asyncio.gather(*starmap(self.set, dict(values).items()))
+        results = await asyncio.gather(
+            *starmap(self.set, dict(values).items()), return_exceptions=True
+        )
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
 
     def set_sync(self, key: str, value: Buffer) -> None:
         """
@@ -559,36 +583,38 @@ class CacheStore(WrapperStore[Store]):
     async def clear(self) -> None:
         """Clear the source store and both caches.
 
-        If clearing the source raises, only the entries for keys the source no longer holds
-        are dropped. If the caller is cancelled, the caches are cleared anyway, since the
-        source may yet be.
+        If clearing the source raises, the entries for keys the source may no longer hold are
+        dropped. Like `set`, the source call and the cache update run as one task that
+        cancelling the caller does not stop.
         """
+        await asyncio.shield(self._clear_and_settle())
+
+    async def _clear_and_settle(self) -> None:
+        """The body of `clear`."""
         try:
             await super().clear()
-        except asyncio.CancelledError:
-            await asyncio.shield(self._settle_clear())
-            raise
         except BaseException:
-            await asyncio.shield(self._settle_failed_delete_dir(""))
+            await self._settle_failed_delete_dir("")
             raise
-        await asyncio.shield(self._settle_clear())
+        await self._settle_clear()
 
     async def delete_dir(self, prefix: str) -> None:
         """Delete a source directory and invalidate its cached entries.
 
-        If deleting from the source raises, only the entries for keys the source no longer
-        holds are dropped. If the caller is cancelled, every entry under `prefix` is dropped,
-        since the source may yet delete them.
+        If deleting from the source raises, the entries for keys the source may no longer hold
+        are dropped. Like `set`, the source call and the cache update run as one task that
+        cancelling the caller does not stop.
         """
+        await asyncio.shield(self._delete_dir_and_settle(prefix))
+
+    async def _delete_dir_and_settle(self, prefix: str) -> None:
+        """The body of `delete_dir`."""
         try:
             await super().delete_dir(prefix)
-        except asyncio.CancelledError:
-            await asyncio.shield(self._settle_delete_dir(prefix))
-            raise
         except BaseException:
-            await asyncio.shield(self._settle_failed_delete_dir(prefix))
+            await self._settle_failed_delete_dir(prefix)
             raise
-        await asyncio.shield(self._settle_delete_dir(prefix))
+        await self._settle_delete_dir(prefix)
 
     def cache_info(self) -> dict[str, Any]:
         """Return information about the cache state."""
@@ -618,6 +644,10 @@ class CacheStore(WrapperStore[Store]):
 
     async def clear_cache(self) -> None:
         """Clear all cached data and tracking information."""
+        await asyncio.shield(self._clear_cache_locked())
+
+    async def _clear_cache_locked(self) -> None:
+        """The body of `clear_cache`."""
         async with self._state.lock:
             await self._reset_cache()
 

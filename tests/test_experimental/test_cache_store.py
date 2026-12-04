@@ -5,7 +5,7 @@ Tests for the dual-store cache implementation.
 import asyncio
 import random
 import time
-from collections.abc import Awaitable, Callable, MutableMapping
+from collections.abc import Awaitable, Callable, Coroutine, MutableMapping
 from pathlib import Path
 from types import FunctionType
 from typing import Any, Literal
@@ -1480,32 +1480,36 @@ class _PausingReadStore(MemoryStore):
 
 class _PausingWriteStore(MemoryStore):
     """
-    A `MemoryStore` whose writes, while `pause` is true, pause after changing the store until
-    `resume` is set.
+    A `MemoryStore` whose writes pause, `"before"` or `"after"` changing the store as `pause`
+    says, until `resume` is set.
+
+    Like a store that writes in a thread, a write keeps running when its caller is cancelled.
     """
 
     def __init__(self) -> None:
         super().__init__()
-        self.pause = False
-        self.written = asyncio.Event()
+        self.pause: Literal["never", "before", "after"] = "never"
+        self.paused = asyncio.Event()
         self.resume = asyncio.Event()
 
-    async def _pause_after_write(self) -> None:
-        if self.pause:
-            self.written.set()
+    async def _pause(self, when: Literal["before", "after"]) -> None:
+        if self.pause == when:
+            self.paused.set()
             await self.resume.wait()
 
+    async def _paused(self, write: Coroutine[Any, Any, None]) -> None:
+        await self._pause("before")
+        await write
+        await self._pause("after")
+
     async def set(self, key: str, value: Buffer, byte_range: tuple[int, int] | None = None) -> None:
-        await super().set(key, value, byte_range)
-        await self._pause_after_write()
+        await asyncio.shield(self._paused(super().set(key, value, byte_range)))
 
     async def delete(self, key: str) -> None:
-        await super().delete(key)
-        await self._pause_after_write()
+        await asyncio.shield(self._paused(super().delete(key)))
 
     async def clear(self) -> None:
-        await super().clear()
-        await self._pause_after_write()
+        await asyncio.shield(self._paused(super().clear()))
 
 
 async def _assert_reads_match_source(cached: CacheStore, key: str) -> None:
@@ -1597,10 +1601,10 @@ async def test_overlapping_writes_leave_the_cache_matching_the_source() -> None:
     source = _PausingWriteStore()
     cache = MemoryStore()
     cached = CacheStore(source, cache_store=cache)
-    source.pause = True
+    source.pause = "after"
     first = asyncio.create_task(cached.set("d/k", CPUBuffer.from_bytes(b"first value")))
-    await source.written.wait()
-    source.pause = False
+    await source.paused.wait()
+    source.pause = "never"
 
     await cached.set("d/k", CPUBuffer.from_bytes(b"second value"))
     source.resume.set()
@@ -1613,25 +1617,32 @@ async def test_overlapping_writes_leave_the_cache_matching_the_source() -> None:
 
 
 @_cache_writes
-@pytest.mark.parametrize("cancelled_while", ["writing_source", "waiting_for_lock"])
+@pytest.mark.parametrize("cancelled_while", ["source_call_running", "waiting_for_lock"])
 async def test_cancelled_write_still_updates_the_cache(
     write: Callable[[CacheStore], Awaitable[None]], cancelled_while: str
 ) -> None:
     """
-    Cancelling a write after it changed the source, either before the source call returned or
-    while the write waits to update the cache, does not leave the old value cached.
+    Cancelling a write's caller, either while the source call is still running or while the
+    write waits to update the cache, does not leave the old value cached once the source
+    call has landed.
     """
     source = _PausingWriteStore()
     cached = CacheStore(source, cache_store=MemoryStore())
     await cached.set("d/k", CPUBuffer.from_bytes(b"old value"))
     match cancelled_while:
-        case "writing_source":
-            source.pause = True
+        case "source_call_running":
+            # The source call keeps running after its caller is cancelled, as a thread does,
+            # and lands later. A read in between caches what the source holds until then.
+            source.pause = "before"
             task = asyncio.ensure_future(write(cached))
-            await source.written.wait()
+            await source.paused.wait()
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await task
+            await cached.get("d/k", default_buffer_prototype())
+            source.resume.set()
+            for _ in range(10):
+                await asyncio.sleep(0)
         case "waiting_for_lock":
             snapshot = dict(source._store_dict)
             async with cached._state.lock:
@@ -1710,11 +1721,22 @@ class _FailingCacheStore(MemoryStore):
         await super().delete(key)
 
 
-@pytest.mark.parametrize("failing", ["set", "delete"])
-async def test_cache_store_failure_does_not_leave_the_replaced_value(failing: str) -> None:
+@pytest.mark.parametrize(
+    ("write", "failing"),
+    [
+        (lambda cached: cached.set("k", CPUBuffer.from_bytes(b"new value")), "set"),
+        (lambda cached: cached.set("k", CPUBuffer.from_bytes(b"new value")), "delete"),
+        (lambda cached: cached.delete("k"), "delete"),
+    ],
+    ids=["set-cache_set_fails", "set-eviction_fails", "delete-cache_delete_fails"],
+)
+async def test_cache_store_failure_does_not_leave_the_replaced_value(
+    write: Callable[[CacheStore], Awaitable[None]], failing: str
+) -> None:
     """
-    When writing an entry to the cache store, or evicting another to make room for it, fails,
-    the value it was replacing is not served afterwards.
+    When the cache store fails while a write updates the cache (writing the new entry,
+    evicting another to make room for it, or deleting the old one), the value the write
+    replaced is not served afterwards.
     """
     source = MemoryStore()
     cache = _FailingCacheStore()
@@ -1723,18 +1745,31 @@ async def test_cache_store_failure_does_not_leave_the_replaced_value(failing: st
     await cached.set("k", CPUBuffer.from_bytes(b"old"))
     cache.fail_next = failing
     with pytest.raises(OSError, match=f"cache {failing} failed"):
-        await cached.set("k", CPUBuffer.from_bytes(b"new value"))
+        await write(cached)
 
-    await _assert_cache_coherent(cached)
+    # A failed cache-store delete may leave data behind, but untracked, so it is not served.
+    state = cached._state
+    assert state.current_size == sum(state.key_sizes.values())
+    assert {key for key in state.key_sizes if isinstance(key, str)} <= set(cache._store_dict)
     await _assert_reads_match_source(cached, "k")
+    await _assert_reads_match_source(cached, "other")
 
 
 class _PartlyFailingDeleteStore(MemoryStore):
-    """A `MemoryStore` whose deletes, one key at a time, fail after the first one."""
+    """
+    A `MemoryStore` whose deletes, one key at a time, fail after the first one, and whose
+    `exists` fails while `exists_fails` is true.
+    """
 
-    def __init__(self) -> None:
+    def __init__(self, *, exists_fails: bool) -> None:
         super().__init__()
         self.deletes = 0
+        self.exists_fails = exists_fails
+
+    async def exists(self, key: str) -> bool:
+        if self.exists_fails:
+            raise OSError("source unreachable")
+        return await super().exists(key)
 
     async def delete(self, key: str) -> None:
         self.deletes += 1
@@ -1752,14 +1787,16 @@ class _PartlyFailingDeleteStore(MemoryStore):
     [lambda cached: cached.delete_dir("d"), lambda cached: cached.clear()],
     ids=["delete_dir", "clear"],
 )
+@pytest.mark.parametrize("exists_fails", [False, True])
 async def test_partly_failed_deletion_drops_deleted_keys(
-    deletion: Callable[[CacheStore], Awaitable[None]],
+    deletion: Callable[[CacheStore], Awaitable[None]], exists_fails: bool
 ) -> None:
     """
-    A source deletion that raises after deleting some keys leaves none of those keys cached,
-    and keeps the entries for keys the source still holds.
+    A source deletion that raises after deleting some keys leaves none of those keys cached.
+    It keeps the entries for keys the source confirms it still holds, and drops them when
+    the source cannot say.
     """
-    source = _PartlyFailingDeleteStore()
+    source = _PartlyFailingDeleteStore(exists_fails=exists_fails)
     cache = MemoryStore()
     cached = CacheStore(source, cache_store=cache)
     for key in ["d/x", "d/y"]:
@@ -1768,11 +1805,27 @@ async def test_partly_failed_deletion_drops_deleted_keys(
     with pytest.raises(OSError, match="source deletion failed"):
         await deletion(cached)
 
+    source.exists_fails = False
     assert set(source._store_dict) == {"d/y"}
-    assert set(cache._store_dict) == {"d/y"}
+    assert set(cache._store_dict) == (set() if exists_fails else {"d/y"})
     await _assert_cache_coherent(cached)
     for key in ["d/x", "d/y"]:
         await _assert_reads_match_source(cached, key)
+
+
+async def test_untracked_cache_store_data_is_not_served() -> None:
+    """
+    Data a cache store already holds without this `CacheStore` tracking it, such as a
+    persistent cache left by an earlier session, is not served: the source may have changed.
+    """
+    source = MemoryStore()
+    cache = MemoryStore()
+    await cache.set("k", CPUBuffer.from_bytes(b"earlier value"))
+    await source.set("k", CPUBuffer.from_bytes(b"current value"))
+    cached = CacheStore(source, cache_store=cache)
+
+    await _assert_reads_match_source(cached, "k")
+    await _assert_cache_coherent(cached)
 
 
 @pytest.mark.parametrize("arrival", ["set", "get", "get_range"])
