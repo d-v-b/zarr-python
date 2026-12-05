@@ -88,8 +88,11 @@ Problems are values, not exceptions: `ValidationProblem(loc, message,
 kind)`, with `kind` one of `invalid_type`, `invalid_value`,
 `missing_key`, `unknown_key` and `invalid_json`. A declaration with an
 unknown key is still read: the key is reported, and the configuration
-is checked without it. So a consumer that tolerates unknown keys can
-filter problems by kind and use the result. The declaration is valid only
+is checked without it. What the key holds must still be JSON. So a
+consumer that tolerates unknown keys can filter problems by kind and use
+the result. A problem with the envelope (an extra member, or a
+`must_understand` that is not a boolean) is reported and does not
+refuse the declaration, which keeps its envelope as written. The declaration is valid only
 when there are no problems at all. Each problem stores the content of
 its message as data, as pydantic's errors and zod's issues do: `input`
 is the value found at `loc` (the `12` above), and `ctx` is what was
@@ -163,7 +166,10 @@ a TypedDict, `Mapping[str, V]`, a `NewType` and a type alias. A number's
 type may carry bounds, written with annotated-types and read the way
 pydantic reads them: `Gt`, `Ge`, `Lt`, `Le` and `Interval`, at most one
 from each side, at any depth. For example,
-`tuple[Annotated[int, Ge(1)], ...]` bounds each element. An integer's
+`tuple[Annotated[int, Ge(1)], ...]` bounds each element. A `float` may
+be `NaN`, `Infinity` or `-Infinity` unless its bounds exclude them, and
+a bound on one side still admits the infinity on the other, so a rule
+that converts a `float` to an integer checks it first. An integer's
 type may carry a step, `MultipleOf`, at most one. An array's or a
 string's type may bound its length with `MinLen`, `MaxLen` and `Len`, so
 `Annotated[tuple[int, ...], MinLen(1)]` is never empty. A value out of
@@ -209,6 +215,16 @@ the type has none, which is what a data type that does not declare it
 gets. `ConstantFillValue(0)` is a default that does not depend on the
 configuration. `default_fill_value(data_type)` calls it for a data type
 declaration the scope read.
+A type may give a non-finite number, which JSON text holds only as a
+bare token, a spelling of its own: a float writes `NaN` as `"NaN"`, so
+the value means the same to every reader. Such a type's rules refuse the
+bare number, and `fill_value_named` writes each one in a fill value as
+the type writes it, returning `UNSET` when there is none, which is what
+a data type that does not declare it gets. A struct writes each field
+as that field's type does. `named_fill_value(data_type, value)` calls it
+for a data type declaration the scope read. The `non_finite_fill_value`
+repair uses it and changes only the non-finite numbers, so a data type
+in the repair's scope decides what the repair writes.
 
 **The simplest spelling.** A declaration without problems has a simplest
 equivalent spelling, and declarations are compared by it. Each nested declaration is
@@ -271,9 +287,8 @@ data type never does; a codec `kind` that is not one of the three, or a
 called for a codec of its kind (chunk rules or pipelines of a
 bytes -> bytes codec, which receives bytes, or a `transition` of a codec
 that outputs bytes); a data type named the way raw bits of one size are
-written; an extra field named after a member the spec defines, whose
-`finite` is not a boolean, or whose configuration does not declare
-`must_understand`. Building a definition files it nowhere: only a scope
+written; an extra field named after a member the spec defines, or whose
+configuration does not declare `must_understand`. Building a definition files it nowhere: only a scope
 built from it does.
 """
 
@@ -293,6 +308,7 @@ from zarr_metadata.definition._definition import (
     configuration_of,
     default_fill_value,
     fill_value_problems,
+    named_fill_value,
     resolve,
     with_problems,
 )
@@ -321,6 +337,7 @@ __all__ = [
     "configuration_of",
     "default_fill_value",
     "fill_value_problems",
+    "named_fill_value",
     "resolve",
     "with_problems",
 ]

@@ -25,21 +25,28 @@ from zarr_metadata._json import (
     frozen,
     is_object,
     json_text,
+    missing_key,
     nested_past_the_levels,
+    non_string_key,
     not_an_object,
     outside_of,
     prefixed,
-    refine_user_data,
+    refine_json,
     said,
     shown,
-    shown_key,
     with_input,
     within,
 )
 from zarr_metadata._json import prefixed as _prefix
 from zarr_metadata._sentinel import UNSET
+from zarr_metadata._typed_json import check
 from zarr_metadata.definition._context import disagreements, scoped
-from zarr_metadata.definition._definition import UnclaimedDeclaration, declarations_of, held
+from zarr_metadata.definition._definition import (
+    UnclaimedDeclaration,
+    declarations_of,
+    held,
+    typed_document,
+)
 from zarr_metadata.definition._scope import (
     Conflict,
     ScopeConflictError,
@@ -52,7 +59,6 @@ from zarr_metadata.model._array_v3 import (
     ZarrV3ArrayMetadata,
     ZarrV3ArrayMetadataReading,
     array_key_of,
-    members_past_the_levels,
     must_understand_subset,
     no_extra_fields,
     read_array_metadata_v3,
@@ -64,7 +70,6 @@ from zarr_metadata.model._json_writer import DEFAULT_JSON_WRITER, JSONWriter, JS
 from zarr_metadata.model._keyed import Keyed
 from zarr_metadata.model._shared import (
     StoreKey,
-    attributes_of,
     canonical_members,
     check_literal,
     load_store_json,
@@ -74,7 +79,6 @@ from zarr_metadata.model._shared import (
     reading_of,
     simplest_members,
     unclaimed_declarations_of,
-    unexpected_keys,
 )
 from zarr_metadata.v3._common import (
     ZARR_V3_NODE_TYPE,
@@ -90,6 +94,7 @@ from zarr_metadata.v3._definition import GroupExtraFieldDefinition
 from zarr_metadata.v3._hierarchy import hierarchy_problems, path_faults
 from zarr_metadata.v3.consolidated import (
     ZARR_V3_CONSOLIDATED_METADATA_KEY,
+    ZarrV3ConsolidatedMetadataEnvelopeJSON,
     ZarrV3ConsolidatedMetadataJSON,
 )
 from zarr_metadata.v3.group import ZARR_V3_GROUP_METADATA_STORE_KEY, ZarrV3GroupMetadataJSON
@@ -103,13 +108,6 @@ if TYPE_CHECKING:
     from zarr_metadata.definition._scope import Claims
     from zarr_metadata.v3.array import ZarrV3ArrayMetadataJSON
     from zarr_metadata.v3.group import ZarrV3GroupMetadataStoreKey
-
-
-# The members a v3 group document must have. The members the spec defines
-# are `GroupExtraFieldDefinition.spec_members`; any other is an extra field.
-_GROUP_METADATA_REQUIRED_KEYS_V3: Final[frozenset[str]] = frozenset(
-    ZarrV3GroupMetadataJSON.__required_keys__
-)
 
 
 # Unlike the node aliases below, this one holds its union as a string: the
@@ -272,10 +270,8 @@ class ZarrV3GroupMetadata(Keyed):
     ) -> Mapping[ZarrV3GroupMetadataStoreKey, bytes]:
         """The document as a store holds it: JSON bytes at `zarr.json`, spelled by `writer`, a `JSONWriter` or a mapping of its settings.
 
-        `NaN`, `Infinity` and `-Infinity` in `attributes`, or in the
-        documents the consolidated metadata lists, are written as bare
-        tokens, as zarr-python writes them. A strict JSON parser rejects
-        these tokens.
+        `NaN`, `Infinity` and `-Infinity` are written as bare tokens, as
+        zarr-python writes them. A strict JSON parser rejects these tokens.
         """
         writes = JSONWriter.from_dict(writer)
         return {ZARR_V3_GROUP_METADATA_STORE_KEY: writes.encode(self._document)}
@@ -914,7 +910,7 @@ def _node_type(value: object) -> tuple[ZarrV3NodeType | None, tuple[ValidationPr
         *check_literal(document, "zarr_format", 3),
     ]
     if "node_type" not in document:
-        problems.append(ValidationProblem(("node_type",), "missing required key", "missing_key"))
+        problems.append(missing_key((), "node_type"))
     else:
         problems.append(outside_of(("node_type",), node_type, ZARR_V3_NODE_TYPE))
     return None, with_input(problems, document)
@@ -969,61 +965,49 @@ def read_group_v3(
     """
     if not is_object(value):
         return ZarrV3GroupMetadataReading(problems=not_an_object(value)), None
-    doc = value
-    found: list[ValidationProblem] = list(missing_keys(_GROUP_METADATA_REQUIRED_KEYS_V3, doc))
-    past = members_past_the_levels(doc, at)
-    found.extend(past.values())
-    whole, doc = doc, {key: item for key, item in doc.items() if key not in past}
-    extra_fields, extra, others = read_extra_fields_v3(doc, GroupExtraFieldDefinition, context, at)
+    # As for an array: the TypedDict types each member first, then each
+    # member the spec does not define is read as the scope reads it.
+    typed = typed_document(value, ZarrV3GroupMetadataJSON, at)
+    found: list[ValidationProblem] = list(typed.problems)
+    members = typed.members
+    extra_fields, extra, others = read_extra_fields_v3(
+        typed.extension_fields, GroupExtraFieldDefinition, context, at
+    )
     found.extend(others)
-    found.extend(check_literal(doc, "zarr_format", 3))
-    found.extend(check_literal(doc, "node_type", "group"))
-    attributes: dict[str, JSONValue] | None = {}
-    if "attributes" in doc:
-        attributes, problems = attributes_of(doc["attributes"], at)
-        found.extend(problems)
+    attributes: dict[str, JSONValue] | None = (
+        cast("dict[str, JSONValue]", members.get("attributes", {}))
+        if "attributes" in members or "attributes" not in value
+        else None
+    )
     member = extra_fields.get(ZARR_V3_CONSOLIDATED_METADATA_KEY)
     consolidated: dict[str, JSONValue] | UNSET = member if isinstance(member, dict) else UNSET
     reading = ZarrV3GroupMetadataReading(
-        problems=with_input(found, whole), extra_fields=MappingProxyType(extra)
+        problems=with_input(found, value), extra_fields=MappingProxyType(extra)
     )
-    document: dict[str, JSONValue] | None = None
-    if len(found) == 0 and attributes is not None:
-        # The document the model holds: each member as refined above, in
-        # the document's order, built from what was read instead of being
-        # refined again.
-        refined: dict[str, JSONValue] = {
-            **extra_fields,
-            "zarr_format": 3,
-            "node_type": "group",
-            "attributes": attributes,
+    # The document the model holds: each member as it was refined above,
+    # in the document's order, built from what was read instead of being
+    # refined again.
+    document = (
+        {
+            key: members[key] if key in members else extra_fields[key]
+            for key in cast("Mapping[str, object]", value)
         }
-        document = {key: refined[key] for key in cast("Mapping[str, object]", doc)}
+        if len(found) == 0
+        else None
+    )
     return reading, GroupMembersV3(attributes, extra_fields, consolidated, document)
-
-
-_CONSOLIDATED_MEMBERS: Final = ("kind", "must_understand", "metadata")
-"""The members of an inline `consolidated_metadata`, in the order the convention declares them."""
 
 
 _CONSOLIDATED_ENVELOPE: Final[dict[str, JSONValue]] = {"kind": "inline", "must_understand": False}
 """The fixed values the convention declares for the member."""
 
 
-def _envelope_problems(member: Mapping[object, object]) -> list[ValidationProblem]:
-    """Why `member`, a `consolidated_metadata` object, is not the envelope the core spec fixes: `kind` `"inline"`, `must_understand` false and an object at `metadata`, and nothing else. The entries of `metadata` are not checked. Each problem is located in the member."""
-    # Missing members are reported in the order the envelope declares them.
-    problems: list[ValidationProblem] = [
-        ValidationProblem((key,), "missing required key", "missing_key")
-        for key in _CONSOLIDATED_MEMBERS
-        if key not in member
-    ]
-    problems.extend(unexpected_keys(frozenset(_CONSOLIDATED_MEMBERS), member))
-    problems.extend(check_literal(member, "kind", "inline"))
-    problems.extend(check_literal(member, "must_understand", False))
-    if "metadata" in member and not is_object(member["metadata"]):
-        problems.append(ValidationProblem(("metadata",), "expected an object", "invalid_type"))
-    return problems
+def _envelope_problems(member: Mapping[object, object], at: Loc) -> tuple[ValidationProblem, ...]:
+    """Why `member`, a `consolidated_metadata` object at `at`, is not the envelope the core spec fixes, as the group's extension field checks it: by `ZarrV3ConsolidatedMetadataEnvelopeJSON`. The entries of `metadata` are left out, since each is read as a document. Each problem is located in the member."""
+    entries = member.get("metadata")
+    envelope: Mapping[object, object] = {**member, "metadata": {}} if is_object(entries) else member
+    _, found = check(envelope, ZarrV3ConsolidatedMetadataEnvelopeJSON, at)
+    return within(found, at)
 
 
 def _read_node_model(
@@ -1064,7 +1048,7 @@ def _read_node_model(
         # Use the model's own reading, unless the document is nested too
         # deep at its listed location. In that case, a read from that
         # location reports the problem.
-        _, past = refine_user_data(document, at)
+        _, past = refine_json(document, at)
         if len(past) != 0:
             return _read_node_v3(document, context, at)
         moved = entry.with_context(context)
@@ -1139,7 +1123,7 @@ def _read_consolidated_v3(
             with_input((ValidationProblem((), "expected an object", "invalid_type"),), value),
         )
     env = value
-    problems = _envelope_problems(env)
+    problems = list(_envelope_problems(env, at))
     readings: dict[str, ZarrV3NodeMetadataReading] = {}
     members: dict[str, ArrayMembersV3 | GroupMembersV3] = {}
     listings: dict[str, _Listing] = {}
@@ -1154,11 +1138,7 @@ def _read_consolidated_v3(
     elif is_object(entries):
         for key, entry in entries.items():
             if not isinstance(key, str):
-                problems.append(
-                    ValidationProblem(
-                        ("metadata",), f"non-string key {shown_key(key)}", "invalid_type"
-                    )
-                )
+                problems.append(non_string_key(key, ("metadata",)))
                 continue
             faults = _key_problems(key)
             problems.extend(faults)

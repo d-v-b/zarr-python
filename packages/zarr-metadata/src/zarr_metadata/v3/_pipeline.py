@@ -39,7 +39,7 @@ from zarr_metadata._json import (
     is_object,
     is_tuple,
     json_text,
-    refine_user_data,
+    refine_json,
     with_input,
 )
 from zarr_metadata._sentinel import UNSET
@@ -433,7 +433,7 @@ def _asked_for_chunk(
     # The result is the extension author's value, so it is read as any JSON
     # is: an array may be a list, and what is not JSON is refused here,
     # naming the definition.
-    simplified, not_json = refine_user_data(dict(given)) if is_object(given) else (None, ())
+    simplified, not_json = refine_json(dict(given)) if is_object(given) else (None, ())
     if not isinstance(simplified, dict) or len(not_json) != 0:
         msg = f"{definition.name!r}: its chunk_canonical gives a configuration, got {given!r}"
         raise TypeError(msg)
