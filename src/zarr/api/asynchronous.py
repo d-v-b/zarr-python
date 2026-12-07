@@ -172,7 +172,7 @@ def _get_shape_chunks(
 
         if hasattr(a, "chunks") and isinstance(a.chunks, tuple) and (len(a.chunks) == len(a.shape)):
             nested = tuple(c for c in a.chunks if isinstance(c, tuple))
-            if len(a.chunks) > 0 and len(nested) == len(a.chunks):
+            if len(nested) == len(a.chunks):
                 chunks = _chunks_from_dask_chunks(nested)
             else:
                 chunks = a.chunks

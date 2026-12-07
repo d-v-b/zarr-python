@@ -3,7 +3,6 @@ from __future__ import annotations
 import inspect
 import itertools
 import re
-from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import zarr.codecs
@@ -654,8 +653,18 @@ def _nested_chunks_array(
     return a
 
 
+def _like_kwargs(func: Callable[..., AnyArray]) -> dict[str, Any]:
+    """The keyword arguments `func` needs to create an array like a NumPy array."""
+    if func is zarr.open_like:
+        return {"store": {}, "path": "a"}
+    if func is zarr.full_like:
+        return {"fill_value": 1}
+    return {}
+
+
 @pytest.mark.parametrize(
-    "func", [zarr.empty_like, zarr.zeros_like, zarr.ones_like, zarr.open_like, zarr.array]
+    "func",
+    [zarr.empty_like, zarr.zeros_like, zarr.ones_like, zarr.full_like, zarr.open_like, zarr.array],
 )
 @pytest.mark.parametrize(
     ("shape", "dask_chunks", "expected"),
@@ -687,8 +696,7 @@ def test_like_dask_chunks(
     rectilinear = isinstance(expected, RectilinearChunkGridMetadata)
     for flag in [True] if rectilinear else [False, True]:
         with zarr.config.set({"array.rectilinear_chunks": flag}):
-            kwargs = {"store": {}, "path": "a"} if func is zarr.open_like else {}
-            new = func(source, **kwargs)
+            new = func(source, **_like_kwargs(func))
             assert new.metadata.chunk_grid == expected
             assert new.shape == shape
             if func is zarr.array:
@@ -698,29 +706,21 @@ def test_like_dask_chunks(
 @pytest.mark.parametrize(
     "func", [zarr.empty_like, zarr.zeros_like, zarr.ones_like, zarr.full_like, zarr.open_like]
 )
-def test_like_dask_chunks_unknown_sizes_explicit(func: Callable[..., AnyArray]) -> None:
+@pytest.mark.parametrize(
+    "dask_chunks",
+    [((float("nan"), float("nan")), (float("nan"),)), ((5, 5), (float("nan"),))],
+)
+def test_like_dask_chunks_unknown_sizes(
+    func: Callable[..., AnyArray], dask_chunks: tuple[tuple[float, ...], ...]
+) -> None:
     """
-    No chunking is copied from an array with unknown (NaN) chunk sizes, as dask arrays can
-    have, so an array like it can be created by passing its shape and chunks.
+    No chunking is copied from an array with an unknown (NaN) chunk size on any axis, as
+    dask arrays can have, so an array like it given only a shape gets the default chunking.
     """
-    source = _nested_chunks_array((10, 3), ((5, 5), (3,)))
-    source.chunks = ((float("nan"), float("nan")), (3,))
-    kwargs = {"store": {}, "path": "a"} if func is zarr.open_like else {}
-    if func is zarr.full_like:
-        kwargs["fill_value"] = 1
-    new = func(source, shape=(6, 3), chunks=(3, 3), **kwargs)
-    assert new.metadata.chunk_grid == RegularChunkGridMetadata(chunk_shape=(3, 3))
-
-
-def test_like_dask_chunks_unknown_shape() -> None:
-    """An array like one of unknown (NaN) shape, as dask arrays can have, needs a shape."""
-    source = SimpleNamespace(
-        shape=(float("nan"), 3),
-        chunks=((float("nan"), float("nan")), (3,)),
-        dtype=np.dtype("int32"),
-    )
-    with pytest.raises(TypeError, match=r"Expected an iterable of integers"):
-        zarr.zeros_like(source)
+    source = _nested_chunks_array((10, 3), dask_chunks)
+    new = func(source, shape=(6, 3), **_like_kwargs(func))
+    default = zarr.create_array({}, shape=(6, 3), dtype="int32")
+    assert new.metadata.chunk_grid == default.metadata.chunk_grid
 
 
 def test_like_dask_chunks_irregular_rectilinear_disabled() -> None:
