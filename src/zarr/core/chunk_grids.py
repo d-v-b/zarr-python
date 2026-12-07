@@ -756,7 +756,11 @@ def normalize_chunks_1d(chunks: int | Iterable[object], span: int, unit: int = 1
     rectilinear dimension rather than silently collapsed to a regular one,
     which would change how the dimension grows on resize. For scalar sizes
     the last chunk may overhang the span. On a zero-length span any non-empty
-    list of positive sizes is kept: the chunks the axis grows into.
+    list of positive sizes is kept: the chunks the axis grows into. A list of
+    zeros on a zero-length span, such as `(0,)`, describes the data rather than
+    the chunks: it is how `read_chunk_sizes`, `write_chunk_sizes` and dask's
+    `Array.chunks` report an empty axis. It is read as one chunk spanning the
+    axis, sized as for `-1`, so those sizes can be passed back as `chunks`.
     """
     chunk_size = _chunk_int(chunks)
     if chunk_size is not None:
@@ -783,6 +787,8 @@ def normalize_chunks_1d(chunks: int | Iterable[object], span: int, unit: int = 1
                 f"positive integers (e.g. [3, 3, 1])."
             )
         ints = [i for i in as_ints if i is not None]
+        if span == 0 and all(c == 0 for c in ints):
+            return VaryingDimension([full_span_chunk_size(span, unit)], extent=span)
         if any(c <= 0 for c in ints):
             raise ValueError(f"All chunk sizes must be positive, got {ints}")
         if span > 0 and sum(ints) != span:

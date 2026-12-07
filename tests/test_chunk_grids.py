@@ -237,6 +237,16 @@ def test_chunk_layout_nested() -> None:
         ExpectFail(
             input=([10, 0, 10], 20), exception=ValueError, id="zero-element", msg="must be positive"
         ),
+        # Zeros describe an empty axis only when every size is 0 and the span is 0.
+        ExpectFail(
+            input=([0, 5], 0),
+            exception=ValueError,
+            id="zero-and-positive-on-zero-span",
+            msg="must be positive",
+        ),
+        ExpectFail(
+            input=([0], 3), exception=ValueError, id="zeros-on-nonzero-span", msg="must be positive"
+        ),
         ExpectFail(
             input=([10, 20], 100), exception=ValueError, id="wrong-sum", msg="do not sum to span"
         ),
@@ -389,6 +399,12 @@ def test_normalize_chunks_nd_rejects_numpy_bool(chunks: Any) -> None:
         # chunks the axis grows into.
         Expect(
             input=([3, 5], 0), output=VaryingDimension([3, 5], extent=0), id="explicit-zero-span"
+        ),
+        # a list of zeros is how `read_chunk_sizes` and dask's `Array.chunks` report an
+        # empty axis: one chunk spanning it, sized as for -1.
+        Expect(input=([0], 0), output=VaryingDimension([1], extent=0), id="dask-empty-axis"),
+        Expect(
+            input=([0, 0], 0), output=VaryingDimension([1], extent=0), id="dask-empty-axis-zeros"
         ),
     ],
     ids=lambda c: c.id,
@@ -548,3 +564,35 @@ def test_rectilinear_zero_extent_matches_resize() -> None:
         np.testing.assert_array_equal(created[...], np.arange(3))
         np.testing.assert_array_equal(resized[...], np.arange(3))
         assert created.write_chunk_sizes == resized.write_chunk_sizes == ((2, 1),)
+
+
+@pytest.mark.parametrize(
+    ("source_chunks", "shards", "stored_edges"),
+    [((5, 3), None, [1]), ([[3, 5, 2], [3]], None, [1]), ((2, 3), ((0,), (3,)), [2])],
+    ids=["regular", "rectilinear", "sharded"],
+)
+def test_chunk_sizes_round_trip_on_empty_axis(
+    source_chunks: Any, shards: Any, stored_edges: list[int]
+) -> None:
+    """The chunk sizes of an array with an empty axis can be passed back as `chunks`.
+
+    The empty axis reports `(0,)`, which is read as one chunk spanning the axis, sized as
+    for `-1`: a multiple of the inner chunk when it sizes a shard.
+    """
+    with zarr.config.set({"array.rectilinear_chunks": True}):
+        source = zarr.create_array(store={}, shape=(10, 3), chunks=source_chunks, dtype="int64")
+        source.resize((0, 3))
+        if shards is None:
+            copy = zarr.create_array(
+                store={}, shape=source.shape, chunks=source.write_chunk_sizes, dtype="int64"
+            )
+        else:
+            copy = zarr.create_array(
+                store={}, shape=source.shape, chunks=source_chunks, shards=shards, dtype="int64"
+            )
+        assert copy.write_chunk_sizes == ((0,), (3,))
+        chunk_grid = cast(dict[str, Any], copy.metadata.to_dict())["chunk_grid"]
+        assert list(chunk_grid["configuration"]["chunk_shapes"][0]) == stored_edges
+
+        copy.append(np.arange(6, dtype="int64").reshape(2, 3))
+        np.testing.assert_array_equal(copy[...], np.arange(6).reshape(2, 3))
