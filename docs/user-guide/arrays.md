@@ -764,14 +764,15 @@ print(f"After append:  shape={z.shape}, chunk_sizes={z.write_chunk_sizes}")
 ```
 
 A rectilinear array can also be created with a zero-length dimension: because no
-non-empty list of positive chunk sizes can sum to 0, the chunk sizes given for such a
-dimension are stored as-is and describe the chunks the dimension will grow into
+non-empty list of positive chunk sizes can sum to 0, the positive chunk sizes given for
+such a dimension are stored as-is and describe the chunks the dimension will grow into
 on `append` or `resize` — the same state as resizing an existing rectilinear
 dimension down to 0.
 
 A zero-length dimension reports its chunk sizes as `(0,)`, as dask's `Array.chunks`
-does. Passing `(0,)` (or any list of zeros) back as the chunk sizes of a
-zero-length dimension creates one chunk spanning it, sized as for `-1`. The chunk
+does. Passing `(0,)` (or any list of zeros) back as that dimension's entry in nested
+chunk sizes, such as `chunks=((0,), (3,))`, creates one chunk spanning it, sized as
+for `-1`. Like any nested chunk sizes, this creates a rectilinear array. The chunk
 sizes of an empty dimension cannot say what chunks it had before it was emptied,
 so to copy an array's chunk layout exactly, use `zarr.from_array` with
 `chunks="keep"`.
