@@ -127,7 +127,7 @@ def _warn_ignored_kwargs(kwargs: dict[str, Any]) -> None:
 
 def _chunks_from_dask_chunks(
     dask_chunks: tuple[tuple[object, ...], ...],
-) -> tuple[int | tuple[int, ...], ...]:
+) -> tuple[int | tuple[int, ...], ...] | None:
     """
     Zarr chunks for an array chunked like `dask_chunks`, the per-axis chunk sizes of a dask
     array (its `.chunks`).
@@ -137,16 +137,15 @@ def _chunks_from_dask_chunks(
     regular chunk grid, as dask's `to_zarr` and xarray do. Any other axis keeps its chunk
     sizes, which declares a rectilinear chunk grid. Zero-length chunks are dropped, and an
     empty axis gets a chunk size of 1.
+
+    Returns `None` when a chunk size is not an integer, such as the NaN that dask uses for an
+    unknown chunk size: no chunking can be copied from such an array.
     """
     chunks: list[int | tuple[int, ...]] = []
-    for axis, axis_chunks in enumerate(dask_chunks):
+    for axis_chunks in dask_chunks:
         known = tuple(int(c) for c in axis_chunks if isinstance(c, int | np.integer))
         if len(known) != len(axis_chunks):
-            raise ValueError(
-                f"Axis {axis} has chunk sizes {axis_chunks!r}. A dask array's chunk sizes must "
-                "be known to copy its chunking, so call `compute_chunk_sizes()` on it first, or "
-                "pass `chunks` explicitly."
-            )
+            return None
         sizes = tuple(c for c in known if c != 0)
         if len(sizes) == 0:
             chunks.append(1)
