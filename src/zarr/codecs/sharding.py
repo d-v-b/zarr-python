@@ -69,6 +69,7 @@ from zarr.core.metadata.v3 import (
     ChunkGridMetadata,
     RectilinearChunkGridMetadata,
     RegularChunkGridMetadata,
+    first_chunk_shape,
     parse_codecs,
 )
 from zarr.registry import get_ndbuffer_class, get_pipeline_class
@@ -586,27 +587,48 @@ class ShardingCodec(
         }
 
     def evolve_from_array_spec(self, array_spec: ArraySpec) -> Self:
-        """Thread the spec through the inner chain.
+        """Evolve and validate the inner chain against the chunks it encodes.
 
-        Each codec is evolved against the spec produced by the previous one.
-        Evolving every codec against the same unthreaded spec is the bug shape that
-        strips `BytesCodec.endian` behind a dtype-changing codec — and this
-        method runs on the real array-creation path, baking the damaged chain
-        into the evolved instance before the transform builders ever run.
+        Each inner codec is evolved against, validated against, and resolved through
+        the spec the codecs before it leave, as array metadata does for its own codecs,
+        with a regular grid of one inner chunk as its chunk grid. Whether a sharding
+        codec among them divides the chunk it splits is not checked here (see
+        `validate`).
+
+        The spec is threaded for two reasons. A dtype-changing codec changes what the
+        codecs after it see: evolving every codec against the unthreaded spec strips
+        `BytesCodec.endian` behind one. And the fill value the inner chain must encode
+        is the array's fill value as the codecs before this one leave it, which is what
+        an unwritten inner chunk holds. Probing the chain with any other value, such as
+        the data type's default scalar, rejects chains that never see that value.
 
         Parameters
         ----------
         array_spec
-            The base spec to be evolved as we thread it.
+            The spec of the shards this codec encodes.
 
         Returns
         -------
-            This codec with the evolved code chain.
-        """
-        from zarr.core.chunk_utils import evolve_codecs
+            This codec with the evolved codec chain.
 
-        shard_spec = self._get_chunk_spec(array_spec)
-        evolved_codecs = evolve_codecs(self.codecs, shard_spec)
+        Raises
+        ------
+        ValueError
+            If an inner codec is incompatible with the chunk it encodes, or cannot
+            encode the fill value it receives.
+        """
+        evolved: list[Codec] = []
+        spec = self._get_chunk_spec(array_spec)
+        for codec in self.codecs:
+            evolved_codec = codec.evolve_from_array_spec(spec)
+            evolved_codec.validate(
+                shape=spec.shape,
+                dtype=spec.dtype,
+                chunk_grid=RegularChunkGridMetadata(chunk_shape=spec.shape),
+            )
+            evolved.append(evolved_codec)
+            spec = evolved_codec.resolve_metadata(spec)
+        evolved_codecs = tuple(evolved)
         if evolved_codecs != self.codecs:
             return replace(self, codecs=evolved_codecs)
         return self
@@ -618,50 +640,56 @@ class ShardingCodec(
         dtype: ZDType[TBaseDType, TBaseScalar],
         chunk_grid: ChunkGridMetadata,
     ) -> None:
+        """Check that the inner chunk shape has the number of dimensions of `shape` (the
+        array's shape as the codecs before this one leave it) and that the chunk grid is
+        one sharding supports.
+
+        Whether the inner chunk shape divides each shard is not checked here, because
+        validation also runs when a stored array is opened, and an array whose shards
+        it does not divide must still open. `ArrayV3Metadata.to_buffer_dict` checks it
+        before an array's metadata is stored (see `_check_shards`), and reading or
+        writing such a shard raises (see `_get_chunks_per_shard`).
+        """
         if len(self.chunk_shape) != len(shape):
             raise ValueError(
                 "The shard's `chunk_shape` and array's `shape` need to have the same number of dimensions."
             )
-        if isinstance(chunk_grid, RegularChunkGridMetadata):
-            edges_per_dim: tuple[tuple[int, ...], ...] = tuple((s,) for s in chunk_grid.chunk_shape)
-        elif isinstance(chunk_grid, RectilinearChunkGridMetadata):
-            edges_per_dim = tuple(
-                (s,) if isinstance(s, int) else s for s in chunk_grid.chunk_shapes
-            )
-        else:
+        if not isinstance(chunk_grid, RegularChunkGridMetadata | RectilinearChunkGridMetadata):
             raise TypeError(
                 f"Sharding is only compatible with regular and rectilinear chunk grids, "
                 f"got {type(chunk_grid)}"
             )
-        for i, (edges, inner) in enumerate(zip(edges_per_dim, self.chunk_shape, strict=False)):
+
+    def _check_chunk_grid(self, chunk_grid: ChunkGridMetadata) -> None:
+        """Raise if the inner chunk shape does not divide every shard of `chunk_grid`,
+        the grid of the shards this codec receives.
+
+        Parameters
+        ----------
+        chunk_grid
+            The chunk grid as the codecs before this one leave it.
+
+        Raises
+        ------
+        ValueError
+            If a shard edge length is not a multiple of the inner chunk size along its
+            dimension.
+        """
+        if isinstance(chunk_grid, RegularChunkGridMetadata):
+            edges_per_dim: tuple[tuple[int, ...], ...] = tuple((s,) for s in chunk_grid.chunk_shape)
+        else:
+            edges_per_dim = tuple(
+                (s,) if isinstance(s, int) else s for s in chunk_grid.chunk_shapes
+            )
+        for i, (edges, inner) in enumerate(zip(edges_per_dim, self.chunk_shape, strict=True)):
             for edge in set(edges):
                 if edge % inner != 0:
                     raise ValueError(
-                        f"Chunk edge length {edge} in dimension {i} is not "
-                        f"divisible by the shard's inner chunk size {inner}."
+                        f"Chunk edge length {edge} in dimension {i} is not divisible by "
+                        f"the shard's inner chunk size {inner}. Dimensions and edge "
+                        "lengths are those of the chunk as the codecs before the "
+                        "sharding codec leave it."
                     )
-        self._validate_inner_codecs(dtype)
-
-    def _validate_inner_codecs(self, dtype: ZDType[TBaseDType, TBaseScalar]) -> None:
-        """Validate the codecs that encode each inner chunk, as array metadata validates
-        its codecs: each against the chunk the codecs before it leave it, a regular
-        grid of one inner chunk. A sharding codec among them is thereby checked against
-        the chunk it splits, which `validate` of the outer codec alone does not see.
-        """
-        spec = ArraySpec(
-            shape=self.chunk_shape,
-            dtype=dtype,
-            fill_value=dtype.default_scalar(),
-            config=ArrayConfig.from_dict({}),
-            prototype=default_buffer_prototype(),
-        )
-        for codec in self.codecs:
-            codec.validate(
-                shape=spec.shape,
-                dtype=spec.dtype,
-                chunk_grid=RegularChunkGridMetadata(chunk_shape=spec.shape),
-            )
-            spec = codec.resolve_metadata(spec)
 
     def _get_inner_chunk_transform(self, shard_spec: ArraySpec) -> Any:
         """The synchronous transform for the inner codec chain.
@@ -1511,9 +1539,9 @@ class ShardingCodec(
         self, all_chunk_coords: set[tuple[int, ...]], chunks_per_shard: tuple[int, ...]
     ) -> bool:
         # `all_chunk_coords` comes from an indexer over this shard's chunk grid, so
-        # it is always a subset of that grid (`validate` requires the shard shape to
-        # be divisible by the inner chunk shape, so the indexer cannot produce an
-        # out-of-grid coordinate). A subset whose size equals the grid's is the
+        # it is always a subset of that grid (`_get_chunks_per_shard` requires the
+        # shard shape to be divisible by the inner chunk shape, so the indexer cannot
+        # produce an out-of-grid coordinate). A subset whose size equals the grid's is the
         # whole grid, so the count check alone proves totality — no need to build
         # and membership-test the full coordinate set on this hot path.
         return len(all_chunk_coords) == product(chunks_per_shard)
@@ -1646,14 +1674,33 @@ class ShardingCodec(
         )
 
     def _get_chunks_per_shard(self, shard_spec: ArraySpec) -> tuple[int, ...]:
-        return tuple(
-            s // c
-            for s, c in zip(
-                shard_spec.shape,
-                self.chunk_shape,
-                strict=False,
+        """The number of inner chunks along each dimension of a shard.
+
+        Raises
+        ------
+        ValueError
+            If the inner chunk shape does not divide the shard shape, or has another
+            number of dimensions. The shard index
+            then covers only part of the shard, so reading the shard would return data
+            from the wrong place and writing it would drop data. zarr does not store
+            an array's metadata when it can tell that the inner chunk shape does not
+            divide its shards (see `_check_shards`), but such a stored array can
+            still be opened.
+        """
+        if len(shard_spec.shape) != len(self.chunk_shape):
+            raise ValueError(
+                f"The shard shape {shard_spec.shape} and the inner chunk shape "
+                f"{self.chunk_shape} of the sharding codec have different numbers of "
+                "dimensions, so the shard cannot be read or written."
             )
-        )
+        if any(s % c for s, c in zip(shard_spec.shape, self.chunk_shape, strict=True)):
+            raise ValueError(
+                f"The shard shape {shard_spec.shape} is not divisible by the inner chunk "
+                f"shape {self.chunk_shape} of the sharding codec, so the shard cannot be "
+                "read or written. Recreate the array with an inner chunk shape that divides "
+                "the shape of each shard as the codecs before the sharding codec leave it."
+            )
+        return tuple(s // c for s, c in zip(shard_spec.shape, self.chunk_shape, strict=True))
 
     def _shard_index_byte_range(
         self, chunks_per_shard: tuple[int, ...]
@@ -1858,3 +1905,60 @@ class ShardingCodec(
     def compute_encoded_size(self, input_byte_length: int, shard_spec: ArraySpec) -> int:
         chunks_per_shard = self._get_chunks_per_shard(shard_spec)
         return input_byte_length + self._shard_index_size(chunks_per_shard)
+
+
+def _check_shards(
+    codecs: Iterable[Codec], chunk_spec: ArraySpec, chunk_grid: ChunkGridMetadata
+) -> None:
+    """Check that each sharding codec among `codecs`, and each one nested in them,
+    has an inner chunk shape that divides the shards it receives.
+
+    The spec and the grid of the chunks are passed through each codec
+    (`resolve_metadata`, `resolve_chunk_grid`). A regular grid has one chunk shape, so
+    its shards are those of the spec, which is exact for any codec; so are the inner
+    chunks of a shard. The shards of a rectilinear grid differ in shape, so they are
+    checked against the grid (see `ShardingCodec._check_chunk_grid`). If the grid's
+    first chunk differs from the spec, a codec before the sharding codec changed the
+    shape of a chunk without declaring its grid (see `BaseCodec.resolve_chunk_grid`),
+    so the grid does not describe the shards, and only the first shard, the spec's, is
+    checked. A codec can also change shapes so that the first chunk still matches; the
+    grid is then checked as it is. Reading or writing a shard checks the shard itself
+    (see `ShardingCodec._get_chunks_per_shard`).
+
+    Parameters
+    ----------
+    codecs
+        A codec chain, in encoding order.
+    chunk_spec
+        The spec of a chunk the chain encodes. For a rectilinear grid, any one chunk:
+        its data type and fill value are those of every chunk.
+    chunk_grid
+        The grid of the chunks the chain encodes.
+
+    Raises
+    ------
+    ValueError
+        If the inner chunk shape of a sharding codec does not divide the shards it
+        receives, or has another number of dimensions.
+    """
+    for codec in codecs:
+        if isinstance(codec, ShardingCodec):
+            if len(chunk_spec.shape) != len(codec.chunk_shape):
+                raise ValueError(
+                    f"The shard's inner chunk shape {codec.chunk_shape} has "
+                    f"{len(codec.chunk_shape)} dimensions, but the shards it receives, as "
+                    f"the codecs before the sharding codec leave them, have shape "
+                    f"{chunk_spec.shape}."
+                )
+            if isinstance(chunk_grid, RectilinearChunkGridMetadata) and (
+                first_chunk_shape(chunk_grid) == chunk_spec.shape
+            ):
+                codec._check_chunk_grid(chunk_grid)
+            else:
+                codec._check_chunk_grid(RegularChunkGridMetadata(chunk_shape=chunk_spec.shape))
+            inner_spec = codec._get_chunk_spec(chunk_spec)
+            _check_shards(
+                codec.codecs, inner_spec, RegularChunkGridMetadata(chunk_shape=inner_spec.shape)
+            )
+        chunk_spec = codec.resolve_metadata(chunk_spec)
+        chunk_grid = codec.resolve_chunk_grid(chunk_grid)
