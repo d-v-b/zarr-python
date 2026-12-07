@@ -769,6 +769,13 @@ dimension are stored as-is and describe the chunks the dimension will grow into
 on `append` or `resize` — the same state as resizing an existing rectilinear
 dimension down to 0.
 
+A zero-length dimension reports its chunk sizes as `(0,)`, as dask's `Array.chunks`
+does. Passing `(0,)` (or any list of zeros) back as the chunk sizes of a
+zero-length dimension creates one chunk spanning it, sized as for `-1`. The chunk
+sizes of an empty dimension cannot say what chunks it had before it was emptied,
+so to copy an array's chunk layout exactly, use `zarr.from_array` with
+`chunks="keep"`.
+
 ### Compressors and filters
 
 Rectilinear arrays work with all codecs — compressors, filters, and checksums.

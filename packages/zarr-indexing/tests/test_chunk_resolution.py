@@ -1152,7 +1152,10 @@ def test_group_by_key_orders_keys_ascending(size: int, span: int, offset: int) -
 def test_chunk_sizes_round_trip(
     shape: tuple[int, ...], chunks: Any, expected: tuple[tuple[int, ...], ...]
 ) -> None:
-    """`chunk_sizes` follows dask's `Array.chunks`, `(0,)` on an empty axis, and parses back."""
+    """`chunk_sizes` follows dask's `Array.chunks`, `(0,)` on an empty axis.
+
+    The sizes parse back into the same grid through `dimension_grids_from_chunks`.
+    """
     grid = ChunkGrid.from_sizes(shape, chunks)
     assert grid.chunk_sizes == expected
     rebuilt = ChunkGrid(dimensions=dimension_grids_from_chunks(grid.chunk_sizes, shape))

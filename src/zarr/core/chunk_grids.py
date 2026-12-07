@@ -822,7 +822,8 @@ def normalize_chunks_nd(
 
     `unit` gives, per axis, the size a chunk must be a multiple of (the inner
     chunk shape, when normalizing a shard shape); it only affects the chunks
-    that `-1` and `False` derive from the span.
+    derived from the span: those of `-1`, `False`, and a list of zeros on a
+    zero-length axis.
     """
     from zarr.core.metadata.v3 import RectilinearChunkGridMetadata, RegularChunkGridMetadata
 

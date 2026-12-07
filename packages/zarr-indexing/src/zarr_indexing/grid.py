@@ -527,8 +527,8 @@ class ChunkGrid:
         """Per-dimension tuples of each chunk's valid data length.
 
         Boundary chunks report their clipped extent, not the declared codec size.
-        A zero-length dimension reports `(0,)`, as dask's `Array.chunks` and
-        zarr's `read_chunk_sizes` do, although it holds no chunks.
+        A zero-length dimension reports `(0,)`, as dask's `Array.chunks` does,
+        although it holds no chunks.
         """
         return tuple(
             (0,)

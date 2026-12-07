@@ -567,30 +567,36 @@ def test_rectilinear_zero_extent_matches_resize() -> None:
 
 
 @pytest.mark.parametrize(
-    ("source_chunks", "shards", "stored_edges"),
-    [((5, 3), None, [1]), ([[3, 5, 2], [3]], None, [1]), ((2, 3), ((0,), (3,)), [2])],
+    ("source_chunks", "source_shards", "stored_edges"),
+    [((5, 3), None, [1]), ([[3, 5, 2], [3]], None, [1]), ((2, 3), (4, 3), [2])],
     ids=["regular", "rectilinear", "sharded"],
 )
 def test_chunk_sizes_round_trip_on_empty_axis(
-    source_chunks: Any, shards: Any, stored_edges: list[int]
+    source_chunks: Any, source_shards: Any, stored_edges: list[int]
 ) -> None:
-    """The chunk sizes of an array with an empty axis can be passed back as `chunks`.
+    """The chunk sizes of an array with an empty axis can be passed back to `create_array`.
 
     The empty axis reports `(0,)`, which is read as one chunk spanning the axis, sized as
     for `-1`: a multiple of the inner chunk when it sizes a shard.
     """
     with zarr.config.set({"array.rectilinear_chunks": True}):
-        source = zarr.create_array(store={}, shape=(10, 3), chunks=source_chunks, dtype="int64")
+        source = zarr.create_array(
+            store={}, shape=(10, 3), chunks=source_chunks, shards=source_shards, dtype="int64"
+        )
         source.resize((0, 3))
-        if shards is None:
+        if source_shards is None:
             copy = zarr.create_array(
                 store={}, shape=source.shape, chunks=source.write_chunk_sizes, dtype="int64"
             )
         else:
             copy = zarr.create_array(
-                store={}, shape=source.shape, chunks=source_chunks, shards=shards, dtype="int64"
+                store={},
+                shape=source.shape,
+                chunks=source_chunks,
+                shards=source.write_chunk_sizes,
+                dtype="int64",
             )
-        assert copy.write_chunk_sizes == ((0,), (3,))
+        assert copy.write_chunk_sizes == source.write_chunk_sizes == ((0,), (3,))
         chunk_grid = cast(dict[str, Any], copy.metadata.to_dict())["chunk_grid"]
         assert list(chunk_grid["configuration"]["chunk_shapes"][0]) == stored_edges
 
