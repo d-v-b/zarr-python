@@ -2,7 +2,9 @@
 
 This module is private. It sits below both code paths that read a declaration:
 the model, which checks the members of a document, and the definitions,
-which read a declaration's configuration. Public consumers import
+which read a declaration's configuration. The declaration's JSON type,
+`ZarrV3DeclarationJSON`, is defined in `zarr_metadata._common`, beside the
+envelope it holds, and re-exported here. Public consumers import
 `ZarrV3NodeType`, `ZARR_V3_NODE_TYPE`, `is_zarr_v3_node_type` and
 `ZarrV3DeclarationJSON` from `zarr_metadata.v3`, and the aliases from
 `zarr_metadata.v3.definition`. One declaration is read with
@@ -13,7 +15,7 @@ from typing import Final, TypeAlias
 
 from typing_extensions import TypeAliasType, TypeIs
 
-from zarr_metadata._common import JSONValue, ZarrV3NamedConfigJSON
+from zarr_metadata._common import JSONValue, ZarrV3DeclarationJSON
 from zarr_metadata._hierarchy import NodeType
 
 ZarrV3NodeType = NodeType
@@ -44,17 +46,6 @@ An object carrying the literal member `must_understand: false` may be ignored.
 Every other JSON shape implicitly requires understanding; recognition itself
 belongs to the reader rather than this structural type.
 """
-
-ZarrV3DeclarationJSON: TypeAlias = str | ZarrV3NamedConfigJSON
-"""The JSON shape of any v3 metadata extension-point entry: either a bare
-short-hand name string or a `{name, configuration, must_understand}` envelope.
-
-Used for `data_type`, `chunk_grid`, `chunk_key_encoding`, individual
-codec entries, and `storage_transformers` in v3 array metadata, and for
-the inner `codecs` / `index_codecs` lists of the `sharding_indexed`
-codec.
-"""
-
 
 # A member that holds a declaration is annotated with the alias for its
 # kind. A scope uses that alias to decide which kind to read the declaration as.

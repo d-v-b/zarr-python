@@ -37,8 +37,13 @@ Mixed.model_validate(data, context={"zarr_metadata_context": V3, "zarr_metadata_
 
 An existing model instance passes through unchanged when no scope is
 given. When one is, the instance is read again in it with `refined_in`, so
-an instance that scope reads differently is refused. Serialization emits
-the document as it was written, via `to_json`. A failed parse
+an instance that scope reads differently is refused. Serialization writes
+what `to_json` returns, and pydantic writes it by the document type of
+the field's own scope. A value read in another scope, one the validation
+context gave or an instance passed through, can hold a member that type
+does not describe, and pydantic then writes the member by the field's
+type: it can leave out a key, or warn. Bind a field to the scope its
+values are read in with `InScope`, which writes by that scope's type. A failed parse
 raises a pydantic `ValidationError` with one line error per problem, in
 the same format pydantic uses for its own errors. Each line error has the
 problem's `kind` as its `type`, the problem's `loc` under the field's
@@ -77,22 +82,45 @@ class ArrayManifest(BaseModel):
 
 Static type checkers see each field type as its core model class, so
 `manifest.metadata` is a `zarr_metadata.model.ZarrV3ArrayMetadata`.
+
+pydantic writes a field's JSON Schema from the public TypedDict of its
+document, such as `ZarrV3ArrayMetadataJSON`, the type the package's
+readers check a node document by. A v3 field also holds each extra
+field its scope claims with the package's configuration,
+`ZarrV3ConsolidatedMetadataEnvelopeJSON`, as `CORE_CONTEXT` and
+`CORE_AND_EXTENSIONS_CONTEXT` claim a group's `consolidated_metadata`,
+whatever key the scope claims it under. An extra field that a
+scope claims with a configuration of the user's own is not typed in the
+schema: it is any JSON value there, as a member no definition claims is.
+The schema is of the field's own scope, `InScope`'s or the default,
+whatever scope the validation context gives. An entry of a v2 `.zmetadata` document's
+`metadata` is any JSON value in the schema, as it is to the reader, which
+keeps an entry that names no node's file. The schema does not hold the
+configuration of each definition in scope, because pydantic cannot embed
+the schemas that `zarr_metadata.json_schema` writes. For those, use
+`node_metadata_json_schema_v3`.
 """
 
 from __future__ import annotations
 
+import functools
+import types
+from collections.abc import Mapping
 from dataclasses import dataclass
-from types import MappingProxyType
 from typing import (
     TYPE_CHECKING,
     Annotated,
     Any,
     Final,
+    Literal,
     LiteralString,
     Protocol,
     TypeGuard,
     TypeVar,
+    Union,
     cast,
+    get_args,
+    get_origin,
 )
 
 from pydantic import (
@@ -109,36 +137,32 @@ from pydantic_core import (
     ValidationError,
     core_schema,
 )
+from typing_extensions import TypedDict, is_typeddict
 
 from zarr_metadata import model as _model
+from zarr_metadata._common import JSONValue
 from zarr_metadata._json import MetadataValidationError, ValidationProblem, is_object, value_at
-from zarr_metadata._pydantic_schema import (
-    ZarrV2ArrayMetadataJSON as _ZarrV2ArrayMetadataSchema,
-)
-from zarr_metadata._pydantic_schema import (
-    ZarrV2ConsolidatedMetadataJSON as _ZarrV2ConsolidatedMetadataSchema,
-)
-from zarr_metadata._pydantic_schema import (
-    ZarrV2GroupMetadataJSON as _ZarrV2GroupMetadataSchema,
-)
-from zarr_metadata._pydantic_schema import (
-    ZarrV3ArrayMetadataJSON as _ZarrV3ArrayMetadataSchema,
-)
-from zarr_metadata._pydantic_schema import (
-    ZarrV3ConsolidatedMetadataJSON as _ZarrV3ConsolidatedMetadataSchema,
-)
-from zarr_metadata._pydantic_schema import (
-    ZarrV3GroupMetadataJSON as _ZarrV3GroupMetadataSchema,
-)
 from zarr_metadata._sentinel import UNSET
+from zarr_metadata._typed_json import alias_value, is_alias, typeddict_keys
 from zarr_metadata.definition._context import scoped
 from zarr_metadata.definition._definition import Context
 from zarr_metadata.definition._scope import ScopeConflictError
+from zarr_metadata.v2.array import ZarrV2ArrayMetadataJSON
+from zarr_metadata.v2.consolidated import ZarrV2ConsolidatedMetadataJSON
 from zarr_metadata.v2.definition import CORE_V2_CONTEXT, ZarrV2Context
+from zarr_metadata.v2.group import ZarrV2GroupMetadataJSON
+from zarr_metadata.v3.array import ZarrV3ArrayMetadataJSON
+from zarr_metadata.v3.consolidated import (
+    ZarrV3ConsolidatedMetadataEnvelopeJSON,
+    ZarrV3ConsolidatedMetadataJSON,
+)
 from zarr_metadata.v3.definition import CORE_AND_EXTENSIONS_CONTEXT, ZarrV3Context
+from zarr_metadata.v3.group import ZarrV3GroupMetadataJSON
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable
+
+    from zarr_metadata.v3.definition import ExtraFieldDefinition
 
 
 class _Written(Protocol):
@@ -320,6 +344,232 @@ def _context_of(validation_context: object, default: _C, key: str) -> _C | None:
     return scoped(context, default)
 
 
+# --- the document types pydantic writes a JSON Schema from -----------------
+#
+# pydantic writes a field's JSON Schema from a Python type. A field type
+# here gives it the public TypedDict of its document, which says what the
+# readers accept of the document outside its declarations. A v3 scope also
+# claims extra fields, as `CORE_CONTEXT` claims a group's
+# `consolidated_metadata`, and a claimed member holds what its definition's
+# configuration declares. So a v3 document's type is built from the public
+# TypedDict and the scope: the TypedDict's members, and a member for each
+# extra field the scope claims with one of the package's own configurations
+# (`_TYPED_CONFIGURATIONS`). `zarr_metadata.v3._json_schema` writes the
+# members a scope claims into the package's own schema of the scope.
+#
+# pydantic warns about a TypedDict with a `ReadOnly` item, which it does not
+# keep from being changed. The warning does not apply to a field type of
+# this module: the package's reader validates the document, and the field's
+# value is a model, not a dict of the type. So pydantic is given each type
+# with its items' qualifiers gone, and does not warn. Its warning is not
+# filtered: a filter is shared by every thread, and would also hide the
+# warning for a type of the user's own.
+
+_ANNOTATED: Final[Any] = Annotated
+"""`Annotated`, to annotate a type that is built when the module runs, which a type checker does not read."""
+_UNION: Final[Any] = Union
+"""`Union`, to write a union of types that are built when the module runs."""
+
+
+@functools.lru_cache(maxsize=64)
+def _for_schema(document: type) -> type:
+    """`document`, a document's TypedDict, as a field gives it to pydantic: with no `ReadOnly` item in it or in a type it holds. Kept for each document, so two fields of one document share a type, and what it returns it returns unchanged when given it."""
+    return cast("type", _without_qualifiers(document, {}))
+
+
+def _without_qualifiers(annotation: object, done: dict[object, object]) -> object:
+    """`annotation`, a type, with each TypedDict in it that has a `ReadOnly` item replaced by one that holds the same keys and no such item.
+
+    A type that holds a replaced type is replaced too, and any other is
+    kept, as `JSONValue` is. `done` holds each TypedDict and alias
+    already read, with what it became, so a type that occurs twice is
+    replaced once. A type that refers to itself keeps that reference as
+    it was written.
+    """
+    if isinstance(annotation, type) and is_typeddict(annotation):
+        if annotation not in done:
+            done[annotation] = annotation
+            done[annotation] = _typed_dict_without_qualifiers(annotation, done)
+        return done[annotation]
+    if is_alias(annotation):
+        if annotation not in done:
+            done[annotation] = annotation
+            value = alias_value(annotation)
+            replaced = _without_qualifiers(value, done)
+            if replaced is not value:
+                # The class of the alias, since `typing` and
+                # `typing_extensions` each have one on some Pythons.
+                alias: Any = type(annotation)
+                done[annotation] = alias(annotation.__name__, replaced)
+        return done[annotation]
+    origin = get_origin(annotation)
+    if origin is None or origin is Literal:
+        return annotation
+    arguments = get_args(annotation)
+    if origin is Annotated:
+        inner = _without_qualifiers(arguments[0], done)
+        return annotation if inner is arguments[0] else _ANNOTATED[(inner, *arguments[1:])]
+    replaced = tuple(
+        argument if argument is Ellipsis else _without_qualifiers(argument, done)
+        for argument in arguments
+    )
+    if all(new is old for new, old in zip(replaced, arguments, strict=True)):
+        return annotation
+    if origin in (Union, types.UnionType):
+        return _UNION[replaced]
+    return types.GenericAlias(origin, replaced)
+
+
+def _typed_dict_without_qualifiers(typeddict: type, done: dict[object, object]) -> type:
+    """A TypedDict like `typeddict` whose items are not `ReadOnly`, each of the type `_without_qualifiers` gives for it; `typeddict` itself when that changes nothing."""
+    keys = typeddict_keys(typeddict)
+    members = {
+        key: (_without_qualifiers(annotation, done), needed)
+        for key, (annotation, needed) in keys.members.items()
+    }
+    kept = all(members[key][0] is annotation for key, (annotation, _) in keys.members.items())
+    if kept and len(keys.read_only) == 0:
+        return typeddict
+    required = {key: annotation for key, (annotation, needed) in members.items() if needed}
+    optional = {key: annotation for key, (annotation, needed) in members.items() if not needed}
+    return _typed_dict(typeddict, required, optional)
+
+
+def _annotate(like: type, annotations: dict[str, object], namespace: dict[str, object]) -> None:
+    """Fill the namespace of a class that `_typed_dict` builds: the module and docstring of `like`, and its own annotations."""
+    namespace["__module__"] = like.__module__
+    namespace["__doc__"] = like.__doc__
+    namespace["__annotations__"] = annotations
+
+
+def _typed_dict(like: type, required: Mapping[str, object], optional: Mapping[str, object]) -> type:
+    """A TypedDict with the name, module and docstring of `like`, a TypedDict, that takes other keys as `like` does, and holds the keys of `required`, each required, and the keys of `optional`, each optional. No item of it is `ReadOnly`.
+
+    It is two classes, because a class says once whether the keys it
+    declares are required. Each says what other keys it takes, because
+    the runtime records that on the class that says it.
+    """
+    keys = typeddict_keys(like)
+    others: dict[str, object] = (
+        {"closed": True} if keys.closed else {} if keys.open else {"extra_items": keys.extra_items}
+    )
+    base = types.new_class(
+        like.__name__, (TypedDict,), others, functools.partial(_annotate, like, dict(required))
+    )
+    return types.new_class(
+        like.__name__,
+        (base,),
+        {**others, "total": False},
+        functools.partial(_annotate, like, dict(optional)),
+    )
+
+
+_TYPED_CONFIGURATIONS: Final[tuple[type, ...]] = (ZarrV3ConsolidatedMetadataEnvelopeJSON,)
+"""The configurations of extra fields that a field gives pydantic as the type of the member a definition claims with one: the package's own.
+
+pydantic also writes a document by the type it is given, and it does not
+read a TypedDict as the package does: it writes a key a TypedDict does
+not declare only when the type says what other keys hold, and it writes
+an integer held where the type says a number as a float. pydantic reads
+each type here, and each type it holds, as taking other keys when the
+package's reader does, and the tests hold each to that. None holds a
+number that is not also typed as an integer: check that of a type
+before adding it here. A configuration of the user's
+own is not given to pydantic, so a field whose scope claims a member
+with one writes the member as it was read, as any other member the
+document's type does not declare. A definition is told by its
+configuration alone, and by identity, so nothing of the user's is
+compared.
+"""
+
+
+def _claiming(document: type, extra_fields: Mapping[str, ExtraFieldDefinition[Any]]) -> type:
+    """`document`, the TypedDict of a v3 node document, with a member for each extra field in `extra_fields` whose configuration is one of `_TYPED_CONFIGURATIONS`: optional, and holding what the configuration declares. `document` itself when there is none."""
+    claimed = tuple(
+        (key, extra_fields[key].configuration)
+        for key in sorted(extra_fields)
+        if any(extra_fields[key].configuration is typed for typed in _TYPED_CONFIGURATIONS)
+    )
+    if len(claimed) == 0:
+        return document
+    return _with_members(document, claimed)
+
+
+@functools.lru_cache(maxsize=64)
+def _with_members(document: type, claimed: tuple[tuple[str, object], ...]) -> type:
+    """`document`, a TypedDict, with each key in `claimed` as an optional member of the type beside it.
+
+    The result is kept for each set of members, so two fields read in
+    scopes that give the document the same members share one type. A
+    model that also holds a field read in a scope that gives it others,
+    as `ZarrV3Context()` gives a group none, then names two types for the
+    document in its schema, not one for each field.
+    """
+    members = typeddict_keys(document).members
+    required = {key: annotation for key, (annotation, needed) in members.items() if needed}
+    optional = {key: annotation for key, (annotation, needed) in members.items() if not needed}
+    return _typed_dict(document, required, {**optional, **dict(claimed)})
+
+
+def _v3_array_document(context: ZarrV3Context) -> type:
+    """The type of a v3 array document as `context` reads it outside its declarations, as pydantic takes it."""
+    return _for_schema(_claiming(ZarrV3ArrayMetadataJSON, context.array_extra_fields))
+
+
+def _v3_group_document(context: ZarrV3Context) -> type:
+    """The type of a v3 group document as `context` reads it outside its declarations, as pydantic takes it."""
+    return _for_schema(_claiming(ZarrV3GroupMetadataJSON, context.group_extra_fields))
+
+
+def _v3_consolidated_document(context: ZarrV3Context) -> type:
+    """The type of a group's `consolidated_metadata` member with each document it lists typed as `context` reads it, so a field of it and a field of a node share the node's type."""
+    return _listing(_v3_array_document(context), _v3_group_document(context))
+
+
+@functools.lru_cache(maxsize=64)
+def _listing(array: type, group: type) -> type:
+    """`ZarrV3ConsolidatedMetadataJSON` with each document it lists typed as `array` or `group`, kept for each pair as `_with_members` keeps its result."""
+    listed = types.GenericAlias(Mapping, (str, array | group))
+    return _holding(ZarrV3ConsolidatedMetadataJSON, "metadata", listed)
+
+
+def _holding(document: type, key: str, held: object) -> type:
+    """`document`, a TypedDict, with `held` as the type of its member `key`."""
+    members = typeddict_keys(document).members
+    typed = {name: held if name == key else annotation for name, (annotation, _) in members.items()}
+    required = {name: annotation for name, annotation in typed.items() if members[name][1]}
+    optional = {name: annotation for name, annotation in typed.items() if not members[name][1]}
+    return _typed_dict(document, required, optional)
+
+
+_V3_ARRAY: Final = _v3_array_document(CORE_AND_EXTENSIONS_CONTEXT)
+"""The document type of `ZarrV3ArrayMetadataField`, which reads in `CORE_AND_EXTENSIONS_CONTEXT` when no scope is given."""
+_V3_GROUP: Final = _v3_group_document(CORE_AND_EXTENSIONS_CONTEXT)
+"""The document type of `ZarrV3GroupMetadataField`, which reads in `CORE_AND_EXTENSIONS_CONTEXT` when no scope is given."""
+_V3_CONSOLIDATED: Final = _v3_consolidated_document(CORE_AND_EXTENSIONS_CONTEXT)
+"""The document type of `ZarrV3ConsolidatedMetadataField`, which reads in `CORE_AND_EXTENSIONS_CONTEXT` when no scope is given."""
+_V2_ARRAY: Final = _for_schema(ZarrV2ArrayMetadataJSON)
+"""The document type of `ZarrV2ArrayMetadataField`."""
+_V2_GROUP: Final = _for_schema(ZarrV2GroupMetadataJSON)
+"""The document type of `ZarrV2GroupMetadataField`."""
+_V2_CONSOLIDATED: Final = _for_schema(
+    _holding(ZarrV2ConsolidatedMetadataJSON, "metadata", Mapping[str, JSONValue])
+)
+"""The document type of `ZarrV2ConsolidatedMetadataField`: `ZarrV2ConsolidatedMetadataJSON` with any JSON value for an entry of `metadata`, as the reader takes one. It reads the entries that name a node's files, and keeps every other."""
+
+
+def _document_type(cls: type[object], context: ZarrV3Context | ZarrV2Context) -> type:
+    """The type of the document a field of model class `cls` reads in `context`, a scope of its format. Raises `TypeError` for a class that is not a model class of `zarr_metadata.model`."""
+    if isinstance(context, ZarrV3Context):
+        build = _V3_DOCUMENTS.get(cls)
+        if build is not None:
+            return build(context)
+    elif cls in _V2_DOCUMENTS:
+        return _V2_DOCUMENTS[cls]
+    msg = f"InScope annotates a model class of zarr_metadata.model, got {cls!r}"
+    raise TypeError(msg)
+
+
 ZarrV3ArrayMetadataField = Annotated[
     InstanceOf[_model.ZarrV3ArrayMetadata],
     BeforeValidator(
@@ -330,9 +580,9 @@ ZarrV3ArrayMetadataField = Annotated[
             CORE_AND_EXTENSIONS_CONTEXT,
             CONTEXT_KEY,
         ),
-        json_schema_input_type=_ZarrV3ArrayMetadataSchema,
+        json_schema_input_type=_V3_ARRAY,
     ),
-    PlainSerializer(_model.ZarrV3ArrayMetadata.to_json, return_type=_ZarrV3ArrayMetadataSchema),
+    PlainSerializer(_model.ZarrV3ArrayMetadata.to_json, return_type=_V3_ARRAY),
 ]
 """Field type for a v3 array metadata document (`zarr.json` content)."""
 
@@ -346,9 +596,9 @@ ZarrV2ArrayMetadataField = Annotated[
             CORE_V2_CONTEXT,
             CONTEXT_KEY_V2,
         ),
-        json_schema_input_type=_ZarrV2ArrayMetadataSchema,
+        json_schema_input_type=_V2_ARRAY,
     ),
-    PlainSerializer(_model.ZarrV2ArrayMetadata.to_json, return_type=_ZarrV2ArrayMetadataSchema),
+    PlainSerializer(_model.ZarrV2ArrayMetadata.to_json, return_type=_V2_ARRAY),
 ]
 """Field type for a v2 array metadata document (merged `.zarray` + `.zattrs` form)."""
 
@@ -362,9 +612,9 @@ ZarrV3GroupMetadataField = Annotated[
             CORE_AND_EXTENSIONS_CONTEXT,
             CONTEXT_KEY,
         ),
-        json_schema_input_type=_ZarrV3GroupMetadataSchema,
+        json_schema_input_type=_V3_GROUP,
     ),
-    PlainSerializer(_model.ZarrV3GroupMetadata.to_json, return_type=_ZarrV3GroupMetadataSchema),
+    PlainSerializer(_model.ZarrV3GroupMetadata.to_json, return_type=_V3_GROUP),
 ]
 """Field type for a v3 group metadata document (`zarr.json` content)."""
 
@@ -378,9 +628,9 @@ ZarrV2GroupMetadataField = Annotated[
             CORE_V2_CONTEXT,
             CONTEXT_KEY_V2,
         ),
-        json_schema_input_type=_ZarrV2GroupMetadataSchema,
+        json_schema_input_type=_V2_GROUP,
     ),
-    PlainSerializer(_model.ZarrV2GroupMetadata.to_json, return_type=_ZarrV2GroupMetadataSchema),
+    PlainSerializer(_model.ZarrV2GroupMetadata.to_json, return_type=_V2_GROUP),
 ]
 """Field type for a v2 group metadata document (merged `.zgroup` + `.zattrs` form)."""
 
@@ -394,11 +644,11 @@ ZarrV3ConsolidatedMetadataField = Annotated[
             CORE_AND_EXTENSIONS_CONTEXT,
             CONTEXT_KEY,
         ),
-        json_schema_input_type=_ZarrV3ConsolidatedMetadataSchema,
+        json_schema_input_type=_V3_CONSOLIDATED,
     ),
     PlainSerializer(
         _model.ZarrV3ConsolidatedMetadata.to_json,
-        return_type=_ZarrV3ConsolidatedMetadataSchema,
+        return_type=_V3_CONSOLIDATED,
     ),
 ]
 """Field type for v3 inline consolidated metadata."""
@@ -413,31 +663,44 @@ ZarrV2ConsolidatedMetadataField = Annotated[
             CORE_V2_CONTEXT,
             CONTEXT_KEY_V2,
         ),
-        json_schema_input_type=_ZarrV2ConsolidatedMetadataSchema,
+        json_schema_input_type=_V2_CONSOLIDATED,
     ),
     PlainSerializer(
         _model.ZarrV2ConsolidatedMetadata.to_json,
-        return_type=_ZarrV2ConsolidatedMetadataSchema,
+        return_type=_V2_CONSOLIDATED,
     ),
 ]
 """Field type for a v2 `.zmetadata` document."""
 
-_FIELD_PARTS: Final[Mapping[type[Any], tuple[ZarrV3Context | ZarrV2Context, object]]] = (
-    MappingProxyType(
+_V3_DOCUMENTS: Final[Mapping[type[object], Callable[[ZarrV3Context], type]]] = (
+    types.MappingProxyType(
         {
-            _model.ZarrV3ArrayMetadata: (CORE_AND_EXTENSIONS_CONTEXT, _ZarrV3ArrayMetadataSchema),
-            _model.ZarrV2ArrayMetadata: (CORE_V2_CONTEXT, _ZarrV2ArrayMetadataSchema),
-            _model.ZarrV3GroupMetadata: (CORE_AND_EXTENSIONS_CONTEXT, _ZarrV3GroupMetadataSchema),
-            _model.ZarrV2GroupMetadata: (CORE_V2_CONTEXT, _ZarrV2GroupMetadataSchema),
-            _model.ZarrV3ConsolidatedMetadata: (
-                CORE_AND_EXTENSIONS_CONTEXT,
-                _ZarrV3ConsolidatedMetadataSchema,
-            ),
-            _model.ZarrV2ConsolidatedMetadata: (CORE_V2_CONTEXT, _ZarrV2ConsolidatedMetadataSchema),
+            _model.ZarrV3ArrayMetadata: _v3_array_document,
+            _model.ZarrV3GroupMetadata: _v3_group_document,
+            _model.ZarrV3ConsolidatedMetadata: _v3_consolidated_document,
         }
     )
 )
-"""For each model class, the default scope of its format and the pydantic schema of its document."""
+"""For each v3 model class, the type of its document as a scope reads it."""
+
+_V2_DOCUMENTS: Final[Mapping[type[object], type]] = types.MappingProxyType(
+    {
+        _model.ZarrV2ArrayMetadata: _V2_ARRAY,
+        _model.ZarrV2GroupMetadata: _V2_GROUP,
+        _model.ZarrV2ConsolidatedMetadata: _V2_CONSOLIDATED,
+    }
+)
+"""For each v2 model class, the type of its document as the reader takes it. A v2 scope claims no members of a document."""
+
+_DEFAULT_SCOPES: Final[Mapping[type[object], ZarrV3Context | ZarrV2Context]] = (
+    types.MappingProxyType(
+        {
+            **dict.fromkeys(_V3_DOCUMENTS, CORE_AND_EXTENSIONS_CONTEXT),
+            **dict.fromkeys(_V2_DOCUMENTS, CORE_V2_CONTEXT),
+        }
+    )
+)
+"""For each model class, the default scope of its format."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -467,15 +730,15 @@ class InScope:
         source: Any,  # noqa: ANN401 - pydantic passes the annotated class
         handler: GetCoreSchemaHandler,
     ) -> CoreSchema:
-        parts = _FIELD_PARTS.get(source)
-        if parts is None:
+        default = _DEFAULT_SCOPES.get(source)
+        if default is None:
             msg = f"InScope annotates a model class of zarr_metadata.model, got {source!r}"
             raise TypeError(msg)
-        default, schema = parts
         cls: type[Any] = source
-        document = handler.generate_schema(schema)
+        context = scoped(self.context, default)
+        document = handler.generate_schema(_document_type(cls, context))
         return core_schema.no_info_before_validator_function(
-            _read_in(cls, cls.from_json, cls.refined_in, scoped(self.context, default)),
+            _read_in(cls, cls.from_json, cls.refined_in, context),
             core_schema.is_instance_schema(cls),
             json_schema_input_schema=document,
             serialization=core_schema.plain_serializer_function_ser_schema(

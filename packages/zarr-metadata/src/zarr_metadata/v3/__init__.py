@@ -16,7 +16,7 @@ submodule, where a definition's configuration types and constants are.
 
 from typing import TYPE_CHECKING
 
-from zarr_metadata._common import ZarrV3NamedConfigJSON
+from zarr_metadata._common import ZarrV3ExtensionName, ZarrV3NamedConfigJSON
 from zarr_metadata._renamed import renamed_scope
 from zarr_metadata.v3._common import (
     ZARR_V3_NODE_TYPE,
@@ -124,6 +124,7 @@ __all__ = [
     "ZarrV3Context",
     "ZarrV3DeclarationJSON",
     "ZarrV3ExtensionField",
+    "ZarrV3ExtensionName",
     "ZarrV3NamedConfigJSON",
     "ZarrV3NodeType",
     "is_zarr_v3_node_type",

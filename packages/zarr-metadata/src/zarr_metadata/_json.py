@@ -136,6 +136,9 @@ class ValidationProblem:
     - `expected`: the values of a closed set, like zod's `values`, in the
       order the message lists them. For example the values of a `Literal`,
       of `node_type`, or of `zarr_format`.
+    - `pattern`: the regular expression a string does not match, with the
+      name pydantic uses. For example the expression of an extension
+      name, for a declaration whose name is not one.
 
     Neither field takes part in equality or the repr: two problems are
     equal when they have the same location, message and kind. Every

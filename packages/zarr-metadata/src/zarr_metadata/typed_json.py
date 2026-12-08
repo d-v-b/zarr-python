@@ -49,6 +49,11 @@ how its module writes annotations:
   JSON Schema counts them. A value outside the bounds is an `invalid_value`
   problem. Its message states what the type allows, and its `ctx` holds
   the bounds, as pydantic names them (`ge`, `min_length`).
+  A string type may also carry a regular expression it matches, written
+  with `Pattern`, which this module exports because annotated-types has
+  none: `Annotated[str, Pattern("^[a-z]+$")]`. A string it does not
+  match is an `invalid_value` problem, whose `ctx` holds the expression
+  as `pattern`.
   `Annotated` may also carry a note (a string or a `Doc`). Any other
   metadata raises `TypeError`, because `check` would not enforce a
   constraint it does not support.
@@ -93,11 +98,13 @@ evaluates its inherited annotations in its own module.
 from zarr_metadata._common import JSONValue
 from zarr_metadata._typed_json import (
     Loc,
+    Pattern,
     check,
 )
 
 __all__ = [
     "JSONValue",
     "Loc",
+    "Pattern",
     "check",
 ]

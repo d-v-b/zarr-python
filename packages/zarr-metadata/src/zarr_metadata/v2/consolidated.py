@@ -16,9 +16,12 @@ from zarr_metadata.v2.attributes import ZarrV2ZAttrsJSON
 from zarr_metadata.v2.group import ZarrV2ZGroupJSON
 
 
-class ZarrV2ConsolidatedMetadataJSON(TypedDict):
+class ZarrV2ConsolidatedMetadataJSON(TypedDict, closed=True):
     """
     `.zmetadata` file contents.
+
+    The document holds these two members and no other, which is why the
+    type is closed: the reader refuses any other key.
 
     The `metadata` map uses flat path keys (`"foo/bar/.zarray"`,
     `"foo/.zattrs"`, etc.) pointing to the JSON contents of the file at

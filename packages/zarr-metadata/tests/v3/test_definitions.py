@@ -1677,6 +1677,32 @@ def test_error_a_bad_name_is_a_problem_when_the_declaration_is_not_json_too() ->
     ]
 
 
+class _AnyCase(str):
+    """A string that equals another whatever the case of either, as the key of a case-insensitive mapping does."""
+
+    __slots__ = ()
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, str) and str.lower(self) == str.lower(other)
+
+    def __hash__(self) -> int:
+        return hash(str.lower(self))
+
+
+def test_a_name_is_checked_as_it_is_written_not_as_a_string_it_equals() -> None:
+    """A name is an extension name by its own characters. A string of a subclass may equal a string that it is not, and each is read as written: one that is not a name is refused where a name that equals it was read before, and one that is a name is read where a string that equals it was refused before."""
+    assert resolve("crc32c", CodecDefinition, CORE_CONTEXT)[1] == ()
+    shouted, problems = resolve(_AnyCase("CRC32C"), CodecDefinition, CORE_CONTEXT)
+    assert isinstance(shouted, RefusedDeclaration)
+    assert [(p.loc, p.kind) for p in problems] == [((), "invalid_value")]
+
+    assert len(resolve("BYTES", CodecDefinition, CORE_CONTEXT)[1]) == 1
+    assert len(resolve(_AnyCase("BYTES"), CodecDefinition, CORE_CONTEXT)[1]) == 1
+    quiet, problems = resolve(_AnyCase("bytes"), CodecDefinition, CORE_CONTEXT)
+    assert not isinstance(quiet, RefusedDeclaration)
+    assert problems == ()
+
+
 @pytest.mark.parametrize(
     ("envelope", "name_problem"),
     [({}, "missing_key"), ({"name": 3}, "invalid_type"), ({"name": None}, "invalid_type")],

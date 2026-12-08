@@ -49,8 +49,8 @@ class RegularChunkGridObject(TypedDict, closed=True):
     """The chunk grid's name, `"regular"`."""
     configuration: RegularChunkGridConfiguration
     """The chunk grid's parameters."""
-    must_understand: NotRequired[bool]
-    """Whether a reader that does not recognize this chunk grid must refuse the document.
+    must_understand: NotRequired[Literal[True]]
+    """Whether a reader that does not recognize this chunk grid must refuse the document: always `true`.
 
     Absent means `true`. The spec does not permit `false` for a chunk grid
     (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1580-L1581).
@@ -115,8 +115,8 @@ class RectilinearChunkGridObject(TypedDict, closed=True):
     """The chunk grid's name, `"rectilinear"`."""
     configuration: RectilinearChunkGridConfiguration
     """The chunk grid's parameters."""
-    must_understand: NotRequired[bool]
-    """Whether a reader that does not recognize this chunk grid must refuse the document.
+    must_understand: NotRequired[Literal[True]]
+    """Whether a reader that does not recognize this chunk grid must refuse the document: always `true`.
 
     Absent means `true`. The spec does not permit `false` for a chunk grid
     (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1580-L1581).

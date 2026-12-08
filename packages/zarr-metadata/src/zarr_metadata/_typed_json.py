@@ -12,7 +12,10 @@ small. Any other annotation has no parser. A number type may carry bounds,
 an integer type a step, and an array or a string bounds on its length, written
 with annotated-types as pydantic reads them, for example
 `Annotated[int, Interval(ge=0, le=9)]`, `Annotated[int, MultipleOf(4)]` or
-`Annotated[tuple[int, ...], MinLen(1)]`. A value outside the bounds is a
+`Annotated[tuple[int, ...], MinLen(1)]`. A string type may also carry a
+regular expression it matches, written with this package's `Pattern`,
+since annotated-types has none: `Annotated[str, Pattern("^[a-z]+$")]`. A
+value outside the bounds, or a string the expression does not match, is a
 problem. `constraints_of` lists the constraints the checker supports.
 
 A TypedDict is read as the typing spec defines it. This is not always
@@ -42,6 +45,7 @@ from __future__ import annotations
 import functools
 import math
 import operator
+import re
 import sys
 import types
 import typing
@@ -89,6 +93,7 @@ from zarr_metadata._json import (
     shown,
     with_input,
 )
+from zarr_metadata._pattern import Pattern, with_pattern
 
 if TYPE_CHECKING:
     from collections.abc import Sized
@@ -106,7 +111,7 @@ Parsed: TypeAlias = tuple[object, tuple[ValidationProblem, ...]]
 
 
 class UnreadConstraintError(TypeError):
-    """Raised for `Annotated` metadata the checker does not read, such as `MultipleOf`."""
+    """Raised for `Annotated` metadata the checker does not read, such as `Predicate`."""
 
 
 Parser: TypeAlias = Callable[[object, Loc], Parsed]
@@ -262,7 +267,9 @@ class TypedDictKeys:
     TypedDict is closed, `object` when it is open, and the `extra_items`
     type otherwise. `declared` is whether the TypedDict or a base set this
     explicitly, rather than by default. A TypedDict that sets nothing is
-    open.
+    open. `read_only` holds the keys declared `ReadOnly`, which the
+    checker does not read: it changes nothing about what a document may
+    hold.
     """
 
     members: Mapping[str, tuple[object, bool]]
@@ -281,6 +288,8 @@ class TypedDictKeys:
 
     It is said with `closed=` or `extra_items=`. A TypedDict that says nothing is open.
     """
+    read_only: frozenset[str] = frozenset()
+    """The keys it declares `ReadOnly`, its bases' included."""
 
     @property
     def required(self) -> frozenset[str]:
@@ -343,7 +352,8 @@ def typeddict_keys(typeddict: type) -> TypedDictKeys:
             required = key in required_at_runtime
         members[key] = (unqualified(hint), required)
     extra_items, declared = _openness(typeddict)
-    return TypedDictKeys(types.MappingProxyType(members), extra_items, declared)
+    read_only = frozenset(key for key, hint in hints.items() if "ReadOnly" in qualifiers(hint))
+    return TypedDictKeys(types.MappingProxyType(members), extra_items, declared, read_only)
 
 
 @functools.cache
@@ -974,11 +984,11 @@ _CONSTRAINTS: Final[Mapping[str, _Constraint]] = {
 }
 """The annotated-types constraints the checker reads, by the name pydantic uses, which is also the attribute of the marker that holds the bound."""
 
-_NAMES: Final = tuple(each.marker.__name__ for each in _CONSTRAINTS.values())
-"""The names of the markers the checker reads, in the order of `_CONSTRAINTS`."""
+_NAMES: Final = (*(each.marker.__name__ for each in _CONSTRAINTS.values()), Pattern.__name__)
+"""The names of the markers the checker reads: those of `_CONSTRAINTS`, in its order, and `Pattern`."""
 
 _MARKERS: Final = f"{', '.join(_NAMES[:-1])} and {_NAMES[-1]}"
-"""The markers the checker reads, as an error message lists them: "Gt, Ge, Lt, Le, MultipleOf, MinLen and MaxLen"."""
+"""The markers the checker reads, as an error message lists them: "Gt, Ge, Lt, Le, MultipleOf, MinLen, MaxLen and Pattern"."""
 
 _MEASURED: Final[Mapping[str, str]] = {
     "number": "a bound is on a number",
@@ -1013,7 +1023,8 @@ def constraints_of(metadata: Sequence[object]) -> dict[str, int | float]:
     is a multiple of, `MinLen` and `MaxLen`, which bound the length of an
     array or a string, and an `Interval` or a `Len`, which unpack to them, as pydantic
     reads them. A note (a string or a `Doc`) does not constrain the value
-    and is skipped. Anything else raises `TypeError`:
+    and is skipped, and so is a `Pattern`, which `patterns_of` reads.
+    Anything else raises `TypeError`:
 
     - a constraint the checker does not support, such as `Predicate` or
       pydantic's `Field`. Otherwise the type would declare a rule that the
@@ -1030,7 +1041,7 @@ def constraints_of(metadata: Sequence[object]) -> dict[str, int | float]:
     """
     said: dict[str, int | float] = {}
     for item in _unpacked(metadata):
-        if isinstance(item, (str, typing_extensions.Doc)):
+        if isinstance(item, (str, typing_extensions.Doc, Pattern)):
             continue
         name = next(
             (name for name, each in _CONSTRAINTS.items() if isinstance(item, each.marker)), None
@@ -1104,6 +1115,58 @@ def _constrainable(inner: object, said: Constraints) -> None:
         if any(shape not in _CONSTRAINTS[name].keywords for name in names):
             msg = f"{', '.join(names)}: {applies}, and {describe(inner)} is not one"
             raise TypeError(msg)
+
+
+def patterns_of(metadata: Sequence[object]) -> tuple[Pattern, ...]:
+    """Each `Pattern` in an `Annotated` type's metadata, in the order written. A string of the type matches every one, as it does in pydantic, so a type can narrow a type that already has a pattern."""
+    return tuple(item for item in _unpacked(metadata) if isinstance(item, Pattern))
+
+
+def _limits(inner: object, metadata: Sequence[object]) -> tuple[Constraints, tuple[Pattern, ...]]:
+    """The constraints and the patterns in `metadata`, the `Annotated` metadata of the type `inner`. Raises `TypeError` for metadata the checker does not read, and for a constraint or a pattern on a type it does not limit: a pattern is on a string."""
+    said = constraints_of(metadata)
+    _constrainable(inner, said)
+    patterns = patterns_of(metadata)
+    if len(patterns) != 0 and shape_of(inner) != "str":
+        msg = f"{patterns[0]!r}: a pattern is on a string, and {describe(inner)} is not one"
+        raise TypeError(msg)
+    return said, patterns
+
+
+def matching(parse: Parser, description: str, pattern: Pattern) -> Parser:
+    """Wrap `parse`, the parser of a string type, to also check that the string matches `pattern`: one `invalid_value` problem if it does not.
+
+    The message names what the pattern expects when the pattern says it,
+    for example 'expected lower-case letters, got "A"', and the expression
+    otherwise: 'expected a string that matches the pattern ^[a-z]+$, got
+    "A"'. The problem's `ctx` holds the expression as `pattern`, the name
+    pydantic uses. The pattern is checked only on a value of the type, as
+    a bound is: when `parse` reports no problem.
+    """
+    expected = (
+        f"{description} that matches the pattern {pattern.pattern}"
+        if pattern.expected is None
+        else pattern.expected
+    )
+    ctx: dict[str, JSONValue] = {"pattern": pattern.pattern}
+    search = re.compile(pattern.pattern).search
+    return functools.partial(_parse_matching, parse, search, f"expected {expected}", ctx)
+
+
+def _parse_matching(
+    parse: Parser,
+    search: Callable[[str], object],
+    expected: str,
+    ctx: Mapping[str, JSONValue],
+    value: object,
+    loc: Loc,
+) -> Parsed:
+    """The parser `matching` returns: `parse`, then `search`, which finds the pattern in a string that matches it."""
+    typed, found = parse(value, loc)
+    if len(found) != 0 or search(cast("str", typed)) is not None:
+        return typed, found
+    message = f"{expected}, got {shown(value)}"
+    return typed, (ValidationProblem(loc, message, "invalid_value", ctx=ctx),)
 
 
 def constrained(
@@ -1325,8 +1388,8 @@ def _object(typeddict: type, leaf: Leaf, building: _Building) -> Parser | None:
             return object_of(members, None)
         if keys.open:
             # Any JSON value is allowed. A note does not change that, and a
-            # bound cannot apply, but the metadata is still checked.
-            _constrainable(object, constraints_of(strip_annotation(keys.extra_items)[1]))
+            # bound or a pattern cannot apply, but the metadata is still checked.
+            _limits(object, strip_annotation(keys.extra_items)[1])
             return object_of(members, _JSON)
         extra = _compile(keys.extra_items, leaf, building)
         return None if extra is None else object_of(members, extra)
@@ -1358,12 +1421,15 @@ def _compile(annotation: object, leaf: Leaf, building: _Building) -> Parser | No
     parse = _compile_type(inner, leaf, building)
     if parse is None or len(metadata) == 0:
         return parse
-    said = constraints_of(metadata)
-    if len(said) == 0:
-        return parse
-    _constrainable(inner, said)
-    unit = "character" if shape_of(inner) == "str" else "element"
-    return constrained(parse, describe(inner), said, unit)
+    said, patterns = _limits(inner, metadata)
+    if len(said) != 0:
+        unit = "character" if shape_of(inner) == "str" else "element"
+        parse = constrained(parse, describe(inner), said, unit)
+    # A string outside its length bounds is reported once, by the bounds,
+    # and one that matches no pattern once, by the first it does not match.
+    for pattern in patterns:
+        parse = matching(parse, describe(inner), pattern)
+    return parse
 
 
 def _compile_type(inner: object, leaf: Leaf, building: _Building) -> Parser | None:
@@ -1540,7 +1606,7 @@ def _typeddicts_in(annotation: object, seen: frozenset[object]) -> tuple[type, .
 def _metadata_problem(inner: object, metadata: tuple[object, ...]) -> TypeError | None:
     """The error the checker raises for `metadata` on a member of type `inner`: a constraint it does not read, or a constraint on a type it does not limit; None when it reads the metadata, as it does a note."""
     try:
-        _constrainable(inner, constraints_of(metadata))
+        _limits(inner, metadata)
     except TypeError as error:
         return error
     return None
@@ -1633,7 +1699,7 @@ class Schemas:
 
         Each constraint becomes the matching JSON Schema keyword (`Ge(0)`
         becomes `minimum`, `MinLen(1)` becomes `minItems` on an array and
-        `minLength` on a string), and a `Doc`
+        `minLength` on a string, and a `Pattern` becomes `pattern`), and a `Doc`
         becomes the `description`. The schema keeps both the type's bounds
         and the bounds of its `NewType`, or of the fixed length of its
         tuple, because the checker applies both. When both set the same
@@ -1652,8 +1718,7 @@ class Schemas:
         ]
         if len(notes) != 0:
             schema = {**schema, "description": "\n\n".join(notes)}
-        said = constraints_of(metadata)
-        _constrainable(inner, said)
+        said, patterns = _limits(inner, metadata)
         shape = shape_of(inner)
         for name, bound in said.items():
             constraint = _CONSTRAINTS[name]
@@ -1661,6 +1726,8 @@ class Schemas:
             held = cast("int | float | None", schema.get(keyword))
             kept = bound if held is None else _STRICTER[constraint.slot](held, bound)
             schema = {**schema, keyword: kept}
+        for pattern in patterns:
+            schema = cast("JSONSchema", with_pattern(schema, pattern.pattern))
         return schema
 
     def object_of(self, typeddict: type) -> JSONSchema:
@@ -1804,8 +1871,8 @@ def json_schema(shape: type) -> JSONSchema:
     - A TypedDict becomes an object with its keys, its required keys, and
       what any other key may hold (nothing, for a closed TypedDict).
     - A constraint becomes the matching JSON Schema keyword: `Ge(0)`
-      becomes `minimum`, and `MinLen(1)` becomes `minItems` on an array
-      and `minLength` on a string.
+      becomes `minimum`, `MinLen(1)` becomes `minItems` on an array and
+      `minLength` on a string, and a `Pattern` becomes `pattern`.
     - A `Doc` becomes the `description`. Only a `Doc` produces a
       description; docstrings are for Python readers and are not used.
       This matches zod, which writes only what `.describe()` sets.
@@ -1838,6 +1905,7 @@ __all__ = [
     "Loc",
     "Parsed",
     "Parser",
+    "Pattern",
     "Qualifier",
     "SchemaLeaf",
     "Schemas",
@@ -1858,12 +1926,14 @@ __all__ = [
     "is_union",
     "json_schema",
     "mapping_of",
+    "matching",
     "no_leaf",
     "no_schema_leaf",
     "object_of",
     "one_of",
     "parser",
     "parser_for",
+    "patterns_of",
     "problem",
     "qualifiers",
     "sequence_of",
