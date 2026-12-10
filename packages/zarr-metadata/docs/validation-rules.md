@@ -105,6 +105,9 @@ what the package does.
 - Earlier versions of the spec required URIs.
 - Any other name is rejected before any definition is consulted.
 - So `""` and `"foo/bar"` are problems, not unknown extensions.
+- The rule is part of the type of a name, `ZarrV3ExtensionName`, which
+  carries the pattern. So `check`, the JSON Schemas and pydantic apply it
+  wherever a type holds a declaration.
 
 **`must_understand: false` is rejected at every extension point**,
 including codecs and storage transformers.
@@ -116,6 +119,8 @@ including codecs and storage transformers.
   a reader that skips a data type and reads wrong values.
 - On an unknown top-level member, `must_understand` keeps its meaning: a
   reader can skip that member.
+- The type of a declaration written as an object, `ZarrV3NamedConfigJSON`,
+  says so: its `must_understand` takes only `true`.
 
 **A v3 `regular` chunk grid's chunk lengths must be at least 1**, even
 along a dimension of length 0.

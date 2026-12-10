@@ -5,11 +5,10 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Final
 
-from zarr_metadata._common import EmptyConfiguration
+from zarr_metadata._common import EmptyConfiguration, ZarrV3ExtensionName, ZarrV3NamedConfigJSON
 from zarr_metadata._typed_json import Schemas, is_alias
 from zarr_metadata.definition._context import scoped
 from zarr_metadata.definition._definition import Definition, as_kind, declaration_kind
-from zarr_metadata.definition._envelope import EXTENSION_NAME_SCHEMA_PATTERN
 from zarr_metadata.v3._context import ZarrV3Context, ZarrV3Kind, is_v3_kind
 from zarr_metadata.v3._core import CORE_AND_EXTENSIONS_CONTEXT
 from zarr_metadata.v3._definition import (
@@ -114,7 +113,7 @@ def _declaration_schema(
         if static and isinstance(definition, CodecDefinition) and definition.size != "static":
             continue
         branches.extend(_read_by(definition, schemas))
-    branches.extend(_unclaimed(table))
+    branches.extend(_unclaimed(table, schemas))
     return {"anyOf": branches}
 
 
@@ -158,38 +157,33 @@ def _read_by(definition: Definition[Any], schemas: Schemas) -> list[JSONValue]:
     carried = isinstance(definition, DataTypeDefinition) and definition.name == RAW_BYTES_NAME
     name = written_name(definition)
     bare = carried or not definition.requires_configuration
-    envelope: JSONSchema = {
-        "type": "object",
-        "properties": {
-            "name": name,
-            "configuration": schemas.of(
-                EmptyConfiguration if carried else definition.configuration
-            ),
-            "must_understand": {"const": True},
-        },
-        "required": ["name"] if bare else ["name", "configuration"],
-        "additionalProperties": False,
-    }
+    configuration = schemas.of(EmptyConfiguration if carried else definition.configuration)
+    envelope = _envelope(schemas, name, configuration)
+    if not bare:
+        envelope["required"] = ["name", "configuration"]
     return [name, envelope] if bare else [envelope]
 
 
-def _unclaimed(table: Mapping[str, Definition[Any]]) -> list[JSONValue]:
+def _unclaimed(table: Mapping[str, Definition[Any]], schemas: Schemas) -> list[JSONValue]:
     """The schemas of the declarations that no definition in `table` claims: a name that none of them uses, either bare or with any configuration."""
     claimed: list[JSONValue] = [written_name(definition) for definition in table.values()]
-    name: JSONSchema = {"type": "string", "pattern": EXTENSION_NAME_SCHEMA_PATTERN}
+    name = schemas.of(ZarrV3ExtensionName)
     if len(claimed) != 0:
         name["not"] = {"anyOf": claimed}
-    envelope: JSONSchema = {
-        "type": "object",
-        "properties": {
-            "name": name,
-            "configuration": {"type": "object"},
-            "must_understand": {"const": True},
-        },
-        "required": ["name"],
-        "additionalProperties": False,
-    }
-    return [name, envelope]
+    return [name, _envelope(schemas, name, None)]
+
+
+def _envelope(schemas: Schemas, name: JSONSchema, configuration: JSONSchema | None) -> JSONSchema:
+    """The schema of a declaration written as an object, as its TypedDict, `ZarrV3NamedConfigJSON`, declares it, holding `name` as its name and, when one is given, `configuration` as its configuration.
+
+    The TypedDict says the rest: which members the object may hold, which
+    it requires, and what `must_understand` may be.
+    """
+    envelope = schemas.object_of(ZarrV3NamedConfigJSON)
+    properties: dict[str, JSONValue] = {**_member_object(envelope, "properties"), "name": name}
+    if configuration is not None:
+        properties["configuration"] = configuration
+    return {**envelope, "properties": properties}
 
 
 def node_metadata_json_schema_v3(*, context: ZarrV3Context | None = None) -> JSONSchema:

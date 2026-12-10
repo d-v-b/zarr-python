@@ -80,12 +80,12 @@ class BloscCodecObject(TypedDict, closed=True):
     """The codec's name, `"blosc"`."""
     configuration: BloscCodecConfiguration
     """The codec's parameters."""
-    must_understand: NotRequired[bool]
-    """Whether a reader that does not recognize this codec must refuse the document.
+    must_understand: NotRequired[Literal[True]]
+    """Whether a reader that does not recognize this codec must refuse the document: always `true`.
 
     Absent means `true`. The spec permits `false` for a codec
     (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1571-L1581),
-    though `resolve` reports a `false` as a problem at every extension point.
+    but the readers refuse a `false` at every extension point, so the type does not take one.
     """
 
 
@@ -155,12 +155,12 @@ class BytesCodecObject(TypedDict, closed=True):
 
     May be absent when no parameter is set.
     """
-    must_understand: NotRequired[bool]
-    """Whether a reader that does not recognize this codec must refuse the document.
+    must_understand: NotRequired[Literal[True]]
+    """Whether a reader that does not recognize this codec must refuse the document: always `true`.
 
     Absent means `true`. The spec permits `false` for a codec
     (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1571-L1581),
-    though `resolve` reports a `false` as a problem at every extension point.
+    but the readers refuse a `false` at every extension point, so the type does not take one.
     """
 
 
@@ -281,12 +281,12 @@ class CastValueCodecObject(TypedDict, closed=True):
     """The codec's name, `"cast_value"`."""
     configuration: CastValueCodecConfiguration
     """The codec's parameters."""
-    must_understand: NotRequired[bool]
-    """Whether a reader that does not recognize this codec must refuse the document.
+    must_understand: NotRequired[Literal[True]]
+    """Whether a reader that does not recognize this codec must refuse the document: always `true`.
 
     Absent means `true`. The spec permits `false` for a codec
     (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1571-L1581),
-    though `resolve` reports a `false` as a problem at every extension point.
+    but the readers refuse a `false` at every extension point, so the type does not take one.
     """
 
 
@@ -324,12 +324,12 @@ class Crc32cCodecObject(TypedDict, closed=True):
 
     Absent, or an empty mapping.
     """
-    must_understand: NotRequired[bool]
-    """Whether a reader that does not recognize this codec must refuse the document.
+    must_understand: NotRequired[Literal[True]]
+    """Whether a reader that does not recognize this codec must refuse the document: always `true`.
 
     Absent means `true`. The spec permits `false` for a codec
     (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1571-L1581),
-    though `resolve` reports a `false` as a problem at every extension point.
+    but the readers refuse a `false` at every extension point, so the type does not take one.
     """
 
 
@@ -381,12 +381,12 @@ class GzipCodecObject(TypedDict, closed=True):
     """The codec's name, `"gzip"`."""
     configuration: GzipCodecConfiguration
     """The codec's parameters."""
-    must_understand: NotRequired[bool]
-    """Whether a reader that does not recognize this codec must refuse the document.
+    must_understand: NotRequired[Literal[True]]
+    """Whether a reader that does not recognize this codec must refuse the document: always `true`.
 
     Absent means `true`. The spec permits `false` for a codec
     (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1571-L1581),
-    though `resolve` reports a `false` as a problem at every extension point.
+    but the readers refuse a `false` at every extension point, so the type does not take one.
     """
 
 
@@ -451,12 +451,12 @@ class ScaleOffsetCodecObject(TypedDict, closed=True):
     May be absent when neither `offset` nor `scale` is set, which makes the
     codec a no-op.
     """
-    must_understand: NotRequired[bool]
-    """Whether a reader that does not recognize this codec must refuse the document.
+    must_understand: NotRequired[Literal[True]]
+    """Whether a reader that does not recognize this codec must refuse the document: always `true`.
 
     Absent means `true`. The spec permits `false` for a codec
     (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1571-L1581),
-    though `resolve` reports a `false` as a problem at every extension point.
+    but the readers refuse a `false` at every extension point, so the type does not take one.
     """
 
 
@@ -536,12 +536,12 @@ class ShardingIndexedCodecObject(TypedDict, closed=True):
     """The codec's name, `"sharding_indexed"`."""
     configuration: ShardingIndexedCodecConfiguration
     """The codec's parameters."""
-    must_understand: NotRequired[bool]
-    """Whether a reader that does not recognize this codec must refuse the document.
+    must_understand: NotRequired[Literal[True]]
+    """Whether a reader that does not recognize this codec must refuse the document: always `true`.
 
     Absent means `true`. The spec permits `false` for a codec
     (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1571-L1581),
-    though `resolve` reports a `false` as a problem at every extension point.
+    but the readers refuse a `false` at every extension point, so the type does not take one.
     """
 
 
@@ -589,12 +589,12 @@ class TransposeCodecObject(TypedDict, closed=True):
     """The codec's name, `"transpose"`."""
     configuration: TransposeCodecConfiguration
     """The codec's parameters."""
-    must_understand: NotRequired[bool]
-    """Whether a reader that does not recognize this codec must refuse the document.
+    must_understand: NotRequired[Literal[True]]
+    """Whether a reader that does not recognize this codec must refuse the document: always `true`.
 
     Absent means `true`. The spec permits `false` for a codec
     (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1571-L1581),
-    though `resolve` reports a `false` as a problem at every extension point.
+    but the readers refuse a `false` at every extension point, so the type does not take one.
     """
 
 
@@ -627,12 +627,12 @@ class VlenBytesCodecObject(TypedDict, closed=True):
 
     Absent, or an empty mapping.
     """
-    must_understand: NotRequired[bool]
-    """Whether a reader that does not recognize this codec must refuse the document.
+    must_understand: NotRequired[Literal[True]]
+    """Whether a reader that does not recognize this codec must refuse the document: always `true`.
 
     Absent means `true`. The spec permits `false` for a codec
     (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1571-L1581),
-    though `resolve` reports a `false` as a problem at every extension point.
+    but the readers refuse a `false` at every extension point, so the type does not take one.
     """
 
 
@@ -659,12 +659,12 @@ class VlenUtf8CodecObject(TypedDict, closed=True):
 
     Absent, or an empty mapping.
     """
-    must_understand: NotRequired[bool]
-    """Whether a reader that does not recognize this codec must refuse the document.
+    must_understand: NotRequired[Literal[True]]
+    """Whether a reader that does not recognize this codec must refuse the document: always `true`.
 
     Absent means `true`. The spec permits `false` for a codec
     (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1571-L1581),
-    though `resolve` reports a `false` as a problem at every extension point.
+    but the readers refuse a `false` at every extension point, so the type does not take one.
     """
 
 
@@ -717,12 +717,12 @@ class ZstdCodecObject(TypedDict, closed=True):
     """The codec's name, `"zstd"`."""
     configuration: ZstdCodecConfiguration
     """The codec's parameters."""
-    must_understand: NotRequired[bool]
-    """Whether a reader that does not recognize this codec must refuse the document.
+    must_understand: NotRequired[Literal[True]]
+    """Whether a reader that does not recognize this codec must refuse the document: always `true`.
 
     Absent means `true`. The spec permits `false` for a codec
     (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1571-L1581),
-    though `resolve` reports a `false` as a problem at every extension point.
+    but the readers refuse a `false` at every extension point, so the type does not take one.
     """
 
 

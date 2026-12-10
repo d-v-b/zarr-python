@@ -70,6 +70,7 @@ from zarr_metadata.v3 import (
     ZARR_V3_NODE_TYPE,
     ZarrV3DeclarationJSON,
     ZarrV3ExtensionField,
+    ZarrV3ExtensionName,
     ZarrV3NamedConfigJSON,
     ZarrV3NodeType,
 )
@@ -451,6 +452,7 @@ __all__ = [
     "ZarrV3ConsolidatedMetadataJSON",
     "ZarrV3DeclarationJSON",
     "ZarrV3ExtensionField",
+    "ZarrV3ExtensionName",
     "ZarrV3GroupMetadata",
     "ZarrV3GroupMetadataJSON",
     "ZarrV3GroupMetadataStoreKey",

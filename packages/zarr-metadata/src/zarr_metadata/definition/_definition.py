@@ -353,7 +353,7 @@ class Definition(Generic[C]):
     @classmethod
     def _envelope_problems(cls, value: object, loc: Loc = ()) -> Problems:
         """Every reason `value`, a declaration at `loc`, is not a valid envelope for a declaration of this kind in this format, located in the declaration. The contents of the configuration are not checked. Depth is counted from the root, where `loc` places the declaration."""
-        return envelope_problems(value, loc, allow_must_understand_false=False)
+        return envelope_problems(value, loc)
 
     @classmethod
     def _envelope_json(cls, name: str, configuration: Mapping[str, JSONValue]) -> JSONValue:

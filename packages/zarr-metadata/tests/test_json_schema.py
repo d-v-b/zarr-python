@@ -10,6 +10,7 @@ constraints that only a rule checks.
 from __future__ import annotations
 
 import json
+import re
 import types
 from collections.abc import Callable, Mapping
 from typing import Annotated, Any, Literal, NewType, NotRequired, cast
@@ -19,6 +20,7 @@ from annotated_types import Ge, Gt, Interval, Le, Len, Lt, MaxLen, MinLen, Multi
 from hypothesis import HealthCheck, event, given, settings
 from hypothesis import strategies as st
 from jsonschema import Draft202012Validator
+from pydantic import TypeAdapter, ValidationError
 from typing_extensions import Doc, TypeAliasType, TypedDict
 
 from tests.v3.test_every_definition import CASES, KINDS
@@ -33,8 +35,9 @@ from zarr_metadata.json_schema import (
     node_metadata_json_schema_v3,
 )
 from zarr_metadata.model import read_node_metadata_v3
-from zarr_metadata.typed_json import JSONValue, check
+from zarr_metadata.typed_json import JSONValue, Pattern, check
 from zarr_metadata.v2.definition import CORE_V2_CONTEXT
+from zarr_metadata.v3 import ZarrV3DeclarationJSON
 from zarr_metadata.v3.codec.gzip import GzipCodecConfiguration
 from zarr_metadata.v3.definition import (
     CORE_AND_EXTENSIONS_CONTEXT,
@@ -61,6 +64,7 @@ Level = TypeAliasType("Level", Annotated[int, Interval(ge=0, le=9)])
 Tree = TypeAliasType("Tree", "int | tuple[Tree, ...]")
 Name = NewType("Name", str)
 Count = _new_type("Count", Annotated[int, Ge(0)])
+Word = _new_type("Word", Annotated[str, Pattern("^[a-z]+$")])
 
 
 class Inner(TypedDict, closed=True):
@@ -204,6 +208,33 @@ SHAPES: list[tuple[str, type, dict[str, Any]]] = [
                 "maxItems": 3,
             }
         ),
+    ),
+    (
+        "a-pattern",
+        _holding(Annotated[str, Pattern("^[a-z]+$", "lower-case letters")]),
+        _held({"type": "string", "pattern": "^[a-z]+$"}),
+    ),
+    (
+        "a-pattern-and-a-length",
+        _holding(Annotated[str, MinLen(1), Pattern("^a")]),
+        _held({"type": "string", "minLength": 1, "pattern": "^a"}),
+    ),
+    # A string must match its type's pattern and its `NewType`'s pattern. A
+    # schema takes one `pattern`, so the second is held beside the first.
+    (
+        "a-pattern-on-a-patterned-newtype",
+        _holding(_annotated[Word, Pattern("^a")]),
+        _held({"allOf": [{"type": "string", "pattern": "^[a-z]+$"}, {"pattern": "^a"}]}),
+    ),
+    (
+        "two-patterns",
+        _holding(Annotated[str, Pattern("^a"), Pattern("b$")]),
+        _held({"allOf": [{"type": "string", "pattern": "^a"}, {"pattern": "b$"}]}),
+    ),
+    (
+        "the-same-pattern-on-a-patterned-newtype",
+        _holding(_annotated[Word, Pattern("^[a-z]+$")]),
+        _held({"type": "string", "pattern": "^[a-z]+$"}),
     ),
     # Metadata that is not a `Doc` adds nothing to the schema.
     ("note", _holding(Annotated[str, "a note"]), _held({"type": "string"})),
@@ -1074,4 +1105,107 @@ def test_the_schema_names_an_extension_as_the_reader_does(name: str) -> None:
             "urn:acme:%C3%BC",
         )
         or name == "r16"
+    )
+
+
+_PATTERNS = ["^[a-z]+$", "b", r"^[a-z][a-z0-9_.-]+(?![\s\S])", "^a|b$", "[0-9]{2}", "^$"]
+
+
+@given(
+    patterns=st.lists(st.sampled_from(_PATTERNS), min_size=1, max_size=2),
+    text=st.text(alphabet="abAB09_.-\n ", max_size=5),
+)
+def test_the_checker_its_schema_and_pydantic_agree_on_a_pattern(
+    patterns: list[str], text: str
+) -> None:
+    """A string matches a `Pattern` when Python's `re` finds the expression in it, and a type with two patterns when it matches both. `check`, the JSON Schema written for the type, and a pydantic `TypeAdapter` over the type all decide it that way, so a string type that holds a pattern means the same to each."""
+    holder = _holding(_annotated[(str, *map(Pattern, patterns))])
+    expected = all(re.search(pattern, text) is not None for pattern in patterns)
+    value = {"value": text}
+    assert (len(check(value, holder)[1]) == 0) is expected
+    assert Draft202012Validator(json_schema(holder)).is_valid(value) is expected
+    adapter = TypeAdapter(holder)
+    assert Draft202012Validator(adapter.json_schema()).is_valid(value) is expected
+    if expected:
+        assert adapter.validate_python(value) == value
+    else:
+        with pytest.raises(ValidationError) as raised:
+            adapter.validate_python(value)
+        assert [each["type"] for each in raised.value.errors()] == ["string_pattern_mismatch"]
+
+
+@pytest.mark.parametrize(
+    ("annotation", "schema"),
+    [
+        (Annotated[str, Pattern("^a")], {"type": "string", "pattern": "^a"}),
+        (
+            Annotated[str, Pattern("^a"), Pattern("b$")],
+            {"allOf": [{"type": "string", "pattern": "^a"}, {"pattern": "b$"}]},
+        ),
+        (Annotated[str, Pattern("^a"), Pattern("^a")], {"type": "string", "pattern": "^a"}),
+    ],
+    ids=["one", "two", "the-same-twice"],
+)
+def test_pydantic_writes_a_pattern_into_its_json_schema(
+    annotation: object, schema: dict[str, object]
+) -> None:
+    """pydantic's JSON Schema of a string type holds each `Pattern` the type carries, as the package's own schema of the type does: one as `pattern`, a second beside the first, and one written twice once."""
+    assert TypeAdapter(annotation).json_schema() == schema
+
+
+def test_error_pydantic_reads_a_pattern_on_what_is_not_a_string() -> None:
+    """pydantic refuses a `Pattern` on a type that is not a string when it builds the type's schema, as the checker does when it reads the type, so no value of the type reaches the regular expression."""
+    with pytest.raises(TypeError, match="a pattern is on a string, and a string or null is not"):
+        TypeAdapter(_annotated[str | None, Pattern("^a")])
+
+
+class _HoldsADeclaration(TypedDict, closed=True):
+    value: ZarrV3DeclarationJSON
+
+
+@pytest.mark.parametrize(
+    ("declaration", "accepted"),
+    [
+        ("acme", True),
+        ({"name": "acme"}, True),
+        ({"name": "acme", "configuration": {}}, True),
+        ({"name": "acme", "configuration": {"level": [1, None]}}, True),
+        ({"name": "acme", "must_understand": True}, True),
+        ({"name": "https://example.com/acme"}, True),
+        ("Acme", False),
+        ("acme\n", False),
+        ("", False),
+        ({"name": "Acme"}, False),
+        ({"name": 5}, False),
+        ({}, False),
+        ({"name": "acme", "must_understand": False}, False),
+        ({"name": "acme", "must_understand": 1}, False),
+        ({"name": "acme", "must_understand": "true"}, False),
+        ({"name": "acme", "must_understand": None}, False),
+        ({"name": "acme", "configuration": None}, False),
+        ({"name": "acme", "configuration": []}, False),
+        ({"name": "acme", "extra": 1}, False),
+        (5, False),
+        (None, False),
+        (["acme"], False),
+    ],
+)
+def test_a_declaration_s_type_says_what_the_reader_accepts(
+    declaration: JSONValue, accepted: bool
+) -> None:
+    """`ZarrV3DeclarationJSON` says everything a reader checks of a declaration that no definition claims: an extension name, or an object with a `name` that is one, an object `configuration`, a `must_understand` of `true`, and no other member. So the reader, `check` over the type, the JSON Schema of the type, the JSON Schema of the declaration, and pydantic's JSON Schema of the type all accept the same declarations."""
+    empty = ZarrV3Context()
+    value = {"value": declaration}
+    assert (len(resolve(declaration, CodecDefinition, empty)[1]) == 0) is accepted
+    assert (len(check(value, _HoldsADeclaration)[1]) == 0) is accepted
+    assert Draft202012Validator(json_schema(_HoldsADeclaration)).is_valid(value) is accepted
+    assert (
+        Draft202012Validator(declaration_json_schema_v3(CodecDefinition, context=empty)).is_valid(
+            declaration
+        )
+        is accepted
+    )
+    assert (
+        Draft202012Validator(TypeAdapter(_HoldsADeclaration).json_schema()).is_valid(value)
+        is accepted
     )
