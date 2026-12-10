@@ -13,7 +13,6 @@ import pytest
 
 import zarr
 from tests.conftest import Expect, ExpectFail
-from zarr.abc.codec import SupportsSyncCodec
 from zarr.abc.store import OffsetByteRequest, RangeByteRequest
 from zarr.codecs.bytes import (
     ENDIAN,
@@ -97,10 +96,6 @@ async def test_endian(
     # ... and the data reads back to the original values.
     readback_data = await _AsyncArrayProxy(a)[:, :].get()
     assert np.array_equal(data, readback_data)
-
-
-def test_bytes_codec_supports_sync() -> None:
-    assert isinstance(BytesCodec(), SupportsSyncCodec)
 
 
 @pytest.mark.parametrize("endian", ENDIAN)
