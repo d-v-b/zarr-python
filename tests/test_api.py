@@ -49,6 +49,11 @@ from zarr.api.synchronous import (
 )
 from zarr.core.array_spec import ArrayConfig
 from zarr.core.buffer import NDArrayLike, default_buffer_prototype
+from zarr.core.metadata.v3 import (
+    RectilinearChunkGridMetadata,
+    RectilinearChunksDisabledError,
+    RegularChunkGridMetadata,
+)
 from zarr.core.sync import sync
 from zarr.errors import (
     ArrayNotFoundError,
@@ -632,6 +637,100 @@ def test_open_like_zarr_format(source_format: ZarrFormat, target_format: ZarrFor
     assert set(store._store_dict) & {"existing/zarr.json", "existing/.zarray"} == {
         "existing/zarr.json" if opened.metadata.zarr_format == 3 else "existing/.zarray"
     }
+
+
+class _NestedChunksArray(np.ndarray):  # type: ignore[type-arg]
+    """A NumPy array with dask-style nested `chunks`: the chunk sizes along each axis."""
+
+    chunks: tuple[tuple[int | float, ...], ...]
+
+
+def _nested_chunks_array(
+    shape: tuple[int, ...], chunks: tuple[tuple[int | float, ...], ...]
+) -> _NestedChunksArray:
+    a = np.arange(np.prod(shape), dtype="int32").reshape(shape).view(_NestedChunksArray)
+    a.chunks = chunks
+    return a
+
+
+def _like_kwargs(func: Callable[..., AnyArray]) -> dict[str, Any]:
+    """The keyword arguments `func` needs to create an array like a NumPy array."""
+    if func is zarr.open_like:
+        return {"store": {}, "path": "a"}
+    if func is zarr.full_like:
+        return {"fill_value": 1}
+    return {}
+
+
+@pytest.mark.parametrize(
+    "func",
+    [zarr.empty_like, zarr.zeros_like, zarr.ones_like, zarr.full_like, zarr.open_like, zarr.array],
+)
+@pytest.mark.parametrize(
+    ("shape", "dask_chunks", "expected"),
+    [
+        ((10, 3), ((5, 5), (3,)), RegularChunkGridMetadata(chunk_shape=(5, 3))),
+        ((11, 3), ((5, 5, 1), (3,)), RegularChunkGridMetadata(chunk_shape=(5, 3))),
+        ((0, 3), ((0,), (3,)), RegularChunkGridMetadata(chunk_shape=(1, 3))),
+        ((10,), ((5, 0, 5),), RegularChunkGridMetadata(chunk_shape=(5,))),
+        ((), (), RegularChunkGridMetadata(chunk_shape=())),
+        ((10, 4), ((3, 7), (2, 2)), RectilinearChunkGridMetadata(chunk_shapes=((3, 7), 2))),
+        ((10, 0), ((3, 7), (0,)), RectilinearChunkGridMetadata(chunk_shapes=((3, 7), 1))),
+        ((10,), ((5, 4, 1),), RectilinearChunkGridMetadata(chunk_shapes=((5, 4, 1),))),
+    ],
+)
+def test_like_dask_chunks(
+    func: Callable[..., AnyArray],
+    shape: tuple[int, ...],
+    dask_chunks: tuple[tuple[int, ...], ...],
+    expected: RegularChunkGridMetadata | RectilinearChunkGridMetadata,
+) -> None:
+    """
+    An array created from or like an array with dask-style nested chunks gets a regular chunk
+    grid, with the default config, when every axis is regular in dask's sense: all chunks one
+    size except a smaller last one. Zero-length chunks are dropped and an empty axis gets a
+    chunk size of 1, whether or not rectilinear chunks are enabled. Other axes keep their chunk
+    sizes, which declares a rectilinear grid.
+    """
+    source = _nested_chunks_array(shape, dask_chunks)
+    rectilinear = isinstance(expected, RectilinearChunkGridMetadata)
+    for flag in [True] if rectilinear else [False, True]:
+        with zarr.config.set({"array.rectilinear_chunks": flag}):
+            new = func(source, **_like_kwargs(func))
+            assert new.metadata.chunk_grid == expected
+            assert new.shape == shape
+            if func is zarr.array:
+                assert_array_equal(new[...], source)
+
+
+@pytest.mark.parametrize(
+    "func", [zarr.empty_like, zarr.zeros_like, zarr.ones_like, zarr.full_like, zarr.open_like]
+)
+@pytest.mark.parametrize(
+    "dask_chunks",
+    [((float("nan"), float("nan")), (float("nan"),)), ((5, 5), (float("nan"),))],
+)
+def test_like_dask_chunks_unknown_sizes(
+    func: Callable[..., AnyArray], dask_chunks: tuple[tuple[float, ...], ...]
+) -> None:
+    """
+    No chunking is copied from an array with an unknown (NaN) chunk size on any axis, as
+    dask arrays can have, so an array like it given only a shape gets the default chunking.
+    """
+    source = _nested_chunks_array((10, 3), dask_chunks)
+    new = func(source, shape=(6, 3), **_like_kwargs(func))
+    default = zarr.create_array({}, shape=(6, 3), dtype="int32")
+    assert new.metadata.chunk_grid == default.metadata.chunk_grid
+
+
+def test_like_dask_chunks_irregular_rectilinear_disabled() -> None:
+    """Irregular dask chunks declare a rectilinear grid, which needs the rectilinear flag."""
+    source = _nested_chunks_array((10,), ((3, 7),))
+    with (
+        zarr.config.set({"array.rectilinear_chunks": False}),
+        pytest.raises(RectilinearChunksDisabledError),
+    ):
+        zarr.zeros_like(source)
 
 
 async def _read_all(store: Store) -> dict[str, bytes]:
