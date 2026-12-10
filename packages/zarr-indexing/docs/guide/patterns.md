@@ -135,7 +135,7 @@ the offset is where cell 0 reads (row 5):
     }
     ```
 
-**`image[mask]`** — query. A mask is its nonzero coordinates: two
+**`image[mask]`** — query. A mask is its nonzero positions: two
 correlated index arrays over one flat axis, entry `i` of each pairing into
 one cell:
 

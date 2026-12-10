@@ -16,6 +16,11 @@ Note
 This module provides the positional boundary used by `LazyArray`, independently
 of Zarr's own array indexers. Direct `IndexTransform` indexing continues to use
 literal coordinates.
+
+A boolean mask means the same thing in both dialects. Its shape must equal the
+shape of the axes it covers, and its entries line up with their cells: entry 0
+is the first cell of an axis, whatever coordinate the domain gives that cell.
+`masks_to_coordinates` applies that rule for direct transforms.
 """
 
 from __future__ import annotations
@@ -24,6 +29,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 
+from zarr_indexing._affine import checked_affine
 from zarr_indexing._selector import as_scalar_index, is_bool_scalar, require_index
 
 if TYPE_CHECKING:
@@ -192,6 +198,82 @@ def validate_advanced_selection(
             )
 
 
+def _mask_coordinates(
+    mask: np.ndarray[Any, np.dtype[np.bool_]], origin: tuple[int, ...]
+) -> list[np.ndarray[Any, np.dtype[np.intp]]]:
+    """The literal coordinates of a mask's True entries, one array per mask axis.
+
+    `origin` is the `inclusive_min` of the axes the mask covers: the coordinates
+    of the cell that the mask's first entry selects.
+    """
+    return [
+        checked_affine(lo, 1, positions)
+        for lo, positions in zip(origin, np.nonzero(mask), strict=True)
+    ]
+
+
+def masks_to_coordinates(
+    selection: Any,
+    domain: IndexDomain,
+    mode: Literal["orthogonal", "vectorized"],
+) -> tuple[Any, ...]:
+    """Validate a literal selection and replace its masks with coordinate arrays.
+
+    Entry `i` of a boolean mask selects the coordinate `inclusive_min + i` of
+    the axis it covers. An `n`-dimensional mask becomes `n` coordinate arrays,
+    one per axis. Every other entry already holds literal coordinates and keeps
+    them; lists and tuples of integers become arrays.
+
+    Parameters
+    ----------
+    selection
+        An orthogonal or vectorized selection in literal domain coordinates.
+    domain
+        The domain being indexed.
+    mode
+        `"orthogonal"` or `"vectorized"`; controls how many axes a mask covers.
+
+    Returns
+    -------
+    tuple[Any, ...]
+        The selection without boolean masks, lists or tuples.
+
+    Raises
+    ------
+    IndexError
+        If a boolean scalar is used as an index, a boolean mask does not match
+        the shape of the axes it covers, an array is neither integer nor
+        boolean, or too many indices are supplied.
+    OverflowError
+        If a masked coordinate does not fit `np.intp`.
+    ValueError
+        If a vectorized selection holds a zero-dimensional boolean array.
+
+    Examples
+    --------
+    >>> from zarr_indexing.domain import IndexDomain
+    >>> domain = IndexDomain(inclusive_min=(2,), exclusive_max=(6,))
+    >>> (coordinates,) = masks_to_coordinates([False, False, True, True], domain, "orthogonal")
+    >>> coordinates.tolist()
+    [4, 5]
+    """
+    # Convert lists once, up front: every later step asks for the array again.
+    entries: list[Any] = []
+    for sel in selection if isinstance(selection, tuple) else (selection,):
+        arr = _as_index_array(sel)
+        entries.append(sel if arr is None else arr)
+    validate_advanced_selection(tuple(entries), domain, mode)
+
+    result: list[Any] = []
+    axes = _expanded_axis_walk(tuple(entries), domain.ndim, mode)
+    for sel, axis in zip(entries, axes, strict=True):
+        if isinstance(sel, np.ndarray) and sel.dtype == np.bool_:
+            result.extend(_mask_coordinates(sel, domain.inclusive_min[axis : axis + sel.ndim]))
+        else:
+            result.append(sel)
+    return tuple(result)
+
+
 def split_scalar_axes(
     selection: Any,
     domain: IndexDomain,
@@ -298,6 +380,8 @@ def normalize_positional_selection(
         If a boolean scalar is used as an index, a boolean mask does not match
         the shape of the axes it covers, an index is out of bounds, or too many
         indices are supplied.
+    OverflowError
+        If a masked coordinate does not fit `np.intp`.
     """
     entries = selection if isinstance(selection, tuple) else (selection,)
     shape = domain.shape
@@ -351,8 +435,7 @@ def normalize_positional_selection(
                     f"boolean index has shape {arr.shape} but the axes it "
                     f"covers have shape {tuple(expected)}"
                 )
-            for offset, positions in enumerate(np.nonzero(arr)):
-                result.append(positions.astype(np.intp) + origin[axis + offset])
+            result.extend(_mask_coordinates(arr, origin[axis : axis + n_axes]))
             axis += n_axes
             continue
 
