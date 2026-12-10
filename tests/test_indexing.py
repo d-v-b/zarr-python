@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import itertools
+import re
 import warnings
 from collections import Counter
 from dataclasses import asdict
@@ -2654,6 +2655,11 @@ def test_zero_sized_chunks(store: StorePath, shape: list[int]) -> None:
         pytest.param(
             "oindex", (np.array([3, 1, 2]), np.array([0, 2])), (3, 2, 1), id="oindex-extra-axis"
         ),
+        # Each chunk's (1, 1, 1) piece broadcasts, so the chunked path used to
+        # accept this value while the sharded path rejected it.
+        pytest.param(
+            "oindex", (np.array([3, 1]), np.array([0, 2])), (2, 2, 1), id="oindex-trailing-axis"
+        ),
     ],
 )
 def test_set_selection_rejects_value_with_wrong_rank(
@@ -2664,26 +2670,22 @@ def test_set_selection_rejects_value_with_wrong_rank(
     shards: tuple[int, ...] | None,
     pipeline_path: str,
 ) -> None:
-    """These wrong-rank values are rejected on chunked and sharded arrays alike.
+    """These wrong-rank values are rejected on chunked and sharded arrays alike,
+    before any chunk is written.
 
-    The sharding codec re-derives an indexer from the selection it is handed
-    and ravels the value when it is the selection's broadcast shape minus
-    integer-indexed axes. The cases here pin that a matching element count
-    alone does not make the codec accept a value the chunked path rejects.
-    That is not a general law: storage layout can change which writes are
-    rejected. ``oindex[np.array([3, 1]), np.array([0, 2])]`` with a
-    ``(2, 2, 1)`` value is accepted on a chunked ``(4, 4)`` array with
-    ``(2, 2)`` chunks, because each chunk receives a ``(1, 1, 1)`` piece numpy
-    can broadcast, while the sharded array raises ``ValueError`` and numpy
-    rejects it outright. Only the rejection is asserted: a write that fails
-    inside the chunk merge may already have touched other chunks.
+    A matching element count does not make a value acceptable: the value must
+    broadcast to the selection's shape, as in numpy, whatever the storage
+    layout. The sharding codec re-derives an indexer from the selection it is
+    handed and ravels some values, so these cases pin that it never sees a
+    value the array level should have rejected.
     """
     a = np.zeros((4, 4), dtype=np.int32)
     value = np.arange(np.prod(value_shape), dtype=np.int32).reshape(value_shape)
     with zarr.config.set({"codec_pipeline.path": pipeline_path}):
         z = zarr_array_from_numpy_array(store, a, chunk_shape=(2, 2), shards=shards)
-        with pytest.raises(ValueError, match="Attempting to set|shape mismatch"):
+        with pytest.raises(ValueError, match="Attempting to set|could not broadcast"):
             getattr(z, kind)[selection] = value
+        assert_array_equal(z[:], a)
 
 
 def test_iter_chunk_regions():
@@ -2906,3 +2908,181 @@ def test_sparse_indexer_projection_reconstructs_coordinates(
         assert_array_equal(reconstructed, coords)
         assert_array_equal(covered, np.ones_like(coords))
         assert len(indexer.chunk_run_ends) == len(expected_chunks)
+
+
+# Each case: (zarr setter kind, zarr selection, equivalent NumPy selection, value shape).
+# The array has shape (4, 6) and chunks (2, 3). A value that broadcasts along an
+# axis where the selection spans more than one chunk used to fail.
+_BROADCAST_MASK = np.zeros((4, 6), dtype=bool)
+_BROADCAST_MASK[[0, 1, 2, 3], [0, 2, 3, 5]] = True
+_BROADCAST_STRIDED = (slice(1, None), slice(None, None, 2))
+_BROADCAST_WRITE_CASES: list[tuple[str, Any, Any, tuple[int, ...]]] = [
+    ("basic", slice(None), slice(None), ()),
+    ("basic", slice(None), slice(None), (1,)),
+    ("basic", slice(None), slice(None), (6,)),
+    ("basic", slice(None), slice(None), (1, 6)),
+    ("basic", slice(None), slice(None), (4, 1)),
+    ("basic", slice(None), slice(None), (1, 1)),
+    ("basic", slice(None), slice(None), (1, 4, 6)),
+    ("basic", slice(None), slice(None), (4, 6)),
+    ("basic", _BROADCAST_STRIDED, _BROADCAST_STRIDED, (3,)),
+    ("basic", _BROADCAST_STRIDED, _BROADCAST_STRIDED, (3, 1)),
+    ("basic", 1, 1, (1, 6)),
+    ("basic", (1, 2), (1, 2), ()),
+    ("oindex", ([0, 2, 3], slice(None)), ([0, 2, 3], slice(None)), (6,)),
+    ("oindex", ([0, 2, 3], slice(None)), ([0, 2, 3], slice(None)), (3, 1)),
+    ("oindex", ([0, 3], 1), ([0, 3], 1), (1,)),
+    ("oindex", ([0, 3], [1, 4]), np.ix_([0, 3], [1, 4]), (2,)),
+    ("oindex", ([0, 3], [1, 4]), np.ix_([0, 3], [1, 4]), (2, 1)),
+    ("mask", _BROADCAST_MASK, _BROADCAST_MASK, (1,)),
+    ("blocks", 0, slice(0, 2), (6,)),
+    ("blocks", slice(None), slice(None), (4, 1)),
+]
+
+
+def _broadcast_test_values(shape: tuple[int, ...], dtype: np.dtype[Any]) -> np.ndarray[Any, Any]:
+    """Distinct values of `dtype`, counting up from the fill value 0."""
+    ints = np.arange(product(shape), dtype="int64").reshape(shape)
+    if dtype.names is None:
+        return ints.astype(dtype)
+    out = np.zeros(shape, dtype=dtype)
+    out["a"] = ints
+    out["b"] = ints / 2
+    return out
+
+
+@pytest.mark.parametrize(
+    "pipeline",
+    ["BatchedCodecPipeline", "FusedCodecPipeline"],
+)
+@pytest.mark.parametrize("layout", ["v2", "v3", "v3-sharded"])
+@pytest.mark.parametrize("write_empty_chunks", [True, False])
+@pytest.mark.parametrize("dtype", [np.dtype("int64"), np.dtype([("a", "i4"), ("b", "f8")])])
+@pytest.mark.parametrize(
+    ("kind", "selection", "np_selection", "value_shape"),
+    _BROADCAST_WRITE_CASES,
+    ids=[f"{c[0]}-{i}-{c[3]}" for i, c in enumerate(_BROADCAST_WRITE_CASES)],
+)
+def test_set_selection_broadcasts_value(
+    pipeline: str,
+    layout: str,
+    write_empty_chunks: bool,
+    dtype: np.dtype[Any],
+    kind: str,
+    selection: Any,
+    np_selection: Any,
+    value_shape: tuple[int, ...],
+) -> None:
+    """
+    Writing a value that broadcasts to the selection matches NumPy assignment,
+    whatever chunks the selection spans.
+    """
+    shape, chunks = (4, 6), (2, 3)
+    layout_kwargs: dict[str, Any] = {
+        "v2": {"zarr_format": 2, "chunks": chunks},
+        "v3": {"zarr_format": 3, "chunks": chunks},
+        # Blocks follow the shard grid, so shards span whole rows to keep the
+        # block selections above valid for every layout.
+        "v3-sharded": {"zarr_format": 3, "chunks": chunks, "shards": (2, 6)},
+    }[layout]
+    with zarr.config.set({"codec_pipeline.path": f"zarr.core.codec_pipeline.{pipeline}"}):
+        arr = zarr.create_array(
+            {},
+            shape=shape,
+            dtype=dtype,
+            fill_value=np.zeros((), dtype=dtype)[()],
+            config={"write_empty_chunks": write_empty_chunks},
+            **layout_kwargs,
+        )
+        # Start from non-fill data so partial chunks are merged with stored values.
+        initial = _broadcast_test_values(shape, dtype)[::-1]
+        arr[:] = initial
+        value = _broadcast_test_values(value_shape, dtype)
+        expected = initial.copy()
+        expected[np_selection] = value
+
+        if kind == "basic":
+            arr[selection] = value
+        elif kind == "oindex":
+            arr.oindex[selection] = value
+        elif kind == "mask":
+            arr.vindex[selection] = value
+        else:
+            arr.blocks[selection] = value
+
+        assert_array_equal(arr[:], expected)
+
+
+@pytest.mark.parametrize(
+    ("selection", "value_shape"),
+    [
+        # These value shapes were silently truncated or repeated per chunk.
+        (slice(None), (3,)),
+        (slice(None), (5,)),
+        (slice(None), (0,)),
+        (slice(None), (2, 7)),
+        (slice(None), (2, 5, 7)),
+        ((slice(None), slice(0, 4)), (4, 3)),
+        # One element in the size-1 edge chunk: a chunk-shaped value was stored
+        # as the whole chunk.
+        ((4, 6), (2, 3)),
+        # An empty selection still needs a value that broadcasts to it.
+        (slice(0, 0), (3,)),
+    ],
+)
+def test_set_selection_rejects_value_that_does_not_broadcast(
+    selection: Any, value_shape: tuple[int, ...]
+) -> None:
+    """
+    A value that does not broadcast to the selection is rejected before any
+    chunk is written.
+    """
+    arr = zarr.create_array({}, shape=(5, 7), chunks=(2, 3), dtype="int64")
+    initial = np.arange(35).reshape(5, 7)
+    arr[:] = initial
+    value = np.ones(value_shape, dtype="int64")
+    with pytest.raises(ValueError):
+        np.zeros((5, 7))[selection] = value
+    with pytest.raises(
+        ValueError,
+        match=re.escape(f"could not broadcast input array from shape {value_shape}"),
+    ):
+        arr[selection] = value
+    assert_array_equal(arr[:], initial)
+
+
+class _DuckArrayWithoutReshape:
+    """An array-like with `shape` and `dtype` but no `reshape`, like `xarray.DataArray`."""
+
+    def __init__(self, data: np.ndarray[Any, Any]) -> None:
+        self._data = data
+        self.shape = data.shape
+        self.dtype = data.dtype
+        self.size = data.size
+        self.ndim = data.ndim
+
+    def __array__(self, dtype: Any = None, copy: bool | None = None) -> np.ndarray[Any, Any]:
+        return np.asarray(self._data, dtype=dtype)
+
+    def __getitem__(self, key: Any) -> np.ndarray[Any, Any]:
+        return self._data[key]
+
+
+@pytest.mark.parametrize("kind", ["matrix", "duck"])
+@pytest.mark.parametrize("data", [np.array([[0, 1, 2]]), np.array([[5]])], ids=["row", "one"])
+def test_set_selection_broadcasts_array_like(kind: str, data: np.ndarray[Any, Any]) -> None:
+    """
+    Values that cannot be reshaped to drop leading axes themselves, an
+    `np.matrix` (always 2-D) or a duck array without `reshape`, broadcast as
+    their NumPy equivalent.
+    """
+    if kind == "matrix":
+        with pytest.warns(PendingDeprecationWarning):
+            value: Any = np.matrix(data)
+    else:
+        value = _DuckArrayWithoutReshape(data)
+    arr = zarr.create_array({}, shape=(2, 6), chunks=(1, 2), dtype="int64")
+    expected = np.zeros((2, 6), dtype="int64")
+    expected[1, 0:3] = data
+    arr[1, 0:3] = value
+    assert_array_equal(arr[:], expected)
