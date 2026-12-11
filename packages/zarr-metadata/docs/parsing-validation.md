@@ -169,7 +169,7 @@ Each codec in the pipeline is also handed a value produced by everything that ca
 
 To check these rules, we walk the pipeline in order, tracking the chunk that each codec is handed. For codecs that hold pipelines of their own, like `sharding_indexed`, we walk those inner pipelines too.
 
-What about declarations marked as unknown? We know nothing about them, and so we can't check anything that depends on them. If the data type is unknown, we can't check the fill value, or whether the `bytes` codec needs an `endian`. If a codec is unknown, we can't say what kind of codec it is, or what it hands on to the next codec. In these cases we skip the check rather than guess. An unknown declaration limits what we can say about the rest of the document.
+What about declarations marked as unknown? We know nothing about them, and so we can't check anything that depends on them. If the data type is unknown, we can't check the fill value, or whether the `bytes` codec needs an `endian`. If a codec is unknown, we can't say what kind of codec it is, or what it hands on to the next codec. In these cases we skip the check rather than guess. Where an unknown codec sits can still rule it out as the array → bytes codec: after a bytes → bytes codec it is handed bytes, and before an array → array codec it hands on an array. So a `gzip` codec followed by an unknown codec is a problem, because no codec in that pipeline can be the array → bytes codec, while an unknown codec followed by a `gzip` codec is not. An unknown declaration limits what we can say about the rest of the document.
 
 This procedure yields one of two values:
 

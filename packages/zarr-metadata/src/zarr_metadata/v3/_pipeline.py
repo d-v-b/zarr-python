@@ -22,8 +22,11 @@ unknown, so the next codec receives a chunk with unknown shape and data
 type. The same applies after a codec that does not declare its output. A
 later codec can still declare its output itself, as `cast_value` declares
 its data type. An unclaimed codec could be any of the three kinds, so the
-order check skips it. A chunk rule checks only the properties of the
-chunk that are known.
+order check does not judge its position. A pipeline with no claimed
+array -> bytes codec is accepted only when an unclaimed codec could be that
+codec: the claimed codecs before it are all array -> array codecs, and the
+claimed codecs after it are all bytes -> bytes codecs. A chunk rule checks
+only the properties of the chunk that are known.
 """
 
 from __future__ import annotations
@@ -184,18 +187,23 @@ def _order_problems(
     array -> array codecs; followed by exactly one array -> bytes codec;
     followed by zero or more bytes -> bytes codecs"
     (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L974-L983).
-    An unclaimed codec is skipped. It could be any of the three kinds, so a
-    pipeline that contains one is not rejected for lacking an
-    array -> bytes codec. A codec in the wrong position is reported at its
-    location, and so is any array -> bytes codec after the first.
+    A codec in the wrong position is reported at its location, and so is
+    any array -> bytes codec after the first. A pipeline without an
+    array -> bytes codec is reported at `loc`.
+
+    An unclaimed codec could be any of the three kinds, so its own position
+    is never a problem. A pipeline with no claimed array -> bytes codec is
+    not reported when an unclaimed codec could be that codec, as
+    `_could_hold_encoder` decides. For example, an unclaimed codec followed
+    by a `gzip` codec is not reported, and a `gzip` codec followed by an
+    unclaimed codec is: whatever the unclaimed codec is, it receives bytes,
+    so nothing in that pipeline encodes the array.
     """
     furthest: CodecDefinition[Any] | None = None
     encoder: CodecDefinition[Any] | None = None
-    unclaimed = False
     for index, codec in enumerate(codecs):
         definition = codec.definition
         if definition is None:
-            unclaimed = True
             continue
         if furthest is not None and _POSITIONS[definition.kind] < _POSITIONS[furthest.kind]:
             yield ValidationProblem(
@@ -216,8 +224,38 @@ def _order_problems(
             furthest = definition
         if definition.kind == "array_bytes" and encoder is None:
             encoder = definition
-    if encoder is None and not unclaimed:
+    if encoder is None and not _could_hold_encoder(codecs):
         yield ValidationProblem(loc, "expected an array -> bytes codec, got none", "invalid_value")
+
+
+def _could_hold_encoder(codecs: Sequence[ResolvedDeclaration[CodecDefinition[Any]]]) -> bool:
+    """Whether some unclaimed codec of `codecs` could be the array -> bytes codec.
+
+    An unclaimed codec could be the array -> bytes codec when every claimed
+    codec before it is an array -> array codec and every claimed codec
+    after it is a bytes -> bytes codec. A codec after a claimed
+    array -> bytes or bytes -> bytes codec receives bytes, and a codec
+    before a claimed array -> array or array -> bytes codec outputs an
+    array. Neither can be the array -> bytes codec, whatever it is.
+    """
+    kinds = [None if codec.definition is None else codec.definition.kind for codec in codecs]
+    # Only a codec before the first claimed codec that outputs bytes could
+    # receive an array.
+    stop = next(
+        (index for index, kind in enumerate(kinds) if kind not in (None, "array_array")),
+        len(kinds),
+    )
+    # Only a codec after the last claimed codec that receives an array
+    # could output bytes.
+    start = next(
+        (
+            index + 1
+            for index, kind in reversed(tuple(enumerate(kinds)))
+            if kind not in (None, "bytes_bytes")
+        ),
+        0,
+    )
+    return any(kind is None for kind in kinds[start:stop])
 
 
 def _chunk_problems(
