@@ -223,8 +223,9 @@ The envelope
 uses the shortest form every reader accepts: a data type with nothing to
 configure is its bare name, and any other declaration is an object,
 `{"name": ...}`, because a Zarr v3.0 reader does not accept a short-hand
-name in `codecs`. Raw bits write their size back into the name, in
-decimal, so `r008` becomes `r8`. A declaration with any problem, including an
+name in `codecs`. A `must_understand` of `false` on a codec or a storage
+transformer is kept, though such a reader does not accept it. Raw bits
+write their size back into the name, in decimal, so `r008` becomes `r8`. A declaration with any problem, including an
 unknown key, has no simplest spelling, because a simpler spelling would
 erase what its author wrote. The result of `canonical` is checked again,
 and an invalid result raises `ValueError`, which indicates a bug in the

@@ -447,11 +447,6 @@ def must_understand_subset(
     }
 
 
-def waived_members(values: Mapping[str, object]) -> list[str]:
-    """The keys of the extra fields in `values` (by key, as written) that say `"must_understand": false`, which a reader may ignore."""
-    return [key for key, value in values.items() if _waived(value)]
-
-
 def _waived(value: object) -> bool:
     """Whether `value`, an extra field as written, is an object that says `"must_understand": false`."""
     return is_object(value) and value.get("must_understand") is False
@@ -657,9 +652,7 @@ class ZarrV3ArrayMetadata(Keyed):
         reader ignores the ones it may ignore are ones it can use;
         `read_openable_node_metadata_v3` checks that too.
         """
-        return unclaimed_declarations_of(
-            self._reading.declarations(), waived_members(self._shown[2])
-        )
+        return unclaimed_declarations_of(self._reading.declarations())
 
     @property
     def must_understand_fields(self) -> dict[str, ZarrV3ExtensionField]:
@@ -750,8 +743,8 @@ class ZarrV3ArrayMetadata(Keyed):
         shortest form every reader accepts, without an empty
         `configuration` or a `must_understand` of `true`. A
         `must_understand` of `false` on a codec or a storage transformer
-        is kept, and an extra field keeps its `must_understand` as
-        written. A document that is
+        is kept, though a Zarr v3.0 reader does not accept it, and an
+        extra field keeps its `must_understand` as written. A document that is
         already in this spelling is returned as it is, in a new model.
         """
         return type(self)(self._normal_form, context=self._context)

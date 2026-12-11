@@ -58,7 +58,6 @@ from zarr_metadata.model._array_v3 import (
     read_array_metadata_v3,
     read_array_v3,
     read_extra_fields_v3,
-    waived_members,
 )
 from zarr_metadata.model._json_writer import DEFAULT_JSON_WRITER, JSONWriter, JSONWriterLike
 from zarr_metadata.model._keyed import Keyed
@@ -67,6 +66,7 @@ from zarr_metadata.model._shared import (
     attributes_of,
     canonical_members,
     check_literal,
+    held_by_any,
     ignored_declarations_of,
     load_store_json,
     located_conflicts,
@@ -74,6 +74,7 @@ from zarr_metadata.model._shared import (
     missing_keys,
     reading_of,
     restored_loc,
+    shifts_of,
     simplest_members,
     unclaimed_declarations_of,
     unexpected_keys,
@@ -98,7 +99,7 @@ from zarr_metadata.v3.consolidated import (
 from zarr_metadata.v3.group import ZARR_V3_GROUP_METADATA_STORE_KEY, ZarrV3GroupMetadataJSON
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Sequence
+    from collections.abc import Iterator
 
     from zarr_metadata._hierarchy import NodeType
     from zarr_metadata._typed_json import Loc
@@ -346,9 +347,7 @@ class ZarrV3GroupMetadata(Keyed):
         them with `consolidated()`. The model only reports these declarations;
         refusing to open is up to the reader.
         """
-        return unclaimed_declarations_of(
-            self._reading.declarations(), waived_members(self._shown[1])
-        )
+        return unclaimed_declarations_of(self._reading.declarations())
 
     def consolidated(self) -> ZarrV3ConsolidatedMetadata | None:
         """The documents this group's `consolidated_metadata` lists, read in this group's own scope; None when the group writes no such member.
@@ -817,17 +816,24 @@ def read_openable_node_metadata_v3(
     as a problem of kind `unclaimed_declaration`, at its location.
 
     A codec, a storage transformer or a top-level member that says
-    `"must_understand": false` is one a reader may ignore, so it is not
-    reported, and neither is a declaration inside it. The reader this
-    function stands for ignores each one that `context` does not claim,
-    and each one that holds a declaration it must understand and that
-    `context` does not claim. The codecs and storage transformers that are
-    left must still be ones it can use. So the document is read a second
-    time without each ignored item of a `codecs` or `storage_transformers`
-    list, at any depth, and each problem only that reading has is
-    reported, at its location in `value`, with the names of what was
-    ignored at the end of its message. An array whose only array -> bytes
-    codec is ignored has such a problem.
+    `"must_understand": false` is one a reader may ignore. The reader this
+    function stands for ignores the ones `ignored_declarations_of` lists:
+    each one `context` does not claim, each one that holds a declaration
+    it must understand and `context` does not claim, and each one that is
+    not an item of a list, as a top-level member is not. None of them is
+    reported, and neither is a declaration inside one.
+
+    The codecs and storage transformers that are left must still be ones
+    the reader can use. So the document is read a second time without
+    each ignored declaration that is an item of a list, as a codec in
+    `codecs` is. An item inside another ignored declaration stays in it.
+    Each problem only the second reading has is reported, at its location
+    in `value`, after the others. Its message ends with the names of the
+    declarations that were left out, and its `input` is taken from
+    `value`. An array whose only array -> bytes codec is ignored
+    has such a problem. A problem inside a list item that itself may be
+    ignored is reported too, though a reader could go on to ignore that
+    item.
 
     The reading has no model when it has a problem. The documents a
     group's `consolidated_metadata` lists are not read, as
@@ -837,8 +843,7 @@ def read_openable_node_metadata_v3(
     # A node reading is only of an array or a group when `value` is an object.
     if isinstance(reading, ZarrV3UnknownNodeMetadataReading) or not is_object(value):
         return reading
-    waived = waived_members({key: value[key] for key in reading.extra_fields})
-    declarations = list(reading.declarations())
+    declarations = dict(reading.declarations())
     added = [
         ValidationProblem(
             loc,
@@ -846,12 +851,19 @@ def read_openable_node_metadata_v3(
             "which a reader must understand to open the node",
             "unclaimed_declaration",
         )
-        for loc, declaration in unclaimed_declarations_of(declarations, waived).items()
+        for loc, declaration in unclaimed_declarations_of(declarations.items()).items()
     ]
-    ignored = ignored_declarations_of(declarations, waived)
-    left_out = [loc for loc in ignored if isinstance(loc[-1], int)]
+    ignored = frozenset(ignored_declarations_of(declarations.items()))
+    # An item inside an ignored declaration goes or stays with it.
+    left_out = {
+        loc: declarations[loc]
+        for loc in declarations
+        if loc in ignored
+        and isinstance(loc[-1], int)
+        and not held_by_any(loc, ignored, strictly=True)
+    }
     if len(left_out) != 0:
-        added.extend(_problems_of_what_is_left(value, reading, declarations, left_out, context))
+        added.extend(_problems_of_what_is_left(value, reading, left_out, context))
     if len(added) == 0:
         return reading
     problems = (*reading.problems, *with_input(added, value))
@@ -861,22 +873,19 @@ def read_openable_node_metadata_v3(
 def _problems_of_what_is_left(
     value: Mapping[object, object],
     reading: ZarrV3ArrayMetadataReading | ZarrV3GroupMetadataReading,
-    declarations: Sequence[tuple[Loc, ResolvedDeclaration[Any]]],
-    left_out: Sequence[Loc],
+    left_out: Mapping[Loc, ResolvedDeclaration[Any]],
     context: ZarrV3Context | None,
 ) -> list[ValidationProblem]:
-    """Each problem of `value` read in `context` without the items at `left_out`, which a reader ignores, that `reading`, the reading of `value` whole, does not have. Each is at its location in `value`, and its message ends with the names of the declarations that were left out."""
+    """Each problem of `value` read in `context` without the items at `left_out`, the declarations a reader ignores, that `reading`, the reading of `value` whole, does not have. Each is at its location in `value`, and its message ends with the names of the declarations that were left out."""
     known = {(problem.loc, problem.message, problem.kind) for problem in reading.problems}
-    names = ", ".join(
-        repr(declaration.name) for loc, declaration in declarations if loc in left_out
-    )
+    names = ", ".join(repr(declaration.name) for declaration in left_out.values())
+    shifts = shifts_of(left_out)
     found: list[ValidationProblem] = []
     for problem in read_node_metadata_v3(without_items(value, left_out), context=context).problems:
-        loc = restored_loc(problem.loc, left_out)
+        loc = restored_loc(problem.loc, shifts)
         if (loc, problem.message, problem.kind) not in known:
-            found.append(
-                ValidationProblem(loc, f"{problem.message}, with {names} ignored", problem.kind)
-            )
+            message = f"{problem.message}, with {names} ignored"
+            found.append(dataclasses.replace(problem, loc=loc, message=message))
     return found
 
 

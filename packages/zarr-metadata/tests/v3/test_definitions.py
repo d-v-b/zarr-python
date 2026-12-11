@@ -1973,7 +1973,7 @@ def test_a_declaration_holding_declarations_is_copied_and_pickled_whole() -> Non
         "bare",
         "read",
         "refused",
-        "envelope",
+        "may-be-ignored",
         "unclaimed",
         "ill-named",
         "nested-refused",

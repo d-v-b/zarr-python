@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import bisect
 import dataclasses
 import json
 from dataclasses import dataclass
@@ -250,51 +251,42 @@ def canonical_members(
     return canonical
 
 
-def _inside(loc: Loc, outer: Loc) -> bool:
-    """Whether `loc` is `outer` or a location inside it."""
-    return loc[: len(outer)] == outer
-
-
 def ignored_declarations_of(
-    declarations: Iterable[tuple[Loc, ResolvedDeclaration[Any]]], waived: Iterable[str]
+    declarations: Iterable[tuple[Loc, ResolvedDeclaration[Any]]],
 ) -> tuple[Loc, ...]:
-    """The location of each of `declarations` (a reading's declarations, at every depth) that a reader that understands the scope ignores, and of each extra field whose key is in `waived`.
+    """The location of each of `declarations` (a reading's declarations, at every depth) that a reader that understands the scope, and nothing else, ignores. They are in the order of `declarations`.
 
-    A reader may ignore a codec or a storage transformer that says
-    `"must_understand": false`, and an extra field whose key is in
-    `waived`, which is a member that says the same. A reader that
-    understands the scope ignores one that nothing in the scope claims.
-    It also ignores one the scope claims that holds a declaration it must
-    understand and that nothing in the scope claims, since it cannot use
-    the one without the other. It ignores each whole. A declaration held
-    by an ignored one is not listed again, unless it is ignored for a
-    reason of its own.
+    A reader may ignore a declaration that says `"must_understand": false`:
+    a codec, a storage transformer or an extra field. It ignores one that
+    nothing in the scope claims. It also ignores the one that most closely
+    holds a declaration it must understand and that nothing in the scope
+    claims, since it cannot use the one without the other. And one that is
+    not an item of an array, as an extra field is not, counts as ignored:
+    nothing else in the document is checked against it, so ignoring it is
+    always open to the reader. Each is ignored whole, with every
+    declaration it holds.
     """
     found = list(declarations)
-    ignored: list[Loc] = [(key,) for key in waived]
-    unclaimed = {loc for loc, declaration in found if isinstance(declaration, UnclaimedDeclaration)}
-    required = [
-        loc for loc, declaration in found if loc in unclaimed and declaration.must_understand
-    ]
-    # The deepest first: whether a declaration is ignored depends on
-    # whether the ones it holds are.
-    for loc in sorted(
-        (loc for loc, declaration in found if not declaration.must_understand),
-        key=len,
-        reverse=True,
-    ):
-        if loc in ignored:
-            continue
-        if loc in unclaimed or any(
-            _inside(inner, loc) and not any(_inside(inner, outer) for outer in ignored)
-            for inner in required
-        ):
-            ignored.append(loc)
-    return tuple(ignored)
+    ignorable = {loc for loc, declaration in found if not declaration.must_understand}
+    if len(ignorable) == 0:
+        return ()
+    ignored: set[Loc] = set()
+    for loc, declaration in found:
+        unclaimed = isinstance(declaration, UnclaimedDeclaration)
+        if loc in ignorable:
+            if unclaimed or not isinstance(loc[-1], int):
+                ignored.add(loc)
+        elif unclaimed:
+            # The innermost declaration that may be ignored and holds this one.
+            for depth in range(len(loc) - 1, 0, -1):
+                if loc[:depth] in ignorable:
+                    ignored.add(loc[:depth])
+                    break
+    return tuple(loc for loc, _ in found if loc in ignored)
 
 
 def unclaimed_declarations_of(
-    declarations: Iterable[tuple[Loc, ResolvedDeclaration[Any]]], waived: Iterable[str]
+    declarations: Iterable[tuple[Loc, ResolvedDeclaration[Any]]],
 ) -> dict[Loc, UnclaimedDeclaration]:
     """Each of `declarations` (a reading's declarations, at every depth) that nothing in scope claims and that a reader must understand, by its location.
 
@@ -303,46 +295,66 @@ def unclaimed_declarations_of(
     inside one. So neither is listed.
     """
     found = list(declarations)
-    ignored = ignored_declarations_of(found, waived)
+    ignored = frozenset(ignored_declarations_of(found))
     return {
         loc: declaration
         for loc, declaration in found
-        if isinstance(declaration, UnclaimedDeclaration)
-        and not any(_inside(loc, outer) for outer in ignored)
+        if isinstance(declaration, UnclaimedDeclaration) and not held_by_any(loc, ignored)
     }
 
 
-def without_items(value: object, left_out: Collection[Loc], at: Loc = ()) -> object:
-    """`value`, the JSON at `at` in a document, without the item of an array at each location in `left_out`. A location that is not an item of an array is kept."""
-    if not any(_inside(loc, at) for loc in left_out):
+def held_by_any(loc: Loc, outer: Collection[Loc], *, strictly: bool = False) -> bool:
+    """Whether `loc` is one of the locations in `outer`, a set, or is inside one. With `strictly`, only whether it is inside one."""
+    deepest = len(loc) - 1 if strictly else len(loc)
+    return any(loc[:depth] in outer for depth in range(1, deepest + 1))
+
+
+def without_items(value: object, left_out: Collection[Loc]) -> object:
+    """`value`, a JSON document, without the item of an array at each location in `left_out`. Each array on the way to one is returned as a tuple."""
+    gone = frozenset(left_out)
+    holders = frozenset(loc[:depth] for loc in gone for depth in range(len(loc)))
+    return _without(value, gone, holders, ())
+
+
+def _without(value: object, gone: frozenset[Loc], holders: frozenset[Loc], at: Loc) -> object:
+    """`value`, the JSON at `at`, without the items at `gone`. `holders` is every location that holds one of them."""
+    if at not in holders:
         return value
     if is_object(value):
         return {
-            key: without_items(member, left_out, (*at, cast("str", key)))
+            key: _without(member, gone, holders, (*at, cast("str", key)))
             for key, member in value.items()
         }
     if is_array(value):
         return tuple(
-            without_items(item, left_out, (*at, index))
+            _without(item, gone, holders, (*at, index))
             for index, item in enumerate(value)
-            if (*at, index) not in left_out
+            if (*at, index) not in gone
         )
     return value
 
 
-def restored_loc(loc: Loc, left_out: Collection[Loc]) -> Loc:
-    """`loc`, a location in a document that `without_items` took the items at `left_out` from, as the location of the same value in the document they were taken from."""
+def shifts_of(left_out: Collection[Loc]) -> dict[Loc, list[int]]:
+    """For each array that `without_items` takes the items at `left_out` from, by its location: for each item taken, in order, the number of items kept before it. `restored_loc` reads an index from this."""
+    taken: dict[Loc, list[int]] = {}
+    for *parent, index in left_out:
+        taken.setdefault(tuple(parent), []).append(cast("int", index))
+    return {
+        parent: [index - before for before, index in enumerate(sorted(indexes))]
+        for parent, indexes in taken.items()
+    }
+
+
+def restored_loc(loc: Loc, shifts: Mapping[Loc, Sequence[int]]) -> Loc:
+    """`loc`, a location in a document that `without_items` took items from, as the location of the same value in the document they were taken from. `shifts` is what `shifts_of` returns for the locations of those items."""
     restored: list[str | int] = []
     for step in loc:
         if isinstance(step, int):
-            parent = tuple(restored)
-            for gone in sorted(
-                last
-                for *before, last in left_out
-                if tuple(before) == parent and isinstance(last, int)
-            ):
-                if gone <= step:
-                    step += 1
+            kept_before = shifts.get(tuple(restored))
+            if kept_before is not None:
+                # Each item taken with at most `step` items kept before it
+                # comes before the item that is now at `step`.
+                step += bisect.bisect_right(kept_before, step)
         restored.append(step)
     return tuple(restored)
 

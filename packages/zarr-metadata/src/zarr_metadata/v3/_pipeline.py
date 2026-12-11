@@ -359,7 +359,7 @@ def codec_for_chunk(stage: Stage) -> JSONValue | None:
 
     `stage` comes from a read that found no problems, as a model's
     pipeline does. A codec the scope left unclaimed is written as it
-    was, in the shortest form every reader accepts. A codec the scope
+    was, in the envelope `UnclaimedDeclaration.to_json` writes. A codec the scope
     refused has no simplest spelling, and neither has a codec that holds
     one. A codec's own members are not simplified for the chunk when the
     codec receives bytes, or when its chunk rules find a problem with

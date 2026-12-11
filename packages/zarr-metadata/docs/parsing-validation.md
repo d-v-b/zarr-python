@@ -222,7 +222,7 @@ for problem in problems:
 # ('configuration', 'level') invalid_value
 ```
 
-A declaration with an unknown name is called **unclaimed**, because no definition in the context claims that name. It is not reported as a problem: it is read as an `UnclaimedDeclaration`, and the checks that depend on it are skipped, as described above. So an empty `reading.problems` does not mean that every declaration is known. A program that decodes chunks should also check that no declaration is unclaimed. A model's `unclaimed_declarations` lists each one, at any depth, by its location. It leaves out a codec, a storage transformer or an extra field that says `"must_understand": false`, with everything in it, since a reader may ignore it.
+A declaration with an unknown name is called **unclaimed**, because no definition in the context claims that name. It is not reported as a problem: it is read as an `UnclaimedDeclaration`, and the checks that depend on it are skipped, as described above. So an empty `reading.problems` does not mean that every declaration is known. A program that decodes chunks should also check that it understands each declaration it must. A model's `unclaimed_declarations` lists each unclaimed declaration a reader must understand, at any depth, by its location. It leaves out a codec, a storage transformer or an extra field that says `"must_understand": false`, with everything in it, since a reader may ignore it. A program that ignores such a codec must also check the codecs that are left, which the reader below does.
 
 To report each of these as a problem too, read the document with `read_openable_node_metadata_v3`. Its problems are:
 
@@ -230,7 +230,7 @@ To report each of these as a problem too, read the document with `read_openable_
 2. then one problem of kind `unclaimed_declaration` for each declaration that a reader must understand and that nothing in the context claims,
 3. then each problem the document has once the codecs and storage transformers that such a reader ignores are left out. An array whose only array -> bytes codec says `"must_understand": false` and is unclaimed has one, for example.
 
-So its reading has no problems exactly when a reader that understands the context can open the node:
+So when its reading has no problems, a reader that understands the context can open the node:
 
 ```python test="true" session="parsing-validation"
 from zarr_metadata.model import read_openable_node_metadata_v3

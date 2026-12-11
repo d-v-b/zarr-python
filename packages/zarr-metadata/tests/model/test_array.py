@@ -1312,7 +1312,7 @@ def test_a_codec_or_a_storage_transformer_may_say_must_understand_false(
 
 
 @pytest.mark.parametrize("field", ["data_type", "chunk_grid", "chunk_key_encoding"])
-def test_required_extension_points_reject_must_understand_false(field: str) -> None:
+def test_error_required_extension_points_reject_must_understand_false(field: str) -> None:
     """Core extension points needed to locate or decode chunks cannot be ignored, whether or not a definition claims the name. The spec does not support `must_understand: false` there."""
     doc: dict[str, Any] = dict(ZarrV3ArrayMetadata.create_default().to_json())
     written = doc[field]

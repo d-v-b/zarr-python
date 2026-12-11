@@ -28,8 +28,9 @@ They undo each bug with `repair_node_metadata_v3` or
 changed. A reader accepts a declaration that nothing in its scope claims
 (an unknown codec, or an unknown top-level member), and a model lists each
 one a reader must understand in `unclaimed_declarations`. To also report
-each one as a problem, so that a reading has no problems exactly when a
-reader can open the node, use `read_openable_node_metadata_v3`.
+each one as a problem, and each problem of the codecs that are left once
+a reader ignores the ones it may ignore, use
+`read_openable_node_metadata_v3`.
 `zarr_metadata.json_schema` writes a JSON Schema of what the v3
 readers read, except for the rules. One declaration on its own is read with
 `zarr_metadata.definition.resolve`.

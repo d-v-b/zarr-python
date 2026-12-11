@@ -1092,9 +1092,10 @@ class AcceptedDeclaration(Generic[D]):
         )
 
     def to_json(self) -> JSONValue:
-        """The declaration as a document writes it, in a form every reader accepts. The configuration is as read, and the result shares no objects with the declaration.
+        """The declaration as a document writes it. The configuration is as read, and the result shares no objects with the declaration.
 
-        The envelope uses the shortest form every reader accepts. A data
+        The envelope uses the shortest form every reader accepts, but for
+        a `must_understand` of `false`, as said below. A data
         type with nothing to configure is written as its bare name, as core
         data types have been written since Zarr v3.0. Any other declaration is an
         object, `{"name": ...}`, because a Zarr v3.0 reader does not accept a
@@ -1102,9 +1103,10 @@ class AcceptedDeclaration(Generic[D]):
         (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L585-L592).
         A name that encodes its configuration, as the raw bits name does, is
         written alone. A codec or a storage transformer that says
-        `"must_understand": false` is written with it, which a Zarr v3.0
-        reader does not accept either. Leaving it out would make every
-        reader that does not understand the declaration refuse the node.
+        `"must_understand": false` is written with it. A Zarr v3.0 reader
+        does not accept that member in `codecs`, but leaving it out would
+        make every reader that does not understand the declaration refuse
+        the node.
         """
         return copied(written_json(self))
 
@@ -1195,7 +1197,7 @@ class RefusedDeclaration(Generic[D]):
 
     @property
     def must_understand(self) -> bool:
-        """Whether a reader must understand the declaration. False when a codec, a storage transformer or an extra field says `"must_understand": false`. The declaration is refused either way."""
+        """Whether a reader must understand the declaration. False when a codec, a storage transformer or an extra field says `"must_understand": false`. True when the declaration is not JSON, so that `json` is `UNSET`. The declaration is refused either way."""
         return self.read_as._must_understand(self.json)
 
     def __eq__(self, other: object) -> bool:
@@ -1962,8 +1964,9 @@ def canonicalize(
     (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L585-L592).
     A `must_understand` of `true` is left out, because leaving it out
     means `true`. A `must_understand` of `false` on a codec or a storage
-    transformer is kept, because a reader that does not understand the
-    declaration may ignore it only when the member is there.
+    transformer is kept, though a Zarr v3.0 reader does not accept it,
+    because a reader that does not understand the declaration may ignore
+    it only when the member is there.
     A name that nothing in scope claims keeps the configuration it was
     written with, because only its own definition could decide how to
     simplify it. For a declaration that a scope has already read, use
