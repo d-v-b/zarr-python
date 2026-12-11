@@ -703,7 +703,7 @@ def _leveled(chunk_canonical: object, *codecs: JSONValue) -> Stage:
     return read_pipeline([codec], CHUNK)[0][0]
 
 
-REFUSED_GZIP: JSONValue = {"name": "gzip", "configuration": {"level": 99}, "must_understand": False}
+REFUSED_GZIP: JSONValue = {"name": "gzip", "configuration": {"level": 99}}
 """A codec with a problem of its own: no such level. A codec that holds it has no simplest spelling."""
 
 

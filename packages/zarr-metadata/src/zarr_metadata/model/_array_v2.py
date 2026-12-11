@@ -685,7 +685,7 @@ class ZarrV2ArrayMetadata(Keyed):
         scope is what the reader understands. The model only reports these
         declarations; refusing to open is up to the reader.
         """
-        return unclaimed_declarations_of(self._reading.declarations(), ())
+        return unclaimed_declarations_of(self._reading.declarations())
 
     @property
     def attributes(self) -> Mapping[str, JSONValue]:

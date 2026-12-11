@@ -224,7 +224,7 @@ for problem in problems:
 # ('configuration', 'level') invalid_value
 ```
 
-A declaration with an unknown name is called **unclaimed**, because no definition in the context claims that name. It is not reported as a problem: it is read as an `UnclaimedDeclaration`, and the checks that depend on it are skipped, as described above. So an empty `reading.problems` does not mean that every declaration is known. A program that decodes chunks should also check that no declaration is unclaimed. A model's `unclaimed_declarations` lists each one, at any depth, by its location. It leaves out a codec, a storage transformer or an extra field that says `"must_understand": false`, with everything in it, since a reader may ignore it.
+A declaration with an unknown name is called **unclaimed**, because no definition in the context claims that name. It is not reported as a problem: it is read as an `UnclaimedDeclaration`, and the checks that depend on it are skipped, as described above. So an empty `reading.problems` does not mean that every declaration is known. A program that decodes chunks should also check that it understands each declaration it must. A model's `unclaimed_declarations` lists each unclaimed declaration a reader must understand, at any depth, by its location. It leaves out a codec, a storage transformer or an extra field that says `"must_understand": false`, with everything in it, since a reader may ignore it. A program that ignores such a codec must also check the codecs that are left, which the reader below does.
 
 Here the package is stricter than the spec. The spec [allows](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/core/index.html#must-understand) `"must_understand": false` on a codec or a storage transformer. The package reports it there as a problem of kind `invalid_value`, so it refuses a document the spec allows. Only an extra field can waive `must_understand`. The reason is given in the [validation rules](validation-rules.md).
 
@@ -234,7 +234,7 @@ To report each unclaimed declaration that a reader must understand as a problem 
 2. then one problem of kind `unclaimed_declaration` for each declaration that a reader must understand and that nothing in the context claims,
 3. then each problem the document has once the codecs and storage transformers that such a reader ignores are left out. An array whose only array -> bytes codec says `"must_understand": false` and is unclaimed has one, for example.
 
-So its reading has no problems exactly when a reader that understands the context can open the node:
+So when its reading has no problems, a reader that understands the context can open the node:
 
 ```python test="true" session="parsing-validation"
 from zarr_metadata.model import read_openable_node_metadata_v3
