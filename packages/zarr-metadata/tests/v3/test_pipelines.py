@@ -326,6 +326,28 @@ def test_error_a_pipeline_whose_unclaimed_codecs_cannot_be_its_array_to_bytes_co
     ]
 
 
+@pytest.mark.parametrize(
+    ("codecs", "other"),
+    [
+        # A codec whose configuration has a problem is still claimed, so its
+        # kind is known.
+        (
+            [{"name": "gzip", "configuration": {"level": 99}}, "zfpy"],
+            ((0, "configuration", "level"), "invalid_value"),
+        ),
+        # A codec out of order is reported too.
+        ([GZIP, _transpose(0, 1), "zfpy"], ((1,), "invalid_value")),
+        ([GZIP, "zfpy", _transpose(0, 1)], ((2,), "invalid_value")),
+    ],
+)
+def test_error_an_unclaimed_codec_that_cannot_be_the_array_to_bytes_codec_beside_another_problem(
+    codecs: list[JSONValue], other: tuple[tuple[str | int, ...], str]
+) -> None:
+    # The pipeline is reported for having no array -> bytes codec, after the
+    # other problem.
+    assert _problems(codecs) == [other, ((), "invalid_value")]
+
+
 def test_error_a_transpose_order_with_another_number_of_axes_than_its_chunk() -> None:
     # The problem is located in the codec's configuration.
     assert _problems([_transpose(1, 0, 2), "bytes"]) == [

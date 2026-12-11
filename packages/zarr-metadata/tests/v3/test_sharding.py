@@ -227,13 +227,22 @@ def test_error_an_inner_chunk_length_that_does_not_divide_the_shard(
             [((0, "configuration", "codecs", 0, "configuration"), "missing_key")],
         ),
         # A codec that nothing in scope claims receives bytes after a
-        # bytes -> bytes codec, so neither pipeline has an array -> bytes codec.
+        # bytes -> bytes codec, and outputs an array before an array -> array
+        # codec, so none of these pipelines has an array -> bytes codec.
         (
             _shard([4, 4], codecs=["crc32c", "acme.codec"]),
             [((0, "configuration", "codecs"), "invalid_value")],
         ),
         (
             _shard([4, 4], index=["crc32c", "acme.codec"]),
+            [((0, "configuration", "index_codecs"), "invalid_value")],
+        ),
+        (
+            _shard([4, 4], codecs=["acme.codec", _transpose(1, 0)]),
+            [((0, "configuration", "codecs"), "invalid_value")],
+        ),
+        (
+            _shard([4, 4], index=["acme.codec", _transpose(2, 1, 0)]),
             [((0, "configuration", "index_codecs"), "invalid_value")],
         ),
         # The index has data type uint64, whose values take several bytes, and

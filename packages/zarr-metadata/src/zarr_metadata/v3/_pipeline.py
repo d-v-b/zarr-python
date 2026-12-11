@@ -194,10 +194,10 @@ def _order_problems(
     An unclaimed codec could be any of the three kinds, so its own position
     is never a problem. A pipeline with no claimed array -> bytes codec is
     not reported when an unclaimed codec could be that codec, as
-    `_could_hold_encoder` decides. For example, `["acme.codec", "gzip"]`
-    is not reported, and `["gzip", "acme.codec"]` is: whatever
-    `acme.codec` is, it receives bytes, so nothing in that pipeline encodes
-    the array.
+    `_could_hold_encoder` decides. For example, an unclaimed codec followed
+    by a `gzip` codec is not reported, and a `gzip` codec followed by an
+    unclaimed codec is: whatever the unclaimed codec is, it receives bytes,
+    so nothing in that pipeline encodes the array.
     """
     furthest: CodecDefinition[Any] | None = None
     encoder: CodecDefinition[Any] | None = None
@@ -239,14 +239,14 @@ def _could_hold_encoder(codecs: Sequence[ResolvedDeclaration[CodecDefinition[Any
     array. Neither can be the array -> bytes codec, whatever it is.
     """
     kinds = [None if codec.definition is None else codec.definition.kind for codec in codecs]
-    # The codecs that receive an array: those up to the first claimed codec
-    # that outputs bytes.
+    # Only a codec before the first claimed codec that outputs bytes could
+    # receive an array.
     stop = next(
         (index for index, kind in enumerate(kinds) if kind not in (None, "array_array")),
         len(kinds),
     )
-    # The codecs that output bytes: those after the last claimed codec that
-    # receives an array.
+    # Only a codec after the last claimed codec that receives an array
+    # could output bytes.
     start = next(
         (
             index + 1
