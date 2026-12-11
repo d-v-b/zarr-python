@@ -262,8 +262,8 @@ def ignored_declarations_of(
     holds a declaration it must understand and that nothing in the scope
     claims, since it cannot use the one without the other. And one that is
     not an item of an array, as an extra field is not, counts as ignored:
-    nothing else in the document is checked against it, so ignoring it is
-    always open to the reader. Each is ignored whole, with every
+    the readers check nothing else in the document against it, so
+    ignoring it is always open to the reader. Each is ignored whole, with every
     declaration it holds.
     """
     found = list(declarations)
@@ -274,7 +274,7 @@ def ignored_declarations_of(
     for loc, declaration in found:
         unclaimed = isinstance(declaration, UnclaimedDeclaration)
         if loc in ignorable:
-            if unclaimed or not isinstance(loc[-1], int):
+            if unclaimed or len(loc) == 0 or not isinstance(loc[-1], int):
                 ignored.add(loc)
         elif unclaimed:
             # The innermost declaration that may be ignored and holds this one.

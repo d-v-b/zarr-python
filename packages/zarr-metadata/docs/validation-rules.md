@@ -136,12 +136,12 @@ A data type, a chunk grid and a chunk key encoding may not.**
   `read_openable_node_metadata_v3` does check it. It reads the document a
   second time without each codec or storage transformer in a list that a
   reader that understands the context ignores. Those are the ones that
-  may be ignored and that the context does not claim, and the ones that
-  may be ignored and hold a declaration the reader must understand and
-  the context does not claim. A codec the context claims is not ignored
-  otherwise. Nothing is taken from inside a declaration that is itself
-  ignored. Each problem only that reading has is reported. Its message
-  ends with the names of what was ignored.
+  may be ignored and that the context does not claim, and the one that
+  may be ignored and most closely holds a declaration the reader must
+  understand and the context does not claim. A codec the context claims
+  is not ignored otherwise. Nothing is taken from inside a declaration
+  that is itself ignored. Each problem only that reading has is reported.
+  Its message ends with the names of what was left out.
 - On an unknown top-level member, the same member lets a reader skip
   that member.
 

@@ -818,9 +818,9 @@ def read_openable_node_metadata_v3(
     A codec, a storage transformer or a top-level member that says
     `"must_understand": false` is one a reader may ignore. The reader this
     function stands for ignores the ones `ignored_declarations_of` lists:
-    each one `context` does not claim, each one that holds a declaration
-    it must understand and `context` does not claim, and each one that is
-    not an item of a list, as a top-level member is not. None of them is
+    each one `context` does not claim, the one that most closely holds a
+    declaration it must understand and `context` does not claim, and each
+    one that is not an item of a list, as a top-level member is not. None of them is
     reported, and neither is a declaration inside one.
 
     The codecs and storage transformers that are left must still be ones
@@ -829,8 +829,8 @@ def read_openable_node_metadata_v3(
     `codecs` is. An item inside another ignored declaration stays in it.
     Each problem only the second reading has is reported, at its location
     in `value`, after the others. Its message ends with the names of the
-    declarations that were left out, and its `input` is taken from
-    `value`. An array whose only array -> bytes codec is ignored
+    declarations that were left out, and its `input` is what `value` has
+    at that location, or `UNSET`. An array whose only array -> bytes codec is ignored
     has such a problem. A problem inside a list item that itself may be
     ignored is reported too, though a reader could go on to ignore that
     item.
@@ -885,7 +885,9 @@ def _problems_of_what_is_left(
         loc = restored_loc(problem.loc, shifts)
         if (loc, problem.message, problem.kind) not in known:
             message = f"{problem.message}, with {names} ignored"
-            found.append(dataclasses.replace(problem, loc=loc, message=message))
+            # The caller sets `input` from `value`. What the second reading
+            # found is not in `value`.
+            found.append(dataclasses.replace(problem, loc=loc, message=message, input=UNSET))
     return found
 
 
