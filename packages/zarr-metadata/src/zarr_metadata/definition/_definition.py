@@ -1024,7 +1024,7 @@ class AcceptedDeclaration(Generic[D]):
     """
 
     json: JSONValue
-    """The declaration as written, refined (arrays as tuples). It is not used for equality."""
+    """The declaration as written, refined (arrays as tuples). Of it, only whether it says `"must_understand": false` is used for equality."""
     name: str
     """The name the declaration is written with, for example `"r16"`, even though its definition is filed under `r*`."""
     definition: D
@@ -1049,7 +1049,7 @@ class AcceptedDeclaration(Generic[D]):
 
     @property
     def must_understand(self) -> bool:
-        """Whether a reader must understand the declaration. False when a codec or a storage transformer is written with `"must_understand": false`. The definition in scope read the declaration either way."""
+        """Whether a reader must understand the declaration. False when a codec, a storage transformer or an extra field says `"must_understand": false`. The definition in scope read the declaration either way."""
         return self.read_as._must_understand(self.json)
 
     def __eq__(self, other: object) -> bool:
@@ -1101,7 +1101,10 @@ class AcceptedDeclaration(Generic[D]):
         bare name in `codecs`
         (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L585-L592).
         A name that encodes its configuration, as the raw bits name does, is
-        written alone.
+        written alone. A codec or a storage transformer that says
+        `"must_understand": false` is written with it, which a Zarr v3.0
+        reader does not accept either. Leaving it out would make every
+        reader that does not understand the declaration refuse the node.
         """
         return copied(written_json(self))
 
@@ -1117,7 +1120,7 @@ class UnclaimedDeclaration:
     """
 
     json: JSONValue
-    """The declaration as written, refined (arrays as tuples). It is not used for equality."""
+    """The declaration as written, refined (arrays as tuples). Equality compares what `to_json` writes for it, not this."""
     name: str
     """The name that nothing in scope claims."""
     read_as: type[Definition[Any]]
@@ -1127,7 +1130,7 @@ class UnclaimedDeclaration:
 
     @property
     def must_understand(self) -> bool:
-        """Whether a reader must understand the declaration. False when a codec or a storage transformer is written with `"must_understand": false`: a reader that does not understand it may ignore it, and a model's `unclaimed_declarations` leaves it out."""
+        """Whether a reader must understand the declaration. False when a codec, a storage transformer or an extra field says `"must_understand": false`: a reader that does not understand it may ignore it, and a model's `unclaimed_declarations` leaves it out."""
         return self.read_as._must_understand(self.json)
 
     def __eq__(self, other: object) -> bool:
@@ -1171,7 +1174,7 @@ class UnclaimedDeclaration:
         return _nothing_nested()
 
     def to_json(self) -> JSONValue:
-        """The declaration as a document writes it, sharing no objects with the declaration. The configuration is as written, in the envelope form every reader accepts, as `AcceptedDeclaration.to_json` writes it."""
+        """The declaration as a document writes it, sharing no objects with the declaration. The configuration is as written, in the envelope `AcceptedDeclaration.to_json` writes, with a `"must_understand": false` kept."""
         return copied(written_json(self))
 
 
@@ -1192,7 +1195,7 @@ class RefusedDeclaration(Generic[D]):
 
     @property
     def must_understand(self) -> bool:
-        """Whether a reader must understand the declaration. False when a codec or a storage transformer is written with `"must_understand": false`. The declaration is refused either way."""
+        """Whether a reader must understand the declaration. False when a codec, a storage transformer or an extra field says `"must_understand": false`. The declaration is refused either way."""
         return self.read_as._must_understand(self.json)
 
     def __eq__(self, other: object) -> bool:
@@ -1291,10 +1294,11 @@ def declaration_key(declaration: ResolvedDeclaration[Any]) -> tuple[object, ...]
 
     An accepted declaration is compared by the definition that read it, by its
     configuration in the definition's canonical spelling (as
-    `canonical_of` writes it) as JSON text, and by the key of each nested
-    declaration. An unclaimed declaration is compared by its kind, its name and the
+    `canonical_of` writes it) as JSON text, by the key of each nested
+    declaration, and by whether a reader must understand it
+    (`must_understand`). An unclaimed declaration is compared by its kind, its name and the
     JSON a document writes for it, as JSON text, because nothing
-    interprets it.
+    interprets it. That JSON says whether a reader must understand it.
     A refused declaration is compared by what was written and by the definition
     that rejected it. So two declarations are equal when the parts a reader
     understands read the same, and the parts no reader interprets are
@@ -1620,8 +1624,9 @@ def resolve(
     This runs all three steps for one declaration. `data` is refined to JSON and
     its envelope is checked. An extra envelope member, a `configuration` that is not
     an object, and a `must_understand` that is not a boolean are each a
-    problem. So is a `must_understand` of `false`, except on a codec or a
-    storage transformer, the two kinds a reader may ignore. The name is mapped to a definition in `context`.
+    problem. So is a `must_understand` of `false` on a data type, a chunk
+    grid or a chunk key encoding, where the spec does not support it. The
+    name is mapped to a definition in `context`.
     The configuration is checked against its TypedDict and by its rules.
     Each nested declaration found by the check is read the same way, in the same
     scope. A problem in a nested declaration belongs to that declaration and is

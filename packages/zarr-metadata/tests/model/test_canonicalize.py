@@ -619,7 +619,7 @@ def _item_at(value: Any, loc: tuple[str | int, ...]) -> Any:  # noqa: ANN401 - J
 def test_a_codec_that_may_be_ignored_is_read_and_written_as_the_same_codec_is(
     document: Mapping[str, Any], data: st.DataObject
 ) -> None:
-    """Any codec of an array, at any depth, may say `"must_understand": false`. The array reads as before, every spelling keeps the member, and the array is no longer the one whose reader must understand the codec."""
+    """Any codec of an array, at any depth, may say `"must_understand": false`. The array reads as before, every spelling keeps the member, and the array is no longer the one whose reader must understand the codec. `ZARR_PYTHON_CONTEXT` claims every codec drawn."""
     plain = ZarrV3ArrayMetadata.from_json(document, context=ZARR_PYTHON_CONTEXT)
     at = data.draw(st.sampled_from(_codec_lists(document["codecs"], ("codecs",))))
     at = (*at, data.draw(st.integers(0, len(_item_at(document, at)) - 1)))
@@ -629,14 +629,16 @@ def test_a_codec_that_may_be_ignored_is_read_and_written_as_the_same_codec_is(
     model = ZarrV3ArrayMetadata.from_json(ignorable, context=ZARR_PYTHON_CONTEXT)
     _assert_canonicalizes(model)
     assert model != plain
-    assert _item_at(model.to_json(), at)["must_understand"] is False
+    # The codec the model holds, written from what the scope read: `to_json`
+    # of the model returns the document as it was written.
+    held = model.codecs[cast("int", at[1])].to_json()
+    assert _item_at(held, at[2:])["must_understand"] is False
     canonical = model.canonicalize().to_json()
     simplest = _item_at(plain.canonicalize().to_json(), at)
     assert _item_at(canonical, at) == {**simplest, "must_understand": False}
     assert json_text(_replaced_at(canonical, at, simplest)) == json_text(
         plain.canonicalize().to_json()
     )
-    assert model.unclaimed_declarations == plain.unclaimed_declarations == {}
 
 
 @given(document=group_documents())

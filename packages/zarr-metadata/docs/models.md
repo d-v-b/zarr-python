@@ -206,7 +206,9 @@ A model has two lists of what its context does not recognize:
   looks at any depth, such as a codec inside a shard. It leaves out a
   codec, a storage transformer or an extra field that says
   `"must_understand": false`, and every declaration inside it. When it is
-  empty, a reader can open the node.
+  empty, the context claims every declaration a reader must understand.
+  `read_openable_node_metadata_v3` also checks the codecs that are left
+  once a reader ignores the ones it may ignore.
 
 ## Equality
 
@@ -339,8 +341,8 @@ The canonical document is written from the same parts that `==` compares:
   `storage_transformers` is still written in the shortest form every
   reader accepts, without an empty `configuration` or a `must_understand`
   of `true`. A `must_understand` of `false` on a codec or a storage
-  transformer is kept, and an extra field keeps its `must_understand` as
-  written.
+  transformer is kept, though a Zarr v3.0 reader does not accept it, and
+  an extra field keeps its `must_understand` as written.
 
 A v2 codec is written with each numcodecs default it leaves out, as its
 definition's `canonical` writes it. A v2 float fill value is written as

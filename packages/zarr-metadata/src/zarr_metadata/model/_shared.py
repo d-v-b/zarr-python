@@ -32,7 +32,7 @@ from zarr_metadata.definition._scope import Conflict, claim_key
 from zarr_metadata.v3._definition import ExtraFieldDefinition
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping, Sequence
+    from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 
     from zarr_metadata._common import JSONValue
     from zarr_metadata._typed_json import Loc
@@ -250,27 +250,101 @@ def canonical_members(
     return canonical
 
 
+def _inside(loc: Loc, outer: Loc) -> bool:
+    """Whether `loc` is `outer` or a location inside it."""
+    return loc[: len(outer)] == outer
+
+
+def ignored_declarations_of(
+    declarations: Iterable[tuple[Loc, ResolvedDeclaration[Any]]], waived: Iterable[str]
+) -> tuple[Loc, ...]:
+    """The location of each of `declarations` (a reading's declarations, at every depth) that a reader that understands the scope ignores, and of each extra field whose key is in `waived`.
+
+    A reader may ignore a codec or a storage transformer that says
+    `"must_understand": false`, and an extra field whose key is in
+    `waived`, which is a member that says the same. A reader that
+    understands the scope ignores one that nothing in the scope claims.
+    It also ignores one the scope claims that holds a declaration it must
+    understand and that nothing in the scope claims, since it cannot use
+    the one without the other. It ignores each whole. A declaration held
+    by an ignored one is not listed again, unless it is ignored for a
+    reason of its own.
+    """
+    found = list(declarations)
+    ignored: list[Loc] = [(key,) for key in waived]
+    unclaimed = {loc for loc, declaration in found if isinstance(declaration, UnclaimedDeclaration)}
+    required = [
+        loc for loc, declaration in found if loc in unclaimed and declaration.must_understand
+    ]
+    # The deepest first: whether a declaration is ignored depends on
+    # whether the ones it holds are.
+    for loc in sorted(
+        (loc for loc, declaration in found if not declaration.must_understand),
+        key=len,
+        reverse=True,
+    ):
+        if loc in ignored:
+            continue
+        if loc in unclaimed or any(
+            _inside(inner, loc) and not any(_inside(inner, outer) for outer in ignored)
+            for inner in required
+        ):
+            ignored.append(loc)
+    return tuple(ignored)
+
+
 def unclaimed_declarations_of(
     declarations: Iterable[tuple[Loc, ResolvedDeclaration[Any]]], waived: Iterable[str]
 ) -> dict[Loc, UnclaimedDeclaration]:
     """Each of `declarations` (a reading's declarations, at every depth) that nothing in scope claims and that a reader must understand, by its location.
 
-    A reader may ignore a codec or a storage transformer that says
-    `"must_understand": false`, and an extra field whose key is in
-    `waived`, which is a member that says the same. It may ignore each of
-    them whole, whether or not a definition claims it. So neither is
-    listed, and no declaration inside one is listed.
+    A declaration a reader ignores, as `ignored_declarations_of` lists
+    them, is not one it must understand, and neither is a declaration
+    inside one. So neither is listed.
     """
-    ignored = frozenset(waived)
     found = list(declarations)
-    ignorable = [loc for loc, declaration in found if not declaration.must_understand]
+    ignored = ignored_declarations_of(found, waived)
     return {
         loc: declaration
         for loc, declaration in found
         if isinstance(declaration, UnclaimedDeclaration)
-        and not (len(loc) != 0 and loc[0] in ignored)
-        and not any(loc[: len(outer)] == outer for outer in ignorable)
+        and not any(_inside(loc, outer) for outer in ignored)
     }
+
+
+def without_items(value: object, left_out: Collection[Loc], at: Loc = ()) -> object:
+    """`value`, the JSON at `at` in a document, without the item of an array at each location in `left_out`. A location that is not an item of an array is kept."""
+    if not any(_inside(loc, at) for loc in left_out):
+        return value
+    if is_object(value):
+        return {
+            key: without_items(member, left_out, (*at, cast("str", key)))
+            for key, member in value.items()
+        }
+    if is_array(value):
+        return tuple(
+            without_items(item, left_out, (*at, index))
+            for index, item in enumerate(value)
+            if (*at, index) not in left_out
+        )
+    return value
+
+
+def restored_loc(loc: Loc, left_out: Collection[Loc]) -> Loc:
+    """`loc`, a location in a document that `without_items` took the items at `left_out` from, as the location of the same value in the document they were taken from."""
+    restored: list[str | int] = []
+    for step in loc:
+        if isinstance(step, int):
+            parent = tuple(restored)
+            for gone in sorted(
+                last
+                for *before, last in left_out
+                if tuple(before) == parent and isinstance(last, int)
+            ):
+                if gone <= step:
+                    step += 1
+        restored.append(step)
+    return tuple(restored)
 
 
 def _refuse_declarations(key: str, value: object) -> None:

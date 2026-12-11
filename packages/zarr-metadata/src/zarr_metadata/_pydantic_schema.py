@@ -41,7 +41,7 @@ unchanged.
 
 
 class ZarrV3NamedConfigJSON(TypedDict, closed=True):
-    """Closed v3 named configuration where `must_understand` may be `false`: a codec, a storage transformer, or a declaration read on its own, outside a document."""
+    """Closed v3 named configuration where `must_understand` may be `false`: a codec or a storage transformer."""
 
     name: ExtensionName
     configuration: NotRequired[Mapping[str, JSONValue]]

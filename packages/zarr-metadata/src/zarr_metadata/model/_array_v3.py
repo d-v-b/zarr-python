@@ -649,11 +649,13 @@ class ZarrV3ArrayMetadata(Keyed):
     def unclaimed_declarations(self) -> dict[Loc, UnclaimedDeclaration]:
         """Every declaration nothing in scope claims and a reader must understand, at any depth, by its location in the document. A codec, a storage transformer or an extra field that says `"must_understand": false` is left out, with every declaration inside it, claimed or not, since a reader may ignore it whole.
 
-        This answers whether a reader can open the array: the spec requires
-        a reader to refuse a node with a declaration it does not understand, and
-        the scope is what the reader understands. A codec inside a shard is
-        located inside the shard's configuration. The model only reports
-        these declarations; refusing to open is up to the reader.
+        The spec requires a reader to refuse a node with a declaration it
+        does not understand, and the scope is what the reader understands.
+        A codec inside a shard is located inside the shard's configuration.
+        The model only reports these declarations; refusing to open is up to
+        the reader. An empty result does not say that the codecs left once a
+        reader ignores the ones it may ignore are ones it can use;
+        `read_openable_node_metadata_v3` checks that too.
         """
         return unclaimed_declarations_of(
             self._reading.declarations(), waived_members(self._shown[2])

@@ -1312,26 +1312,16 @@ def test_a_codec_or_a_storage_transformer_may_say_must_understand_false(
 
 
 @pytest.mark.parametrize("field", ["data_type", "chunk_grid", "chunk_key_encoding"])
-def test_error_must_understand_false_where_the_spec_does_not_support_it(field: str) -> None:
-    """The spec does not support `must_understand: false` on a data type, a chunk grid or a chunk key encoding, so it is a problem there."""
-    document: dict[str, Any] = dict(ZarrV3ArrayMetadata.create_default().to_json())
-    written = document[field]
-    named = {"name": written} if isinstance(written, str) else dict(written)
-    document[field] = {**named, "must_understand": False}
-    reading = read_array_metadata_v3(document)
-    assert [(problem.loc, problem.kind) for problem in reading.problems] == [
-        ((field, "must_understand"), "invalid_value")
-    ]
-
-
-@pytest.mark.parametrize("field", ["data_type", "chunk_grid", "chunk_key_encoding"])
 def test_required_extension_points_reject_must_understand_false(field: str) -> None:
-    """Core extension points needed to locate or decode chunks cannot be ignored."""
-    doc: dict[str, object] = dict(ZarrV3ArrayMetadata.create_default().to_json())
-    doc[field] = {"name": "optional", "must_understand": False}
-    assert [(problem.loc, problem.kind) for problem in read_array_metadata_v3(doc).problems] == [
-        ((field, "must_understand"), "invalid_value")
-    ]
+    """Core extension points needed to locate or decode chunks cannot be ignored, whether or not a definition claims the name. The spec does not support `must_understand: false` there."""
+    doc: dict[str, Any] = dict(ZarrV3ArrayMetadata.create_default().to_json())
+    written = doc[field]
+    named = {"name": written} if isinstance(written, str) else dict(written)
+    for declaration in ({"name": "optional"}, named):
+        doc[field] = {**declaration, "must_understand": False}
+        assert [
+            (problem.loc, problem.kind) for problem in read_array_metadata_v3(doc).problems
+        ] == [((field, "must_understand"), "invalid_value")]
 
 
 def test_v3_codecs_cannot_be_empty() -> None:
