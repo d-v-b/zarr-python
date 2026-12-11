@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
@@ -336,22 +336,76 @@ def test_error_members_are_not_compared_in_a_v2_document_that_is_not_typed(
     }
 
 
-def test_error_a_reading_shows_the_codecs_of_a_v2_document_that_is_not_typed() -> None:
+def _kinds(value: object) -> object:
+    """`value`, the `compressor` or `filters` of a reading, with each declaration replaced by its type."""
+    if value is None or value is UNSET:
+        return value
+    if isinstance(value, tuple):
+        return tuple(type(entry) for entry in cast("tuple[object, ...]", value))
+    return type(value)
+
+
+@pytest.mark.parametrize(
+    ("doc", "compressor", "filters"),
+    [
+        (_array(order="Q", compressor=None, filters=None), None, None),
+        ({**_without("compressor"), "order": "Q", "filters": []}, UNSET, ()),
+        ({**_without("filters"), "compressor": "zlib"}, UNSET, UNSET),
+        (_array(order="Q", compressor=ZLIB, filters=5), AcceptedDeclaration, UNSET),
+        (
+            _array(order="Q", compressor={"id": 5}, filters=[DELTA, 5]),
+            RefusedDeclaration,
+            (AcceptedDeclaration, RefusedDeclaration),
+        ),
+    ],
+    ids=[
+        "both-null",
+        "no-compressor-and-no-filters-in-the-list",
+        "a-compressor-that-is-a-string-and-no-filters",
+        "filters-that-are-a-number",
+        "codecs-that-are-not-codecs",
+    ],
+)
+def test_error_a_reading_shows_the_codecs_of_a_v2_document_that_is_not_typed(
+    doc: dict[Any, Any], compressor: object, filters: object
+) -> None:
     """The reading of a document with a problem still tells a `compressor` or `filters` written as `null` (None) from one the document does not have, or that is neither a codec nor `null` (`UNSET`), and holds each codec that was read, an empty list of filters included."""
-    reading = read_array_metadata_v2(_array(order="Q", compressor=None, filters=None))
-    assert (reading.compressor, reading.filters) == (None, None)
-    reading = read_array_metadata_v2({**_without("compressor"), "order": "Q", "filters": []})
-    assert (reading.compressor, reading.filters) == (UNSET, ())
-    reading = read_array_metadata_v2({**_without("filters"), "compressor": "zlib"})
-    assert (reading.compressor, reading.filters) == (UNSET, UNSET)
-    reading = read_array_metadata_v2(_array(order="Q", compressor=ZLIB, filters=5))
-    assert isinstance(reading.compressor, AcceptedDeclaration)
-    assert reading.filters is UNSET
-    reading = read_array_metadata_v2(_array(order="Q", compressor={"id": 5}, filters=[DELTA, 5]))
-    assert isinstance(reading.compressor, RefusedDeclaration)
-    assert reading.filters is not UNSET
-    assert reading.filters is not None
-    assert [type(entry) for entry in reading.filters] == [AcceptedDeclaration, RefusedDeclaration]
+    reading = read_array_metadata_v2(doc)
+    assert reading.metadata is None
+    assert (_kinds(reading.compressor), _kinds(reading.filters)) == (compressor, filters)
+
+
+def test_error_problems_come_by_member_then_by_declaration_then_between_members() -> None:
+    """The problems of a v2 array document come in a fixed order: each member's own, in the order the TypedDict declares the members; then each member the TypedDict does not declare; then each declaration's, in the order the document writes them; then, in a typed document, those between two members."""
+    untyped = {
+        "filters": [ZLIB_99],
+        "order": "Q",
+        "extra": b"x",
+        "compressor": ZLIB_99,
+        "dtype": "<f3",
+        "chunks": "x",
+        "shape": [-1],
+        "zarr_format": 2,
+        "fill_value": 0,
+    }
+    assert [problem.loc for problem in read_array_metadata_v2(untyped).problems] == [
+        ("shape", 0),
+        ("chunks",),
+        ("order",),
+        ("extra",),
+        ("filters", 0, "level"),
+        ("compressor", "level"),
+        ("dtype",),
+    ]
+    typed = {**untyped, "order": "C", "chunks": [2, 2], "shape": [4], "dtype": "|u1"}
+    typed["fill_value"] = 300
+    assert [problem.loc for problem in read_array_metadata_v2(typed).problems] == [
+        ("extra",),
+        ("filters", 0, "level"),
+        ("compressor", "level"),
+        ("chunks",),
+        ("fill_value",),
+    ]
 
 
 def test_error_a_member_the_v2_array_document_does_not_declare_must_be_json() -> None:
