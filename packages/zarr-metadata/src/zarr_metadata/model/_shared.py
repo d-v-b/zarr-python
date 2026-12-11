@@ -291,7 +291,10 @@ def read_declarations(
     as the scope read it, by the member's key; the declarations of each
     member that holds a list of them, in order, by the member's key; and
     every problem, located in the document. A member that holds an empty
-    list, or has a problem of its type, has no key in either.
+    list, or has a problem of its type, has no key in either. A
+    declaration nested deeper than an entry of a member's list is listed
+    under the member's key all the same, so where it was is not kept: no
+    document a reader types has one.
     """
     read: dict[str, ResolvedDeclaration[Any]] = {}
     listed: dict[str, list[ResolvedDeclaration[Any]]] = {}

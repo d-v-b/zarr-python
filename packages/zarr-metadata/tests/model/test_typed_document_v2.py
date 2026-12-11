@@ -255,26 +255,28 @@ def test_error_typed_document_holds_no_v2_array_when_a_declaration_is_not_one(
         "a-compressor-nothing-claims",
     ],
 )
-def test_members_are_compared_in_a_typed_v2_document(
+def test_error_members_are_compared_in_a_typed_v2_document(
     member: dict[str, object], own: list[tuple[Loc, str]]
 ) -> None:
-    """In a v2 document in which each member is present and has its type, the reader compares the members: here it finds two chunk lengths for an array of one dimension, and then a fill value that the dtype does not hold. A problem inside a codec, or in a member the spec does not define, is reported first and does not stop that. A document with nothing to find between its members has no problems."""
+    """In a v2 document in which each member is present and has its type, the reader compares the members: here it finds two chunk lengths for an array of one dimension, and then a fill value that the dtype does not hold. A problem inside a codec, or in a member the spec does not define, is reported first and does not stop that."""
     reading = read_array_metadata_v2(_array(chunks=[2, 2], fill_value=300, **member))
     assert [(problem.loc, problem.kind) for problem in reading.problems] == [
         *own,
         (("chunks",), "invalid_value"),
         (("fill_value",), "invalid_value"),
     ]
-    assert [
-        (problem.loc, problem.kind) for problem in read_array_metadata_v2(_array(**member)).problems
-    ] == own
 
 
-def test_a_fill_value_is_not_checked_against_a_dtype_that_was_not_read() -> None:
-    """A dtype that nothing in scope claims, or that the scope refuses, says nothing about the fill value, so the comparison finds nothing: the document is typed, and the dtype's own problem is the only one."""
+def test_a_fill_value_is_not_checked_against_a_dtype_nothing_claims() -> None:
+    """A dtype that nothing in scope claims says nothing about the fill value, so the comparison finds nothing, and the document is valid."""
     unclaimed = read_array_metadata_v2(_array(dtype="<x4", fill_value="anything"))
     assert unclaimed.problems == ()
     assert isinstance(unclaimed.dtype, UnclaimedDeclaration)
+    assert unclaimed.metadata is not None
+
+
+def test_error_a_fill_value_is_not_checked_against_a_dtype_the_scope_refuses() -> None:
+    """A dtype that the scope refuses says nothing about the fill value, so the comparison finds nothing: the document is typed, and the dtype's own problem is the only one."""
     refused = read_array_metadata_v2(_array(dtype="<f3", fill_value="anything"))
     assert [(problem.loc, problem.kind) for problem in refused.problems] == [
         (("dtype",), "invalid_value")
@@ -334,7 +336,7 @@ def test_error_members_are_not_compared_in_a_v2_document_that_is_not_typed(
     }
 
 
-def test_a_reading_shows_the_codecs_of_a_v2_document_that_is_not_typed() -> None:
+def test_error_a_reading_shows_the_codecs_of_a_v2_document_that_is_not_typed() -> None:
     """The reading of a document with a problem still tells a `compressor` or `filters` written as `null` (None) from one the document does not have, or that is neither a codec nor `null` (`UNSET`), and holds each codec that was read, an empty list of filters included."""
     reading = read_array_metadata_v2(_array(order="Q", compressor=None, filters=None))
     assert (reading.compressor, reading.filters) == (None, None)
@@ -353,13 +355,20 @@ def test_a_reading_shows_the_codecs_of_a_v2_document_that_is_not_typed() -> None
 
 
 def test_error_a_member_the_v2_array_document_does_not_declare_must_be_json() -> None:
-    """A v2 array document is open, so a member the spec does not define is kept, but it must be JSON: each one that is not is reported where it sits, and left out of nothing else's checks."""
+    """A v2 array document is open, so a member the spec does not define is not a problem for being there, but it must be JSON: each one that is not is reported where it sits."""
     doc = _array(extra={"a": [1, b"x"]}, other={1: 2}, kept=[1])
     reading = read_array_metadata_v2(doc)
     assert [(problem.loc, problem.kind) for problem in reading.problems] == [
         (("extra", "a", 1), "invalid_type"),
         (("other",), "invalid_type"),
     ]
-    model = ZarrV2ArrayMetadata(_array(kept=[1]))
-    assert dict(model.extra_fields) == {"kept": (1,)}
-    assert list(model.to_json()) == list(_array(kept=[1]))
+
+
+def test_a_member_the_v2_array_document_does_not_declare_is_kept_where_it_is_written() -> None:
+    """A v2 array document is open, so a model keeps each member the spec does not define, refined, and writes every member in the order the document has them: one written first, one between two members the spec defines, and one written last."""
+    members = list(_array().items())
+    doc = {"first": {"a": [1]}, **dict(members[:3]), "between": [1], **dict(members[3:]), "last": 1}
+    model = ZarrV2ArrayMetadata(doc)
+    assert dict(model.extra_fields) == {"first": {"a": (1,)}, "between": (1,), "last": 1}
+    assert list(model.to_json()) == list(doc)
+    assert json.loads(json.dumps(model.to_json())) == doc

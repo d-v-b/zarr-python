@@ -92,8 +92,10 @@ against each other.
 - `read_array_metadata_v2` reads an array document with its attributes
   under `attributes`. Its declarations are the `dtype`, the `compressor`
   and each entry of `filters`. In the reading, a `compressor` or
-  `filters` that the document writes as `null` is `None`, and one that
-  the document does not have, or that has not its type, is `UNSET`.
+  `filters` that the document writes as `null` is `None`. A `compressor`
+  that the document does not have, or that is neither an object nor
+  `null`, is `UNSET`, and so is a `filters` that the document does not
+  have, or that is neither an array nor `null`.
 - `read_group_metadata_v2` reads a group document. A group has no
   declarations, and no member that depends on another.
 - `read_node_metadata_v2` reads the files of a node, each as decoded

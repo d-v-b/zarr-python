@@ -22,7 +22,6 @@ from zarr_metadata._json import (
     prefixed,
     refine_json,
     with_input,
-    within,
 )
 from zarr_metadata._sentinel import UNSET
 from zarr_metadata._typed_json import typeddict_keys
@@ -173,16 +172,14 @@ def _reading_at(model: ZarrV2ArrayMetadata, at: Loc) -> ZarrV2ArrayMetadataReadi
 
 
 def read_array_v2(
-    value: object, context: ZarrV2Context, *, at: Loc = ()
+    value: object, context: ZarrV2Context
 ) -> tuple[ZarrV2ArrayMetadataReading, ArrayMembersV2 | None]:
     """Read `value`, a v2 array document, once in `context`, without building its model. Return the reading and the other members, refined; the members are None when the document has a problem.
 
     `dtype`, `compressor` and `filters` are read in `context`. A dtype or
     codec that the scope refuses is a problem. One that the scope does
     not claim is not a problem. `compressor` and `filters` are required
-    keys that may be `None`. `at` is the location of this document within
-    the input document. Nesting depth is counted from the root of the
-    input document. The problems are located relative to this document.
+    keys that may be `None`. The problems are located in the document.
     """
     if not is_object(value):
         return ZarrV2ArrayMetadataReading(problems=not_an_object(value)), None
@@ -197,13 +194,13 @@ def read_array_v2(
     # present within the metadata object and SHOULD be ignored by
     # implementations" (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v2/v2.0.rst#L91-L92), and its TypedDict says so, so a member it
     # does not declare is not a problem just for being there.
-    typed = typed_document(value, ZarrV2ArrayMetadataJSON, at)
+    typed = typed_document(value, ZarrV2ArrayMetadataJSON, ())
     problems: list[ValidationProblem] = list(typed.problems)
-    extra_fields, found = read_extra_fields_v2(typed.extension_fields, at)
+    extra_fields, found = read_extra_fields_v2(typed.extension_fields)
     problems.extend(found)
     # A typestr is read by its family's definition, a list of field records
     # as a struct, and a codec by the definition that claims its id.
-    read, listed, found = read_declarations(typed, context, at)
+    read, listed, found = read_declarations(typed, context, ())
     problems.extend(found)
     document = typed.document
     if document is not None:
@@ -266,22 +263,27 @@ def compare_members_v2(
 
 
 def read_extra_fields_v2(
-    fields: Mapping[str, object], at: Loc
+    fields: Mapping[str, object],
 ) -> tuple[dict[str, JSONValue], tuple[ValidationProblem, ...]]:
-    """Read each of `fields`, the members of a v2 array document at `at` that its TypedDict does not declare, as written (`TypedDocument.extension_fields`). Return each member that is JSON, refined, and every problem, located in the document.
+    """Read each of `fields`, the members of a v2 array document that its TypedDict does not declare, as written (`TypedDocument.extension_fields`). Return each member that is JSON, refined, and every problem, located in the document.
 
     A v2 document has no extension fields for a scope to read: a reader
-    ignores a member the spec does not define. Ignored does not mean
-    unchecked. Like a v3 member that nothing claims, and like attributes,
-    the member must be JSON, as the TypedDict's `extra_items` says.
+    ignores a member the spec does not define ("SHOULD be ignored by
+    implementations",
+    https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v2/v2.0.rst#L91-L92).
+    Ignored does not mean unchecked. The array metadata "is encoded
+    using JSON"
+    (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v2/v2.0.rst#L48),
+    so each of its members is JSON, as the TypedDict's `extra_items`
+    says.
     """
     values: dict[str, JSONValue] = {}
     problems: list[ValidationProblem] = []
     for key, value in fields.items():
-        refined, found = refine_json(value, (*at, key))
+        refined, found = refine_json(value, (key,))
         if len(found) == 0:
             values[key] = refined
-        problems.extend(within(found, at))
+        problems.extend(found)
     return values, tuple(problems)
 
 

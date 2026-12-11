@@ -87,7 +87,7 @@ class GroupMembersV2:
 
 
 def read_group_v2(
-    value: object, *, at: Loc = ()
+    value: object,
 ) -> tuple[tuple[ValidationProblem, ...], GroupMembersV2 | None]:
     """Read `value`, a v2 group document in the merged form: the `.zgroup` members, plus an optional `attributes` object from `.zattrs`. Return every problem, and the members, refined; the members are None when the document has a problem.
 
@@ -96,14 +96,12 @@ def read_group_v2(
     depends on another, so typing it is the whole read, and no scope is
     needed. The TypedDict is closed ("Other keys MUST NOT be present",
     https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v2/v2.0.rst#L313),
-    so a member it does not declare is a problem. `at` is the location of
-    this document within the input document. Nesting depth is counted
-    from the root of the input document. The problems are located
-    relative to this document.
+    so a member it does not declare is a problem. The problems are
+    located in the document.
     """
     if not is_object(value):
         return not_an_object(value), None
-    typed = typed_document(value, ZarrV2GroupMetadataJSON, at)
+    typed = typed_document(value, ZarrV2GroupMetadataJSON, ())
     problems = with_input(typed.problems, value)
     document = typed.document
     if document is None:
