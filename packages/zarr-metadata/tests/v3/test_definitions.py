@@ -58,10 +58,12 @@ from zarr_metadata.v3.chunk_grid.regular import REGULAR_CHUNK_GRID
 from zarr_metadata.v3.codec.gzip import GZIP_CODEC, GzipCodecConfiguration
 from zarr_metadata.v3.data_type.int8 import INT8_DATA_TYPE
 from zarr_metadata.v3.data_type.raw import RAW_BYTES_DATA_TYPE
+from zarr_metadata.v3.data_type.struct import STRUCT_DATA_TYPE
 from zarr_metadata.v3.definition import (
     CORE_AND_EXTENSIONS_CONTEXT,
     CORE_CONTEXT,
     ArrayArrayCodecDefinition,
+    ArrayExtraFieldDefinition,
     BytesBytesCodecDefinition,
     ChunkGridDefinition,
     ChunkKeyEncodingDefinition,
@@ -764,29 +766,36 @@ def test_error_the_configuration_is_not_an_object() -> None:
 
 def test_error_must_understand_false_is_refused() -> None:
     # The envelope's problem is reported with the declaration. The configuration
-    # was read, so a later layer can still check the codec.
+    # was read, so a later layer can still check the data type.
     resolved, found = resolve(
-        {"name": "crc32c", "must_understand": False}, CodecDefinition, CONTEXT
+        {"name": "int8", "must_understand": False}, DataTypeDefinition, CONTEXT
     )
     assert isinstance(resolved, AcceptedDeclaration)
+    assert resolved.must_understand
     assert _locs(found) == [(("must_understand",), "invalid_value")]
 
 
 @pytest.mark.parametrize(
-    ("member", "kind"),
+    ("member", "kind", "found"),
     [
-        ("data_type", DataTypeDefinition),
-        ("chunk_grid", ChunkGridDefinition),
-        ("chunk_key_encoding", ChunkKeyEncodingDefinition),
-        ("codecs", CodecDefinition),
-        ("storage_transformers", StorageTransformerDefinition),
+        ("data_type", DataTypeDefinition, [(("must_understand",), "invalid_value")]),
+        ("chunk_grid", ChunkGridDefinition, [(("must_understand",), "invalid_value")]),
+        (
+            "chunk_key_encoding",
+            ChunkKeyEncodingDefinition,
+            [(("must_understand",), "invalid_value")],
+        ),
+        ("codecs", CodecDefinition, []),
+        ("storage_transformers", StorageTransformerDefinition, []),
     ],
 )
-def test_error_must_understand_false_is_refused_wherever_the_model_refuses_it(
-    member: str, kind: type[Definition[Any]]
+def test_must_understand_false_is_read_as_the_model_reads_it(
+    member: str, kind: type[Definition[Any]], found: list[object]
 ) -> None:
     # One interpretation of the spec, applied by two readers: reading a declaration
     # here, and the model's validator. If only one of them changes, this fails.
+    # The spec supports the member on a codec and on a storage transformer,
+    # and on no other kind.
     declaration: dict[str, JSONValue] = {"name": "acme.example", "must_understand": False}
     listed = member in ("codecs", "storage_transformers")
     document: dict[str, object] = dict(ZarrV3ArrayMetadata.create_default().to_json())
@@ -797,8 +806,79 @@ def test_error_must_understand_false_is_refused_wherever_the_model_refuses_it(
         for problem in read_array_metadata_v3(document).problems
         if problem.loc[: len(at)] == at
     ]
-    assert _locs(resolve(declaration, kind, CORE_AND_EXTENSIONS_CONTEXT)[1]) == by_model
-    assert by_model == [(("must_understand",), "invalid_value")]
+    resolved, problems = resolve(declaration, kind, CORE_AND_EXTENSIONS_CONTEXT)
+    assert _locs(problems) == by_model
+    assert by_model == found
+    assert resolved.must_understand == (len(found) != 0)
+
+
+@pytest.mark.parametrize(
+    ("declaration", "kind", "must_understand"),
+    [
+        ({"name": "crc32c", "must_understand": False}, CodecDefinition, False),
+        ({"name": "acme.unknown", "must_understand": False}, CodecDefinition, False),
+        ({"name": "acme.unknown", "must_understand": False}, StorageTransformerDefinition, False),
+        (
+            {"name": "gzip", "configuration": {"level": 99}, "must_understand": False},
+            CodecDefinition,
+            False,
+        ),
+        ({"name": "crc32c", "must_understand": True}, CodecDefinition, True),
+        ({"name": "crc32c"}, CodecDefinition, True),
+        ("crc32c", CodecDefinition, True),
+        ({"name": "acme.unknown", "must_understand": 0}, CodecDefinition, True),
+        ({"name": "int8", "must_understand": False}, DataTypeDefinition, True),
+        ({"acme": {"must_understand": False}}, ArrayExtraFieldDefinition, False),
+        ({"acme": {"must_understand": True}}, ArrayExtraFieldDefinition, True),
+        ({"acme": {"a": 1}}, ArrayExtraFieldDefinition, True),
+    ],
+    ids=[
+        "accepted-codec",
+        "unclaimed-codec",
+        "unclaimed-storage-transformer",
+        "refused-codec",
+        "true",
+        "absent",
+        "bare-name",
+        "not-a-boolean",
+        "a-kind-that-must-be-understood",
+        "extra-field-waived",
+        "extra-field-true",
+        "extra-field-absent",
+    ],
+)
+def test_a_declaration_says_whether_a_reader_must_understand_it(
+    declaration: JSONValue, kind: type[Definition[Any]], must_understand: bool
+) -> None:
+    # Whatever the scope made of the declaration -- accepted, unclaimed or
+    # refused -- it says whether a reader may ignore it. Only a codec, a
+    # storage transformer and an extra field can say so.
+    resolved, _ = resolve(declaration, kind, CONTEXT)
+    assert resolved.must_understand == must_understand
+
+
+def test_a_declaration_that_may_be_ignored_is_not_the_one_that_must_be_understood() -> None:
+    # `must_understand: false` changes what a reader that does not know the
+    # codec does, so it is part of what the declaration means: it is kept
+    # in every spelling, and compared.
+    ignorable = {"name": "crc32c", "must_understand": False}
+    resolved, problems = resolve(ignorable, CodecDefinition, CONTEXT)
+    plain, _ = resolve("crc32c", CodecDefinition, CONTEXT)
+    assert isinstance(resolved, AcceptedDeclaration)
+    assert problems == ()
+    assert resolved.to_json() == ignorable
+    assert canonical_of(resolved, problems) == ignorable
+    assert resolved != plain
+    assert resolved == resolve({**ignorable, "configuration": {}}, CodecDefinition, CONTEXT)[0]
+    assert hash(resolved) == hash(resolve(ignorable, CodecDefinition, CONTEXT)[0])
+    assert pickle.loads(pickle.dumps(resolved)) == resolved
+    unclaimed, problems = resolve(
+        {"name": "acme.unknown", "must_understand": False}, CodecDefinition, CONTEXT
+    )
+    assert isinstance(unclaimed, UnclaimedDeclaration)
+    assert problems == ()
+    assert unclaimed.to_json() == {"name": "acme.unknown", "must_understand": False}
+    assert unclaimed != resolve("acme.unknown", CodecDefinition, CONTEXT)[0]
 
 
 def _ruled_by(
@@ -917,14 +997,14 @@ def test_error_a_nested_declaration_in_extra_items_is_judged_where_it_sits() -> 
 
 
 def test_error_a_nested_envelope_s_problem_is_its_own_and_the_rules_are_asked() -> None:
-    # A nested `must_understand` of false is reported at its location, as
-    # in a document, and the stack is still read.
-    unread = {"name": "crc32c", "must_understand": False}
+    # A nested envelope member that is not one is reported at its location,
+    # as in a document, and the stack is still read.
+    unread = {"name": "crc32c", "typo": 1}
     resolved, found = resolve(
         {"name": "acme.stack", "configuration": {"codecs": [unread]}}, CodecDefinition, CONTEXT
     )
     assert isinstance(resolved, AcceptedDeclaration)
-    assert _locs(found) == [(("configuration", "codecs", 0, "must_understand"), "invalid_value")]
+    assert _locs(found) == [(("configuration", "codecs", 0, "typo"), "unknown_key")]
     # The stack's rules still run. One rule refuses the array -> bytes
     # codec it holds, which is a problem of the stack itself.
     resolved, found = resolve(
@@ -935,7 +1015,7 @@ def test_error_a_nested_envelope_s_problem_is_its_own_and_the_rules_are_asked() 
     assert isinstance(resolved, RefusedDeclaration)
     assert _locs(found) == [
         (("configuration", "codecs", 1), "invalid_value"),
-        (("configuration", "codecs", 0, "must_understand"), "invalid_value"),
+        (("configuration", "codecs", 0, "typo"), "unknown_key"),
     ]
 
 
@@ -1127,16 +1207,23 @@ def test_read_configuration_leaves_out_a_member_a_nested_declaration_s_envelope_
     assert _locs(problems) == [(("codecs", 0, "x"), "unknown_key")]
 
 
-def test_error_read_configuration_refuses_a_nested_declaration_that_need_not_be_understood() -> (
-    None
-):
-    # A `must_understand` of false is not an unknown key, so the
-    # configuration is not returned.
+def test_error_read_configuration_refuses_a_nested_declaration_that_must_be_understood() -> None:
+    # A data type must be understood. A `must_understand` of false on one is
+    # not an unknown key, so the configuration is not returned.
+    typed, problems = STRUCT_DATA_TYPE.read_configuration(
+        {"fields": [{"name": "a", "data_type": {"name": "int8", "must_understand": False}}]}
+    )
+    assert typed is None
+    assert _locs(problems) == [(("fields", 0, "data_type", "must_understand"), "invalid_value")]
+
+
+def test_read_configuration_reads_a_nested_codec_that_may_be_ignored() -> None:
+    # A nested codec may say `must_understand: false`, as one in a document may.
     typed, problems = ACME_STACK.read_configuration(
         {"codecs": [{"name": "crc32c", "must_understand": False}]}
     )
-    assert typed is None
-    assert _locs(problems) == [(("codecs", 0, "must_understand"), "invalid_value")]
+    assert problems == ()
+    assert typed == {"codecs": ({"name": "crc32c", "must_understand": False},)}
 
 
 def test_read_configuration_is_the_check_and_then_the_rules() -> None:

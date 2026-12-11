@@ -103,16 +103,33 @@ what the package does.
 - Any other name is rejected before any definition is consulted.
 - So `""` and `"foo/bar"` are problems, not unknown extensions.
 
-**`must_understand: false` is rejected at every extension point**,
-including codecs and storage transformers.
+**`must_understand: false` is accepted on a codec and on a storage
+transformer**, and rejected on a data type, a chunk grid and a chunk key
+encoding.
 
-- The
+- This rule is the spec's. The
   [core spec](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/core/index.html#must-understand)
-  names only the data type, chunk grid and chunk key encoding.
-- But a reader that skips a codec reads wrong bytes. That is just as bad as
-  a reader that skips a data type and reads wrong values.
-- On an unknown top-level member, `must_understand` keeps its meaning: a
-  reader can skip that member.
+  says "An extension object MAY explicitly set `must_understand=False` if
+  implementations can ignore its presence", and that this "is not
+  supported for the following extension points: data type, chunk grid,
+  and chunk key encoding".
+- A codec or a storage transformer that says it is read like any other.
+  If a definition in the context claims its name, its configuration is
+  checked, and a problem in it is reported.
+- The declaration's `must_understand` is then `False`. If nothing in the
+  context claims the declaration, `unclaimed_declarations` leaves it out,
+  with every declaration inside it, and `read_openable_node_metadata_v3`
+  reports no problem for it.
+- The member is kept wherever the declaration is written, also by
+  `canonicalize`. A reader that does not understand the declaration may
+  ignore it only when the member is there. So a declaration that says it
+  does not equal the same declaration without it.
+- The package does not check that ignoring the declaration is safe. That
+  is the writer's statement. It also does not check what is left of the
+  codecs once one is ignored: a `codecs` list whose only array -> bytes
+  codec is unclaimed and may be ignored has no problem.
+- On an unknown top-level member, the same member lets a reader skip
+  that member.
 
 **A v3 `regular` chunk grid's chunk lengths must be at least 1**, even
 along a dimension of length 0.

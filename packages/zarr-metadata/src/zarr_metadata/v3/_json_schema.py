@@ -52,7 +52,8 @@ def declaration_json_schema_v3(
 
     The schema accepts a declaration that one of the definitions in scope reads
     (its name, its configuration as the TypedDict declares it, an optional
-    `must_understand` of `true`, and its bare name when it needs no
+    `must_understand` that is `true`, or any boolean for a codec or a
+    storage transformer, and its bare name when it needs no
     configuration). It also accepts a name that no definition claims, with
     any configuration, which is what keeps the format open. A declaration inside
     a configuration is written the same way, in the same scope, and a
@@ -114,7 +115,7 @@ def _declaration_schema(
         if static and isinstance(definition, CodecDefinition) and definition.size != "static":
             continue
         branches.extend(_read_by(definition, schemas))
-    branches.extend(_unclaimed(table))
+    branches.extend(_unclaimed(kind, table))
     return {"anyOf": branches}
 
 
@@ -165,7 +166,7 @@ def _read_by(definition: Definition[Any], schemas: Schemas) -> list[JSONValue]:
             "configuration": schemas.of(
                 EmptyConfiguration if carried else definition.configuration
             ),
-            "must_understand": {"const": True},
+            "must_understand": _must_understand(type(definition)),
         },
         "required": ["name"] if bare else ["name", "configuration"],
         "additionalProperties": False,
@@ -173,8 +174,16 @@ def _read_by(definition: Definition[Any], schemas: Schemas) -> list[JSONValue]:
     return [name, envelope] if bare else [envelope]
 
 
-def _unclaimed(table: Mapping[str, Definition[Any]]) -> list[JSONValue]:
-    """The schemas of the declarations that no definition in `table` claims: a name that none of them uses, either bare or with any configuration."""
+def _must_understand(kind: type[Definition[Any]]) -> JSONSchema:
+    """The schema of the `must_understand` member of a declaration of `kind`: any boolean for a kind a reader may ignore, a codec or a storage transformer, and `true` for the others."""
+    may_be_ignored = kind._may_be_ignored  # pyright: ignore[reportPrivateUsage]
+    return {"type": "boolean"} if may_be_ignored else {"const": True}
+
+
+def _unclaimed(
+    kind: type[Definition[Any]], table: Mapping[str, Definition[Any]]
+) -> list[JSONValue]:
+    """The schemas of the declarations of `kind` that no definition in `table` claims: a name that none of them uses, either bare or with any configuration."""
     claimed: list[JSONValue] = [written_name(definition) for definition in table.values()]
     name: JSONSchema = {"type": "string", "pattern": EXTENSION_NAME_SCHEMA_PATTERN}
     if len(claimed) != 0:
@@ -184,7 +193,7 @@ def _unclaimed(table: Mapping[str, Definition[Any]]) -> list[JSONValue]:
         "properties": {
             "name": name,
             "configuration": {"type": "object"},
-            "must_understand": {"const": True},
+            "must_understand": _must_understand(kind),
         },
         "required": ["name"],
         "additionalProperties": False,

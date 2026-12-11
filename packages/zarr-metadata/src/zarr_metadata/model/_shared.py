@@ -253,13 +253,23 @@ def canonical_members(
 def unclaimed_declarations_of(
     declarations: Iterable[tuple[Loc, ResolvedDeclaration[Any]]], waived: Iterable[str]
 ) -> dict[Loc, UnclaimedDeclaration]:
-    """Each of `declarations` (a reading's declarations, at every depth) that nothing in scope claims, by its location, except one inside an extra field whose key is in `waived`: a member that says `"must_understand": false`, which a reader may ignore whole, whether or not a definition claims it."""
+    """Each of `declarations` (a reading's declarations, at every depth) that nothing in scope claims and that a reader must understand, by its location.
+
+    A reader may ignore a codec or a storage transformer that says
+    `"must_understand": false`, and an extra field whose key is in
+    `waived`, which is a member that says the same. It may ignore each of
+    them whole, whether or not a definition claims it. So neither is
+    listed, and no declaration inside one is listed.
+    """
     ignored = frozenset(waived)
+    found = list(declarations)
+    ignorable = [loc for loc, declaration in found if not declaration.must_understand]
     return {
         loc: declaration
-        for loc, declaration in declarations
+        for loc, declaration in found
         if isinstance(declaration, UnclaimedDeclaration)
         and not (len(loc) != 0 and loc[0] in ignored)
+        and not any(loc[: len(outer)] == outer for outer in ignorable)
     }
 
 

@@ -1274,19 +1274,53 @@ def test_declaration_rejects_unknown_envelope_member() -> None:
     assert [(problem.loc, problem.kind) for problem in problems] == [(("typo",), "unknown_key")]
 
 
-@pytest.mark.parametrize("field", ["codecs", "storage_transformers"])
-def test_every_extension_point_rejects_must_understand_false(field: str) -> None:
-    """No extension point may be declared ignorable.
+@pytest.mark.parametrize(
+    ("field", "declaration"),
+    [
+        ("codecs", {"name": "gzip", "configuration": {"level": 5}, "must_understand": False}),
+        ("codecs", {"name": "optional", "must_understand": False}),
+        ("codecs", {"name": "optional", "configuration": {"a": 1}, "must_understand": False}),
+        ("storage_transformers", {"name": "optional", "must_understand": False}),
+    ],
+    ids=["claimed-codec", "unclaimed-codec", "unclaimed-codec-configured", "storage-transformer"],
+)
+def test_a_codec_or_a_storage_transformer_may_say_must_understand_false(
+    field: str, declaration: dict[str, Any]
+) -> None:
+    """A codec or a storage transformer may say a reader can ignore it, as the spec allows (https://github.com/zarr-developers/zarr-specs/blob/v3.1.0/docs/v3/core/index.rst?plain=1#L1551-L1564).
 
-    Ignoring a codec gives wrong bytes as surely as ignoring a data type
-    gives wrong values, so `must_understand` is a property of the kind of
-    metadata rather than a per-occurrence choice. The spec names only the
-    three required points; this package reads that as an oversight.
+    The declaration is read like any other. The member is part of what
+    the author wrote, so every spelling keeps it, and the declaration is
+    not the one a reader must understand. A reader that does not
+    understand it may open the array, so it is not listed as unclaimed.
     """
-    doc: dict[str, object] = dict(ZarrV3ArrayMetadata.create_default().to_json())
-    doc[field] = ({"name": "optional", "must_understand": False},)
-    assert [problem.loc for problem in read_array_metadata_v3(doc).problems] == [
-        (field, 0, "must_understand")
+    document: dict[str, Any] = dict(ZarrV3ArrayMetadata.create_default().to_json())
+    document[field] = (*document.get(field, ()), declaration)
+    assert read_array_metadata_v3(document).problems == ()
+    model = ZarrV3ArrayMetadata(document)
+    read = getattr(model, field)[-1]
+    assert not read.must_understand
+    assert read.to_json() == declaration
+    assert model.to_json()[field][-1] == declaration
+    assert model.canonicalize().to_json()[field][-1] == declaration
+    assert model.unclaimed_declarations == {}
+    understood = {key: value for key, value in declaration.items() if key != "must_understand"}
+    document[field] = (*document[field][:-1], understood)
+    other = ZarrV3ArrayMetadata(document)
+    assert getattr(other, field)[-1].must_understand
+    assert model != other
+
+
+@pytest.mark.parametrize("field", ["data_type", "chunk_grid", "chunk_key_encoding"])
+def test_error_must_understand_false_where_the_spec_does_not_support_it(field: str) -> None:
+    """The spec does not support `must_understand: false` on a data type, a chunk grid or a chunk key encoding, so it is a problem there."""
+    document: dict[str, Any] = dict(ZarrV3ArrayMetadata.create_default().to_json())
+    written = document[field]
+    named = {"name": written} if isinstance(written, str) else dict(written)
+    document[field] = {**named, "must_understand": False}
+    reading = read_array_metadata_v3(document)
+    assert [(problem.loc, problem.kind) for problem in reading.problems] == [
+        ((field, "must_understand"), "invalid_value")
     ]
 
 

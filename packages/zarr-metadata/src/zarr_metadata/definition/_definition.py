@@ -293,6 +293,8 @@ class Definition(Generic[C]):
     """The name of the kind in error messages, for example "codec"."""
     declaration_aliases: ClassVar[tuple[TypeAliasType, ...]] = ()
     """The declaration aliases used to annotate a configuration member that holds a declaration of this kind. For a codec: `ZarrV3CodecDeclaration` and `ZarrV3StaticCodecDeclaration`."""
+    _may_be_ignored: ClassVar[bool] = False
+    """Whether a declaration of this kind may say `"must_understand": false`, which lets a reader that does not understand the declaration ignore it. True for a v3 codec and a v3 storage transformer. The spec does not support it for a data type, a chunk grid or a chunk key encoding (https://github.com/zarr-developers/zarr-specs/blob/v3.1.0/docs/v3/core/index.rst?plain=1#L1551-L1564)."""
 
     name: str
     """The name the metadata uses. A scope files the definition under this name."""
@@ -344,7 +346,14 @@ class Definition(Generic[C]):
     @classmethod
     def _envelope_problems(cls, value: object) -> Problems:
         """Every reason `value` is not a valid envelope for a declaration of this kind in this format. The contents of the configuration are not checked."""
-        return envelope_problems(value, allow_must_understand_false=False)
+        return envelope_problems(value, allow_must_understand_false=cls._may_be_ignored)
+
+    @classmethod
+    def _must_understand(cls, json: JSONValue | UNSET) -> bool:
+        """Whether a reader must understand `json`, a declaration of this kind as written. False only when the kind may be ignored and the envelope says `"must_understand": false`."""
+        return not (
+            cls._may_be_ignored and is_object(json) and json.get("must_understand") is False
+        )
 
     @classmethod
     def _envelope_json(cls, name: str, configuration: Mapping[str, JSONValue]) -> JSONValue:
@@ -940,7 +949,8 @@ def _configuration_checked(
     A definition's `read_configuration` starts with this step. A member
     typed with a declaration alias holds a declaration, and its envelope is
     checked the same way as in a document. A `must_understand` of `false`
-    is a problem of the configuration, and no value is returned. An extra
+    on a kind that does not support it, such as a data type, is a problem
+    of the configuration, and no value is returned. An extra
     member is an unknown key: it is reported and left out, and the value is
     still returned. This matches how the checker reports and leaves out a
     key that a closed TypedDict does not declare. A number that is not
@@ -998,8 +1008,12 @@ def _nothing_nested() -> Nested:
 class AcceptedDeclaration(Generic[D]):
     """A declaration that a definition in scope read: the name it is written with, the definition, and the configuration the definition allowed.
 
-    A problem with the envelope (an extra envelope member, a `must_understand` of
-    `false`) is reported with the declaration, and the declaration is still read. The
+    A problem with the envelope (an extra envelope member, or a
+    `must_understand` of `false` on a kind that does not support it) is
+    reported with the declaration, and the declaration is still read. A
+    codec or a storage transformer may say `"must_understand": false`: it is
+    read the same way, `must_understand` is False, and every spelling of it
+    keeps the member. The
     same applies to a problem in a nested declaration, which belongs to that
     nested declaration, as `nested` shows. Two declarations are equal when they read
     the same, however each was spelled, as compared by `declaration_key`. For
@@ -1032,6 +1046,11 @@ class AcceptedDeclaration(Generic[D]):
     """
     read_as: type[Definition[Any]] = dataclasses.field(init=False, repr=False)
     """The kind of metadata the declaration was read as: the kind of its definition."""
+
+    @property
+    def must_understand(self) -> bool:
+        """Whether a reader must understand the declaration. False when a codec or a storage transformer is written with `"must_understand": false`. The definition in scope read the declaration either way."""
+        return self.read_as._must_understand(self.json)
 
     def __eq__(self, other: object) -> bool:
         if not is_declaration(other):
@@ -1106,6 +1125,11 @@ class UnclaimedDeclaration:
     configuration: Mapping[str, JSONValue] = dataclasses.field(init=False)
     """The configuration as written, not checked; empty when no configuration is written."""
 
+    @property
+    def must_understand(self) -> bool:
+        """Whether a reader must understand the declaration. False when a codec or a storage transformer is written with `"must_understand": false`: a reader that does not understand it may ignore it, and a model's `unclaimed_declarations` leaves it out."""
+        return self.read_as._must_understand(self.json)
+
     def __eq__(self, other: object) -> bool:
         if not is_declaration(other):
             return NotImplemented
@@ -1165,6 +1189,11 @@ class RefusedDeclaration(Generic[D]):
     """The definition that claims the name and rejected the declaration; None when nothing in scope claims it, or when the declaration has no name."""
     nested: Nested = dataclasses.field(default_factory=_nothing_nested)
     """The nested declarations, each as the scope read it; empty when the configuration was not checked against its TypedDict."""
+
+    @property
+    def must_understand(self) -> bool:
+        """Whether a reader must understand the declaration. False when a codec or a storage transformer is written with `"must_understand": false`. The declaration is refused either way."""
+        return self.read_as._must_understand(self.json)
 
     def __eq__(self, other: object) -> bool:
         if not is_declaration(other):
@@ -1283,7 +1312,13 @@ def declaration_key(declaration: ResolvedDeclaration[Any]) -> tuple[object, ...]
         view = read_only(cast("Mapping[str, JSONValue]", configuration))
         _, own = _spelled(definition, view)
         spelled = asked(definition, "canonical", lambda: json_text(cast("JSONValue", own)))
-        return ("read", definition, spelled, _nested_key(declaration.nested))
+        return (
+            "read",
+            definition,
+            spelled,
+            _nested_key(declaration.nested),
+            declaration.must_understand,
+        )
     if isinstance(declaration, UnclaimedDeclaration):
         return (
             "unclaimed",
@@ -1339,10 +1374,32 @@ def written_json(declaration: AcceptedDeclaration[Any] | UnclaimedDeclaration) -
     """A declaration that a scope accepted or left unclaimed, as a document writes it. This is `document_json` for a declaration that is JSON."""
     kind = declaration.read_as
     if isinstance(declaration, UnclaimedDeclaration):
-        return kind._unclaimed_json(declaration.json, declaration.name, declaration.configuration)
-    if kind._filed_under(declaration.name)[1] is not None:
-        return kind._envelope_json(declaration.name, {})
-    return kind._envelope_json(declaration.name, declaration.configuration)
+        written = kind._unclaimed_json(
+            declaration.json, declaration.name, declaration.configuration
+        )
+    elif kind._filed_under(declaration.name)[1] is not None:
+        written = kind._envelope_json(declaration.name, {})
+    else:
+        written = kind._envelope_json(declaration.name, declaration.configuration)
+    return _with_must_understand(written, declaration)
+
+
+def _with_must_understand(
+    written: JSONValue, declaration: AcceptedDeclaration[Any] | UnclaimedDeclaration
+) -> JSONValue:
+    """`written`, the envelope a document writes for `declaration`, with `"must_understand": false` when the declaration says it in its envelope.
+
+    The member is part of what the author wrote. A reader that does not
+    understand the declaration fails to open the node without it, so no
+    spelling leaves it out. A `must_understand` of `true` is left out,
+    because leaving it out means `true`.
+    """
+    if not declaration.read_as._may_be_ignored or declaration.must_understand:
+        return written
+    envelope: Mapping[str, JSONValue] = (
+        written if isinstance(written, Mapping) else {"name": written}
+    )
+    return {**envelope, "must_understand": False}
 
 
 def declaration_locations(definition: Definition[Any], configuration: JSONValue) -> tuple[Loc, ...]:
@@ -1562,8 +1619,9 @@ def resolve(
 
     This runs all three steps for one declaration. `data` is refined to JSON and
     its envelope is checked. An extra envelope member, a `configuration` that is not
-    an object, and a `must_understand` that is not a boolean or is `false`
-    are each a problem. The name is mapped to a definition in `context`.
+    an object, and a `must_understand` that is not a boolean are each a
+    problem. So is a `must_understand` of `false`, except on a codec or a
+    storage transformer, the two kinds a reader may ignore. The name is mapped to a definition in `context`.
     The configuration is checked against its TypedDict and by its rules.
     Each nested declaration found by the check is read the same way, in the same
     scope. A problem in a nested declaration belongs to that declaration and is
@@ -1667,9 +1725,10 @@ def _resolve_declaration(
     """Check the envelope of a refined declaration, then read the declaration.
 
     The result of the reading depends only on the configuration. An extra
-    member or a `must_understand` of `false` does not affect the
-    configuration, so it is reported alongside the declaration that was read,
-    and later layers can still check that declaration.
+    member, or a `must_understand` of `false` on a kind that does not
+    support it, does not affect the configuration, so it is reported
+    alongside the declaration that was read, and later layers can still
+    check that declaration.
     """
     envelope = _located(loc, kind._envelope_problems(data))
     resolved, found = _read(data, kind, context, loc)
@@ -1884,9 +1943,8 @@ def canonicalize(
 
     Only a declaration without problems has a simplest spelling. A simplest
     spelling expresses what the author wrote in fewer words. A key the
-    TypedDict does not declare, an extra envelope member, or a
-    `must_understand` of `false` is something the author wrote that the
-    simplest spelling would erase. So a declaration with any problem returns
+    TypedDict does not declare, or an extra envelope member, is something
+    the author wrote that the simplest spelling would erase. So a declaration with any problem returns
     None, with its problems. Otherwise each nested declaration is written in its
     own simplest spelling, and then the definition's `canonical` handles
     the rest. Its result is checked again, so a `canonical` that returns
@@ -1897,7 +1955,10 @@ def canonicalize(
     v3.0. Any other declaration is an object, `{"name": ...}`, because a Zarr
     v3.0 reader does not accept a short-hand name in `codecs`
     (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L585-L592).
-    There is no `must_understand`, because leaving it out means `true`.
+    A `must_understand` of `true` is left out, because leaving it out
+    means `true`. A `must_understand` of `false` on a codec or a storage
+    transformer is kept, because a reader that does not understand the
+    declaration may ignore it only when the member is there.
     A name that nothing in scope claims keeps the configuration it was
     written with, because only its own definition could decide how to
     simplify it. For a declaration that a scope has already read, use
@@ -1997,7 +2058,7 @@ def canonical_declaration(
     carrying = definition._carrying_name(simplified)
     if carrying is not None:
         return carrying
-    return resolved.read_as._envelope_json(name, simplified)
+    return _with_must_understand(resolved.read_as._envelope_json(name, simplified), resolved)
 
 
 def _spelled_and_checked(

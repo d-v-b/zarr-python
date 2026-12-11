@@ -38,7 +38,8 @@ can be used on its own by a caller that has only JSON:
 2. `definition.read_configuration(configuration)` returns the
    configuration as that definition reads it. It type-checks the
    configuration, checks the envelope of each nested declaration (an extra
-   member, a `must_understand` of `false`), and then runs the rules, for
+   member, a `must_understand` of `false` on a kind that does not support
+   it), and then runs the rules, for
    one configuration: `GZIP_CODEC.read_configuration({"level": 12})`.
 3. `resolve(declaration, CodecDefinition, CORE_AND_EXTENSIONS_CONTEXT)` reads a whole
    declaration in a scope. It checks the envelope, maps the name to a
