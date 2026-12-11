@@ -231,7 +231,8 @@ Here the package is stricter than the spec. The spec [allows](https://zarr-specs
 To report each unclaimed declaration that a reader must understand as a problem too, read the document with `read_openable_node_metadata_v3`. Its problems are:
 
 1. the problems of `read_node_metadata_v3`,
-2. then one problem of kind `unclaimed_declaration` for each declaration that a reader must understand and that nothing in the context claims.
+2. then one problem of kind `unclaimed_declaration` for each declaration that a reader must understand and that nothing in the context claims,
+3. then each problem the document has once the codecs and storage transformers that such a reader ignores are left out. An array whose only array -> bytes codec says `"must_understand": false` and is unclaimed has one, for example.
 
 So its reading has no problems exactly when a reader that understands the context can open the node:
 

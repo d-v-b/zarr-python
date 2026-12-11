@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import json
 import math
 import pickle
 import re
@@ -34,6 +35,7 @@ from zarr_metadata.definition import (
     resolve,
 )
 from zarr_metadata.definition._definition import (
+    canonicalize,
     item_at,
     resolve_refined,
     with_defaults,
@@ -775,41 +777,53 @@ def test_error_must_understand_false_is_refused() -> None:
     assert _locs(found) == [(("must_understand",), "invalid_value")]
 
 
-@pytest.mark.parametrize(
-    ("member", "kind", "found"),
-    [
-        ("data_type", DataTypeDefinition, [(("must_understand",), "invalid_value")]),
-        ("chunk_grid", ChunkGridDefinition, [(("must_understand",), "invalid_value")]),
-        (
-            "chunk_key_encoding",
-            ChunkKeyEncodingDefinition,
-            [(("must_understand",), "invalid_value")],
-        ),
-        ("codecs", CodecDefinition, []),
-        ("storage_transformers", StorageTransformerDefinition, []),
-    ],
-)
-def test_must_understand_false_is_read_as_the_model_reads_it(
-    member: str, kind: type[Definition[Any]], found: list[object]
-) -> None:
-    # One interpretation of the spec, applied by two readers: reading a declaration
-    # here, and the model's validator. If only one of them changes, this fails.
-    # The spec supports the member on a codec and on a storage transformer,
-    # and on no other kind.
-    declaration: dict[str, JSONValue] = {"name": "acme.example", "must_understand": False}
+def _by_model(member: str, declaration: dict[str, JSONValue]) -> list[object]:
+    """The problems the array reader finds in `declaration`, written at `member` of a default array document, located from the declaration."""
     listed = member in ("codecs", "storage_transformers")
     document: dict[str, object] = dict(ZarrV3ArrayMetadata.create_default().to_json())
     document[member] = [declaration] if listed else declaration
     at = (member, 0) if listed else (member,)
-    by_model = [
+    return [
         (problem.loc[len(at) :], problem.kind)
         for problem in read_array_metadata_v3(document).problems
         if problem.loc[: len(at)] == at
     ]
+
+
+# One interpretation of the spec, applied by two readers: reading a declaration
+# here, and the model's validator. If only one of them changes, one of the two
+# tests below fails.
+@pytest.mark.parametrize(
+    ("member", "kind"),
+    [("codecs", CodecDefinition), ("storage_transformers", StorageTransformerDefinition)],
+)
+def test_must_understand_false_is_read_wherever_the_model_reads_it(
+    member: str, kind: type[Definition[Any]]
+) -> None:
+    # The spec supports the member on a codec and on a storage transformer.
+    declaration: dict[str, JSONValue] = {"name": "acme.example", "must_understand": False}
     resolved, problems = resolve(declaration, kind, CORE_AND_EXTENSIONS_CONTEXT)
-    assert _locs(problems) == by_model
-    assert by_model == found
-    assert resolved.must_understand == (len(found) != 0)
+    assert _locs(problems) == _by_model(member, declaration) == []
+    assert not resolved.must_understand
+
+
+@pytest.mark.parametrize(
+    ("member", "kind"),
+    [
+        ("data_type", DataTypeDefinition),
+        ("chunk_grid", ChunkGridDefinition),
+        ("chunk_key_encoding", ChunkKeyEncodingDefinition),
+    ],
+)
+def test_error_must_understand_false_is_refused_wherever_the_model_refuses_it(
+    member: str, kind: type[Definition[Any]]
+) -> None:
+    # The spec does not support the member on these three kinds.
+    declaration: dict[str, JSONValue] = {"name": "acme.example", "must_understand": False}
+    resolved, problems = resolve(declaration, kind, CORE_AND_EXTENSIONS_CONTEXT)
+    assert _locs(problems) == _by_model(member, declaration)
+    assert _locs(problems) == [(("must_understand",), "invalid_value")]
+    assert resolved.must_understand
 
 
 @pytest.mark.parametrize(
@@ -857,28 +871,108 @@ def test_a_declaration_says_whether_a_reader_must_understand_it(
     assert resolved.must_understand == must_understand
 
 
-def test_a_declaration_that_may_be_ignored_is_not_the_one_that_must_be_understood() -> None:
+ACME_CACHE = StorageTransformerDefinition(name="acme.cache", configuration=AcmeLevelConfiguration)
+"""A storage transformer with one member, `level`."""
+IGNORING = CONTEXT.union(ZarrV3Context(storage_transformers=[ACME_CACHE]))
+"""`CONTEXT`, with a definition of the storage transformer `acme.cache`."""
+IGNORABLE_SHARD: dict[str, JSONValue] = {
+    "name": "sharding_indexed",
+    "configuration": {
+        "chunk_shape": [1],
+        "codecs": [
+            {"name": "bytes", "must_understand": False},
+            {"name": "acme.unknown", "must_understand": False},
+        ],
+        "index_codecs": [
+            {"name": "bytes", "configuration": {"endian": "little"}},
+            {"name": "crc32c", "must_understand": False},
+        ],
+    },
+}
+"""A shard a reader must understand, that holds three codecs it may ignore: two the scope claims and one it does not."""
+MAY_BE_IGNORED: Final[tuple[tuple[str, dict[str, JSONValue], type[Definition[Any]]], ...]] = (
+    ("claimed-codec", {"name": "crc32c", "must_understand": False}, CodecDefinition),
+    (
+        "claimed-codec-configured",
+        {"name": "gzip", "configuration": {"level": 5}, "must_understand": False},
+        CodecDefinition,
+    ),
+    ("unclaimed-codec", {"name": "acme.unknown", "must_understand": False}, CodecDefinition),
+    (
+        "claimed-storage-transformer",
+        {"name": "acme.cache", "configuration": {"level": 1}, "must_understand": False},
+        StorageTransformerDefinition,
+    ),
+    (
+        "unclaimed-storage-transformer",
+        {"name": "acme.unknown", "configuration": {"a": 1}, "must_understand": False},
+        StorageTransformerDefinition,
+    ),
+)
+"""Declarations that say a reader may ignore them, each in the simplest spelling, with an id and the kind to read it as in `IGNORING`."""
+
+
+@pytest.mark.parametrize(
+    ("declaration", "kind"),
+    [case[1:] for case in MAY_BE_IGNORED],
+    ids=[case[0] for case in MAY_BE_IGNORED],
+)
+def test_a_declaration_that_may_be_ignored_is_written_with_the_member(
+    declaration: dict[str, JSONValue], kind: type[Definition[Any]]
+) -> None:
     # `must_understand: false` changes what a reader that does not know the
-    # codec does, so it is part of what the declaration means: it is kept
-    # in every spelling, and compared.
-    ignorable = {"name": "crc32c", "must_understand": False}
-    resolved, problems = resolve(ignorable, CodecDefinition, CONTEXT)
-    plain, _ = resolve("crc32c", CodecDefinition, CONTEXT)
+    # declaration does, so every spelling keeps it.
+    resolved, problems = resolve(declaration, kind, IGNORING)
+    assert not isinstance(resolved, RefusedDeclaration)
+    assert problems == ()
+    assert not resolved.must_understand
+    assert resolved.to_json() == declaration
+    assert canonical_of(resolved, problems) == declaration
+    wordier = {"configuration": {}, **declaration}
+    assert canonicalize(wordier, kind, IGNORING) == (declaration, ())
+
+
+def test_a_declaration_is_written_with_the_member_of_each_declaration_it_holds() -> None:
+    # A codec inside another keeps the member too, in the outer
+    # declaration's configuration and in each spelling of the outer one.
+    resolved, problems = resolve(IGNORABLE_SHARD, CodecDefinition, IGNORING)
     assert isinstance(resolved, AcceptedDeclaration)
     assert problems == ()
-    assert resolved.to_json() == ignorable
-    assert canonical_of(resolved, problems) == ignorable
-    assert resolved != plain
-    assert resolved == resolve({**ignorable, "configuration": {}}, CodecDefinition, CONTEXT)[0]
-    assert hash(resolved) == hash(resolve(ignorable, CodecDefinition, CONTEXT)[0])
+    assert resolved.must_understand
+    assert [inner.must_understand for inner in resolved.nested.values()] == [
+        False,
+        False,
+        True,
+        False,
+    ]
+    assert json.loads(json.dumps(resolved.to_json())) == IGNORABLE_SHARD
+    assert json.loads(json.dumps(canonical_of(resolved, problems))) == IGNORABLE_SHARD
+    configuration = cast("Mapping[str, Any]", resolved.configuration)
+    assert [codec.get("must_understand") for codec in configuration["codecs"]] == [False, False]
+    assert [codec.get("must_understand") for codec in configuration["index_codecs"]] == [
+        None,
+        False,
+    ]
+
+
+@pytest.mark.parametrize(
+    ("declaration", "kind"),
+    [case[1:] for case in MAY_BE_IGNORED],
+    ids=[case[0] for case in MAY_BE_IGNORED],
+)
+def test_a_declaration_that_may_be_ignored_is_not_the_one_that_must_be_understood(
+    declaration: dict[str, JSONValue], kind: type[Definition[Any]]
+) -> None:
+    # Whether a reader may ignore a declaration is part of what it means, so
+    # it is compared, however the rest of the declaration is spelled.
+    resolved, _ = resolve(declaration, kind, IGNORING)
+    understood = {key: value for key, value in declaration.items() if key != "must_understand"}
+    assert resolved != resolve(understood, kind, IGNORING)[0]
+    assert resolved != resolve({**declaration, "must_understand": True}, kind, IGNORING)[0]
+    again, _ = resolve(dict(reversed(declaration.items())), kind, IGNORING)
+    assert resolved == again
+    assert hash(resolved) == hash(again)
     assert pickle.loads(pickle.dumps(resolved)) == resolved
-    unclaimed, problems = resolve(
-        {"name": "acme.unknown", "must_understand": False}, CodecDefinition, CONTEXT
-    )
-    assert isinstance(unclaimed, UnclaimedDeclaration)
-    assert problems == ()
-    assert unclaimed.to_json() == {"name": "acme.unknown", "must_understand": False}
-    assert unclaimed != resolve("acme.unknown", CodecDefinition, CONTEXT)[0]
 
 
 def _ruled_by(
