@@ -58,7 +58,7 @@ GROUP_MIRRORING = CORE_CONTEXT.union(
 )
 """`CORE_CONTEXT`, with a definition of an `acme.mirror` member of a group that holds a codec."""
 
-SHARD = {
+SHARD: dict[str, Any] = {
     "name": "sharding_indexed",
     "configuration": {
         "chunk_shape": (2,),
@@ -66,6 +66,36 @@ SHARD = {
         "index_codecs": ({"name": "bytes", "configuration": {"endian": "little"}},),
     },
 }
+IGNORABLE_ZSTD = {**ZSTD, "must_understand": False}
+"""A codec `CORE_CONTEXT` does not claim, which says a reader may ignore it."""
+SHARD_OF_IGNORABLE = {
+    **SHARD,
+    "configuration": {**SHARD["configuration"], "codecs": ("bytes", IGNORABLE_ZSTD)},
+}
+"""A shard a reader must understand, whose inner codecs hold one it may ignore."""
+IGNORABLE_SHARD = {**SHARD, "must_understand": False}
+"""A shard a reader may ignore whole, with the unclaimed codec it holds."""
+IGNORABLE: tuple[tuple[str, dict[str, Any], set[tuple[str | int, ...]]], ...] = (
+    ("an-ignorable-codec", {**ARRAY, "codecs": ("bytes", IGNORABLE_ZSTD)}, set()),
+    (
+        "a-codec-that-says-it-must-be-understood",
+        {**ARRAY, "codecs": ("bytes", {**ZSTD, "must_understand": True})},
+        {("codecs", 1)},
+    ),
+    ("an-ignorable-codec-inside-a-shard", {**ARRAY, "codecs": (SHARD_OF_IGNORABLE,)}, set()),
+    ("a-codec-inside-an-ignorable-shard", {**ARRAY, "codecs": (IGNORABLE_SHARD,)}, set()),
+    (
+        "a-storage-transformer",
+        {**ARRAY, "storage_transformers": ({"name": "acme.cache"},)},
+        {("storage_transformers", 0)},
+    ),
+    (
+        "an-ignorable-storage-transformer",
+        {**ARRAY, "storage_transformers": ({"name": "acme.cache", "must_understand": False},)},
+        set(),
+    ),
+)
+"""Documents with a codec or a storage transformer that says whether a reader must understand it, each with an id and the locations of the unclaimed declarations a reader must understand, in `CORE_CONTEXT`."""
 
 
 @pytest.mark.parametrize(
@@ -116,6 +146,10 @@ SHARD = {
             ),
             set(),
         ),
+        *(
+            (ZarrV3ArrayMetadata(document, context=CORE_CONTEXT), unclaimed)
+            for _, document, unclaimed in IGNORABLE
+        ),
     ],
     ids=[
         "all-claimed",
@@ -130,6 +164,7 @@ SHARD = {
         "a-codec-inside-a-claimed-member-that-waives",
         "a-codec-inside-a-claimed-group-member",
         "a-codec-inside-a-claimed-group-member-that-waives",
+        *(name for name, _, _ in IGNORABLE),
     ],
 )
 def test_unclaimed_declarations_are_what_a_reader_must_understand(
@@ -230,6 +265,7 @@ def test_node_type_tells_a_type_checker_which_model_a_node_is() -> None:
         ),
         ({**GROUP, "node_type": "acme"}, CORE_CONTEXT, set(), {("node_type",)}),
         ("not a node", CORE_CONTEXT, set(), {()}),
+        *((document, CORE_CONTEXT, unclaimed, set()) for _, document, unclaimed in IGNORABLE),
     ],
     ids=[
         "all-claimed",
@@ -244,6 +280,7 @@ def test_node_type_tells_a_type_checker_which_model_a_node_is() -> None:
         "with-other-problems",
         "an-unknown-node-type",
         "not-an-object",
+        *(name for name, _, _ in IGNORABLE),
     ],
 )
 def test_read_openable_node_metadata_v3_reports_what_a_reader_must_understand(

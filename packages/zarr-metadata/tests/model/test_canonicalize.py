@@ -48,7 +48,7 @@ from zarr_metadata.v3.definition import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
     from zarr_metadata import JSONValue
 
@@ -582,6 +582,61 @@ def test_every_array_document_canonicalizes_as_its_declarations_do(
     assert models[0] == models[1]
     canonical = [json_text(_json_of(each.canonicalize())) for each in models]
     assert canonical[0] == canonical[1]
+
+
+def _codec_lists(codecs: object, at: tuple[str | int, ...]) -> list[tuple[str | int, ...]]:
+    """The location of each list of codecs in a document: `at`, where `codecs` is, and the lists inside each sharding codec it holds."""
+    found = [at]
+    for index, codec in enumerate(cast("Sequence[Any]", codecs)):
+        if isinstance(codec, str) or codec.get("name") != "sharding_indexed":
+            continue
+        inner = codec.get("configuration", {})
+        for member in ("codecs", "index_codecs"):
+            if member in inner:
+                found.extend(_codec_lists(inner[member], (*at, index, "configuration", member)))
+    return found
+
+
+def _replaced_at(value: Any, loc: tuple[str | int, ...], item: object) -> Any:  # noqa: ANN401 - JSON
+    """`value` with `item` at `loc`, sharing nothing that changed."""
+    if len(loc) == 0:
+        return item
+    if isinstance(value, dict):
+        return {**value, loc[0]: _replaced_at(value[loc[0]], loc[1:], item)}
+    items = list(value)
+    items[cast("int", loc[0])] = _replaced_at(items[cast("int", loc[0])], loc[1:], item)
+    return items
+
+
+def _item_at(value: Any, loc: tuple[str | int, ...]) -> Any:  # noqa: ANN401 - JSON
+    for step in loc:
+        value = value[step]
+    return value
+
+
+@given(document=array_documents(spellings="all"), data=st.data())
+@settings(deadline=None)
+def test_a_codec_that_may_be_ignored_is_read_and_written_as_the_same_codec_is(
+    document: Mapping[str, Any], data: st.DataObject
+) -> None:
+    """Any codec of an array, at any depth, may say `"must_understand": false`. The array reads as before, every spelling keeps the member, and the array is no longer the one whose reader must understand the codec."""
+    plain = ZarrV3ArrayMetadata.from_json(document, context=ZARR_PYTHON_CONTEXT)
+    at = data.draw(st.sampled_from(_codec_lists(document["codecs"], ("codecs",))))
+    at = (*at, data.draw(st.integers(0, len(_item_at(document, at)) - 1)))
+    written = _item_at(document, at)
+    named = {"name": written} if isinstance(written, str) else dict(written)
+    ignorable = _replaced_at(document, at, {**named, "must_understand": False})
+    model = ZarrV3ArrayMetadata.from_json(ignorable, context=ZARR_PYTHON_CONTEXT)
+    _assert_canonicalizes(model)
+    assert model != plain
+    assert _item_at(model.to_json(), at)["must_understand"] is False
+    canonical = model.canonicalize().to_json()
+    simplest = _item_at(plain.canonicalize().to_json(), at)
+    assert _item_at(canonical, at) == {**simplest, "must_understand": False}
+    assert json_text(_replaced_at(canonical, at, simplest)) == json_text(
+        plain.canonicalize().to_json()
+    )
+    assert model.unclaimed_declarations == plain.unclaimed_declarations == {}
 
 
 @given(document=group_documents())
