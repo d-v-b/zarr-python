@@ -1,14 +1,20 @@
-"""`unclaimed_declarations`: every declaration of a node that nothing in its scope claims, at any depth, which is what a reader must understand before it opens the node."""
+"""`unclaimed_declarations`: every declaration of a node that nothing in its scope claims and that a reader must understand, at any depth. `read_openable_node_metadata_v3` reports each one, and what is wrong with the codecs that are left once a reader ignores the ones it may ignore."""
 
 from __future__ import annotations
 
-from typing import Any, NotRequired
+from collections import UserList
+from typing import Annotated, Any, NotRequired
 
 import pytest
+from annotated_types import MinLen
+from hypothesis import example, given
+from hypothesis import strategies as st
 from typing_extensions import TypedDict
 
 from zarr_metadata import UNSET
-from zarr_metadata.definition import UnclaimedDeclaration
+from zarr_metadata._json import value_at
+from zarr_metadata.definition import UnclaimedDeclaration, resolve
+from zarr_metadata.definition._definition import declarations_of
 from zarr_metadata.model import (
     ZarrV2ArrayMetadata,
     ZarrV2GroupMetadata,
@@ -19,9 +25,17 @@ from zarr_metadata.model import (
     read_node_metadata_v3,
     read_openable_node_metadata_v3,
 )
+from zarr_metadata.model._shared import (
+    ignored_declarations_of,
+    restored_loc,
+    shifts_of,
+    unclaimed_declarations_of,
+    without_items,
+)
 from zarr_metadata.v3 import CORE_CONTEXT
 from zarr_metadata.v3.definition import (
     ArrayExtraFieldDefinition,
+    CodecDefinition,
     GroupExtraFieldDefinition,
     ZarrV3CodecDeclaration,
     ZarrV3Context,
@@ -58,7 +72,7 @@ GROUP_MIRRORING = CORE_CONTEXT.union(
 )
 """`CORE_CONTEXT`, with a definition of an `acme.mirror` member of a group that holds a codec."""
 
-SHARD = {
+SHARD: dict[str, Any] = {
     "name": "sharding_indexed",
     "configuration": {
         "chunk_shape": (2,),
@@ -66,6 +80,42 @@ SHARD = {
         "index_codecs": ({"name": "bytes", "configuration": {"endian": "little"}},),
     },
 }
+IGNORABLE_ZSTD = {**ZSTD, "must_understand": False}
+"""A codec `CORE_CONTEXT` does not claim, which says a reader may ignore it."""
+SHARD_OF_IGNORABLE = {
+    **SHARD,
+    "configuration": {**SHARD["configuration"], "codecs": ("bytes", IGNORABLE_ZSTD)},
+}
+"""A shard a reader must understand, whose inner codecs hold one it may ignore."""
+IGNORABLE_SHARD = {**SHARD, "must_understand": False}
+"""A shard a reader may ignore whole, with the unclaimed codec it holds."""
+IGNORABLE: tuple[tuple[str, dict[str, Any], set[tuple[str | int, ...]]], ...] = (
+    ("an-ignorable-codec", {**ARRAY, "codecs": ("bytes", IGNORABLE_ZSTD)}, set()),
+    (
+        "a-codec-that-says-it-must-be-understood",
+        {**ARRAY, "codecs": ("bytes", {**ZSTD, "must_understand": True})},
+        {("codecs", 1)},
+    ),
+    ("an-ignorable-codec-inside-a-shard", {**ARRAY, "codecs": (SHARD_OF_IGNORABLE,)}, set()),
+    (
+        "a-storage-transformer",
+        {**ARRAY, "storage_transformers": ({"name": "acme.cache"},)},
+        {("storage_transformers", 0)},
+    ),
+    (
+        "an-ignorable-storage-transformer",
+        {**ARRAY, "storage_transformers": ({"name": "acme.cache", "must_understand": False},)},
+        set(),
+    ),
+)
+"""Documents with a codec or a storage transformer that says whether a reader must understand it, each with an id and the locations of the unclaimed declarations a reader must understand, in `CORE_CONTEXT`. What is left of each once a reader ignores what it may ignore has no problem, other than each unclaimed declaration listed."""
+IGNORED = {"must_understand": False}
+"""The member that says a reader may ignore the declaration it is in."""
+ACME_X = {"name": "acme.x", "must_understand": False}
+ACME_Y = {"name": "acme.y", "must_understand": False}
+"""Two codecs nothing claims, that say a reader may ignore them."""
+INT16: dict[str, Any] = {**ARRAY, "data_type": "int16"}
+"""An array of two-byte values, whose `bytes` codec must say an `endian`."""
 
 
 @pytest.mark.parametrize(
@@ -116,6 +166,28 @@ SHARD = {
             ),
             set(),
         ),
+        (
+            ZarrV3ArrayMetadata(
+                {**ARRAY, "acme.mirror": {"codec": {"name": "acme.zip", "must_understand": False}}},
+                context=MIRRORING,
+            ),
+            set(),
+        ),
+        (
+            ZarrV3GroupMetadata(
+                {**GROUP, "acme.mirror": {"codec": {"name": "acme.zip", "must_understand": False}}},
+                context=GROUP_MIRRORING,
+            ),
+            set(),
+        ),
+        (
+            ZarrV3ArrayMetadata({**ARRAY, "codecs": (IGNORABLE_SHARD,)}, context=CORE_CONTEXT),
+            set(),
+        ),
+        *(
+            (ZarrV3ArrayMetadata(document, context=CORE_CONTEXT), unclaimed)
+            for _, document, unclaimed in IGNORABLE
+        ),
     ],
     ids=[
         "all-claimed",
@@ -130,13 +202,17 @@ SHARD = {
         "a-codec-inside-a-claimed-member-that-waives",
         "a-codec-inside-a-claimed-group-member",
         "a-codec-inside-a-claimed-group-member-that-waives",
+        "an-ignorable-codec-inside-a-claimed-member",
+        "an-ignorable-codec-inside-a-claimed-group-member",
+        "a-codec-inside-an-ignorable-shard",
+        *(name for name, _, _ in IGNORABLE),
     ],
 )
 def test_unclaimed_declarations_are_what_a_reader_must_understand(
     model: Any,  # noqa: ANN401 - a model of either format
     unclaimed: set[tuple[str | int, ...]],
 ) -> None:
-    """`unclaimed_declarations` maps the location of each declaration nothing in scope claims to the declaration, at any depth: a codec inside a shard is located inside the shard's configuration. An extra field that says `"must_understand": false` is left out with every declaration inside it, claimed or not, as the spec lets a reader ignore it. So a reader can open a node exactly when it is empty."""
+    """`unclaimed_declarations` maps the location of each declaration nothing in scope claims to the declaration, at any depth: a codec inside a shard is located inside the shard's configuration. An extra field, a codec or a storage transformer that says `"must_understand": false` is left out with every declaration inside it, claimed or not, as the spec lets a reader ignore it. So when it is empty, each declaration the scope does not claim is one a reader may ignore, or is inside one."""
     found = model.unclaimed_declarations
     assert set(found) == unclaimed
     assert all(isinstance(declaration, UnclaimedDeclaration) for declaration in found.values())
@@ -230,6 +306,29 @@ def test_node_type_tells_a_type_checker_which_model_a_node_is() -> None:
         ),
         ({**GROUP, "node_type": "acme"}, CORE_CONTEXT, set(), {("node_type",)}),
         ("not a node", CORE_CONTEXT, set(), {()}),
+        *((document, CORE_CONTEXT, unclaimed, set()) for _, document, unclaimed in IGNORABLE),
+        (
+            {**ARRAY, "codecs": ("bytes", IGNORABLE_ZSTD, {"name": "zstd"})},
+            CORE_CONTEXT,
+            {("codecs", 2)},
+            set(),
+        ),
+        (
+            {**ARRAY, "fill_value": "x", "codecs": ("bytes", IGNORABLE_ZSTD)},
+            CORE_CONTEXT,
+            set(),
+            {("fill_value",)},
+        ),
+        (
+            {
+                **ARRAY,
+                "codecs": ("bytes", ACME_X, {"name": "gzip", "configuration": {"level": 99}}),
+            },
+            CORE_CONTEXT,
+            set(),
+            {("codecs", 2, "configuration", "level")},
+        ),
+        ({**ARRAY, "codecs": ({"name": "bytes", **IGNORED},)}, CORE_CONTEXT, set(), set()),
     ],
     ids=[
         "all-claimed",
@@ -244,6 +343,11 @@ def test_node_type_tells_a_type_checker_which_model_a_node_is() -> None:
         "with-other-problems",
         "an-unknown-node-type",
         "not-an-object",
+        *(name for name, _, _ in IGNORABLE),
+        "an-unclaimed-codec-after-an-ignorable-one",
+        "an-ignorable-codec-with-a-problem-elsewhere",
+        "a-problem-after-an-ignorable-codec-is-reported-once",
+        "a-claimed-codec-that-may-be-ignored-is-used",
     ],
 )
 def test_read_openable_node_metadata_v3_reports_what_a_reader_must_understand(
@@ -268,3 +372,353 @@ def test_read_openable_node_metadata_v3_reports_what_a_reader_must_understand(
         assert reading.metadata is not None
     else:
         assert reading.metadata is None
+
+
+NOTHING_CLAIMS = "nothing in scope claims the codec"
+TO_OPEN = "which a reader must understand to open the node"
+"""The two parts of the message for a codec nothing claims, around its name."""
+NO_ENDIAN = "expected an endian, since each 'int16' value takes several bytes"
+NO_CODECS = "expected an array of strings or objects with at least 1 element, got []"
+"""Two messages of the array reader, for a `bytes` codec of two-byte values that says no `endian` and for a shard with no inner codec."""
+
+
+def _shard_of(*codecs: object) -> dict[str, Any]:
+    """A shard a reader must understand, with `codecs` as its inner codecs."""
+    return {**SHARD, "configuration": {**SHARD["configuration"], "codecs": codecs}}
+
+
+@pytest.mark.parametrize(
+    ("document", "found"),
+    [
+        (
+            {**ARRAY, "codecs": (ACME_X,)},
+            [
+                (
+                    ("codecs",),
+                    "invalid_value",
+                    "expected an array -> bytes codec, got none, with 'acme.x' ignored",
+                )
+            ],
+        ),
+        (
+            {**ARRAY, "codecs": ({"name": "gzip", "configuration": {"level": 1}}, ACME_X)},
+            [
+                (
+                    ("codecs",),
+                    "invalid_value",
+                    "expected an array -> bytes codec, got none, with 'acme.x' ignored",
+                )
+            ],
+        ),
+        (
+            {**INT16, "codecs": (ACME_X, {"name": "bytes"})},
+            [
+                (
+                    ("codecs", 1, "configuration"),
+                    "missing_key",
+                    f"{NO_ENDIAN}, with 'acme.x' ignored",
+                )
+            ],
+        ),
+        (
+            {**INT16, "codecs": (ACME_X, ACME_Y, {"name": "bytes"}, ACME_X)},
+            [
+                (
+                    ("codecs", 2, "configuration"),
+                    "missing_key",
+                    f"{NO_ENDIAN}, with 'acme.x', 'acme.y', 'acme.x' ignored",
+                )
+            ],
+        ),
+        (
+            {**ARRAY, "codecs": (IGNORABLE_SHARD,)},
+            [
+                (
+                    ("codecs",),
+                    "invalid_value",
+                    "expected an array -> bytes codec, got none, with 'sharding_indexed' ignored",
+                )
+            ],
+        ),
+        (
+            {**ARRAY, "codecs": (_shard_of(ACME_X),)},
+            [
+                (
+                    ("codecs", 0, "configuration", "codecs"),
+                    "invalid_value",
+                    f"{NO_CODECS}, with 'acme.x' ignored",
+                )
+            ],
+        ),
+        (
+            {**INT16, "codecs": (ACME_Y, _shard_of(ACME_X, {"name": "bytes"}))},
+            [
+                (
+                    ("codecs", 1, "configuration", "codecs", 1, "configuration"),
+                    "missing_key",
+                    f"{NO_ENDIAN}, with 'acme.y', 'acme.x' ignored",
+                )
+            ],
+        ),
+        (
+            {
+                **ARRAY,
+                "codecs": ({**_shard_of({**_shard_of("bytes", ZSTD), **IGNORED}), **IGNORED},),
+            },
+            [
+                (
+                    ("codecs", 0, "configuration", "codecs"),
+                    "invalid_value",
+                    f"{NO_CODECS}, with 'sharding_indexed' ignored",
+                )
+            ],
+        ),
+        (
+            {
+                **INT16,
+                "codecs": (
+                    ACME_X,
+                    {"name": "bytes"},
+                    {"name": "gzip", "configuration": {"level": 1}, **IGNORED},
+                ),
+            },
+            [
+                (
+                    ("codecs", 1, "configuration"),
+                    "missing_key",
+                    f"{NO_ENDIAN}, with 'acme.x' ignored",
+                )
+            ],
+        ),
+        (
+            {
+                **INT16,
+                "codecs": (ACME_X, {"name": "bytes"}),
+                "storage_transformers": ({"name": "acme.cache", **IGNORED},),
+            },
+            [
+                (
+                    ("codecs", 1, "configuration"),
+                    "missing_key",
+                    f"{NO_ENDIAN}, with 'acme.x', 'acme.cache' ignored",
+                )
+            ],
+        ),
+        (
+            {**INT16, "fill_value": "x", "codecs": (ACME_X, {"name": "bytes"}, {"name": "zstd"})},
+            [
+                (("codecs", 2), "unclaimed_declaration", f"{NOTHING_CLAIMS} 'zstd', {TO_OPEN}"),
+                (
+                    ("codecs", 1, "configuration"),
+                    "missing_key",
+                    f"{NO_ENDIAN}, with 'acme.x' ignored",
+                ),
+            ],
+        ),
+    ],
+    ids=[
+        "the-only-codec",
+        "the-only-array-bytes-codec",
+        "the-codec-that-made-an-endian-unnecessary",
+        "two-codecs-before-the-problem",
+        "a-shard-that-holds-a-codec-nothing-claims",
+        "the-only-codec-inside-a-shard",
+        "inside-a-shard-after-an-ignored-codec",
+        "the-innermost-of-two-shards-that-may-be-ignored",
+        "a-claimed-codec-that-may-be-ignored-is-not-named",
+        "an-ignored-storage-transformer-is-named",
+        "after-the-other-problems",
+    ],
+)
+def test_error_read_openable_node_metadata_v3_reports_what_is_left_that_a_reader_cannot_use(
+    document: dict[str, Any], found: list[tuple[tuple[str | int, ...], str, str]]
+) -> None:
+    """A reader that understands the scope ignores a codec it may ignore and does not understand, and one it may ignore that holds a codec it must understand and does not. The codecs that are left must be ones it can use, so each problem they have is reported, where the document writes it, and the reading has no model. `read_node_metadata_v3` reads the same document without a problem, since a reader that understands more may be able to use it."""
+    plain = read_node_metadata_v3(document, context=CORE_CONTEXT)
+    reading = read_openable_node_metadata_v3(document, context=CORE_CONTEXT)
+    assert reading.problems[: len(plain.problems)] == plain.problems
+    assert [
+        (problem.loc, problem.kind, problem.message)
+        for problem in reading.problems[len(plain.problems) :]
+    ] == found
+    assert reading.metadata is None
+
+
+@pytest.mark.parametrize(
+    ("declaration", "ignored", "unclaimed"),
+    [
+        (ACME_X, [()], []),
+        ({"name": "acme.x"}, [], [()]),
+        ({**_shard_of("bytes", ZSTD), **IGNORED}, [()], []),
+        ({**_shard_of(_shard_of("bytes", ZSTD)), **IGNORED}, [()], []),
+        (
+            _shard_of({**_shard_of("bytes", ZSTD), **IGNORED}),
+            [("configuration", "codecs", 0)],
+            [],
+        ),
+        (_shard_of("bytes", ZSTD), [], [("configuration", "codecs", 1)]),
+        ({**_shard_of("bytes"), **IGNORED}, [()], []),
+        (_shard_of("bytes", {"name": "gzip", "configuration": {"level": 1}, **IGNORED}), [], []),
+    ],
+    ids=[
+        "ignorable-and-unclaimed",
+        "unclaimed",
+        "an-ignorable-shard-that-holds-an-unclaimed-codec",
+        "an-ignorable-shard-that-holds-a-shard-that-holds-one",
+        "a-shard-that-holds-an-ignorable-shard-that-holds-one",
+        "a-shard-that-holds-an-unclaimed-codec",
+        "an-ignorable-shard-that-is-not-an-item",
+        "an-ignorable-codec-the-scope-claims-in-a-list",
+    ],
+)
+def test_the_declarations_a_reader_ignores_and_the_ones_it_must_understand(
+    declaration: dict[str, Any],
+    ignored: list[tuple[str | int, ...]],
+    unclaimed: list[tuple[str | int, ...]],
+) -> None:
+    """`ignored_declarations_of` and `unclaimed_declarations_of` read the declarations of one declaration as they read a document's: the declaration itself is at `()`, which is not an item of a list, and it is ignored whole when it is ignored."""
+    resolved, problems = resolve(declaration, CodecDefinition, CORE_CONTEXT)
+    assert problems == ()
+    found = list(declarations_of(resolved))
+    assert list(ignored_declarations_of(found)) == ignored
+    assert list(unclaimed_declarations_of(found)) == unclaimed
+
+
+class _PipeConfiguration(TypedDict, closed=True):
+    """The value of an `acme.pipe` member: one codec, or a list of at least one, and the waiver."""
+
+    codec: NotRequired[ZarrV3CodecDeclaration]
+    codecs: NotRequired[Annotated[tuple[ZarrV3CodecDeclaration, ...], MinLen(1)]]
+    must_understand: NotRequired[bool]
+
+
+PIPING = CORE_CONTEXT.union(
+    ZarrV3Context(
+        array_extra_fields=[
+            ArrayExtraFieldDefinition(name="acme.pipe", configuration=_PipeConfiguration)
+        ],
+        group_extra_fields=[
+            GroupExtraFieldDefinition(name="acme.pipe", configuration=_PipeConfiguration)
+        ],
+    )
+)
+"""`CORE_CONTEXT`, with a definition of an `acme.pipe` member of an array or a group that holds codecs."""
+
+
+@pytest.mark.parametrize("node", [ARRAY, GROUP], ids=["array", "group"])
+@pytest.mark.parametrize(
+    "member",
+    [
+        {"codecs": (ACME_X,), **IGNORED},
+        {"codecs": ({**_shard_of("bytes", ZSTD), **IGNORED},), **IGNORED},
+        {"codec": {**_shard_of("bytes", ZSTD), **IGNORED}},
+        {
+            "codec": {
+                **SHARD,
+                "configuration": {**SHARD["configuration"], "index_codecs": (ACME_X,)},
+                **IGNORED,
+            }
+        },
+        {"codecs": ("bytes", ACME_X)},
+    ],
+    ids=[
+        "an-ignorable-codec-in-a-waived-member",
+        "an-ignored-shard-in-a-waived-member",
+        "an-ignored-shard-that-is-not-an-item",
+        "an-ignorable-codec-inside-an-ignored-shard",
+        "an-ignorable-codec-in-a-member-that-is-not-waived",
+    ],
+)
+def test_read_openable_node_metadata_v3_leaves_what_an_ignored_declaration_holds(
+    node: dict[str, Any], member: dict[str, Any]
+) -> None:
+    """A declaration a reader ignores is ignored whole: nothing is taken from inside it, so nothing inside it is a problem. A declaration that may be ignored and is not an item of a list, as an extra field is not, is one a reader can always ignore."""
+    document = {**node, "acme.pipe": member}
+    plain = read_node_metadata_v3(document, context=PIPING)
+    assert plain.problems == ()
+    assert read_openable_node_metadata_v3(document, context=PIPING) == plain
+
+
+@pytest.mark.parametrize("node", [ARRAY, GROUP], ids=["array", "group"])
+def test_error_read_openable_node_metadata_v3_reads_a_member_without_the_items_a_reader_ignores(
+    node: dict[str, Any],
+) -> None:
+    """A member a reader must understand, of an array or of a group, is read without the codecs it holds that the reader ignores. A problem this finds keeps its `ctx`, and its `input` is what the document as written has there, or `UNSET`."""
+    document = {**node, "acme.pipe": {"codecs": ({**_shard_of("bytes", ZSTD), **IGNORED},)}}
+    assert read_node_metadata_v3(document, context=PIPING).problems == ()
+    reading = read_openable_node_metadata_v3(document, context=PIPING)
+    assert [(problem.loc, problem.kind, problem.message) for problem in reading.problems] == [
+        (
+            ("acme.pipe", "codecs"),
+            "invalid_value",
+            f"{NO_CODECS}, with 'sharding_indexed' ignored",
+        )
+    ]
+    # The problem keeps the data of its message, and holds what the document
+    # has at its location, the ignored codec included.
+    assert reading.problems[0].ctx == {"min_length": 1}
+    assert reading.problems[0].input == document["acme.pipe"]["codecs"]
+    assert reading.metadata is None
+    # A sequence a problem cannot hold is not replaced by what the second
+    # reading saw in its place.
+    unheld = {**node, "acme.pipe": {"codecs": UserList(document["acme.pipe"]["codecs"])}}
+    reading = read_openable_node_metadata_v3(unheld, context=PIPING)
+    assert [(problem.loc, problem.input) for problem in reading.problems] == [
+        (("acme.pipe", "codecs"), UNSET)
+    ]
+
+
+_JSON = st.recursive(
+    st.integers(0, 10**9),
+    lambda inner: (
+        st.lists(inner, min_size=1, max_size=6)
+        | st.dictionaries(st.sampled_from("ab"), inner, max_size=2)
+    ),
+    max_leaves=30,
+)
+"""JSON with arrays and objects nested in each other, and numbers that are almost surely all different."""
+
+
+def _locs(value: object, at: tuple[str | int, ...] = ()) -> list[tuple[str | int, ...]]:
+    """The location of every value in `value`, the JSON at `at`."""
+    found = [at]
+    if isinstance(value, dict):
+        for key, member in value.items():
+            found.extend(_locs(member, (*at, key)))
+    elif isinstance(value, (list, tuple)):
+        for index, item in enumerate(value):
+            found.extend(_locs(item, (*at, index)))
+    return found
+
+
+@st.composite
+def _documents_and_items(
+    draw: st.DrawFn,
+) -> tuple[list[Any], list[tuple[str | int, ...]]]:
+    """An array, and the locations of some of the array items in it, at any depth: at least one."""
+    value = draw(st.lists(_JSON, min_size=2, max_size=6))
+    items = [loc for loc in _locs(value) if len(loc) != 0 and isinstance(loc[-1], int)]
+    return value, draw(st.lists(st.sampled_from(items), unique=True, min_size=1))
+
+
+@given(_documents_and_items())
+@example(([10, 11, 12, 13], [(0,), (1,)]))
+@example(([10, 11, 12, 13], [(1,), (2,)]))
+@example(([10, [20, 21, 22], 12, [30, 31]], [(0,), (1, 1), (3, 0), (2,)]))
+@example(([10, {"a": [20, 21, [30, 31]]}], [(1, "a", 0), (1, "a", 2, 0), (1, "a", 2)]))
+def test_a_location_in_a_document_without_some_items_is_restored(
+    drawn: tuple[list[Any], list[tuple[str | int, ...]]],
+) -> None:
+    """`without_items` takes the items at some locations out of a document, and `restored_loc` maps each location in the result to where the same value is in the document. The locations it gives are exactly the ones that were not taken out and are not inside one that was, and each number is where it was."""
+    value, left_out = drawn
+    left = without_items(value, left_out)
+    shifts = shifts_of(left_out)
+    restored = {loc: restored_loc(loc, shifts) for loc in _locs(left)}
+    kept = [loc for loc in _locs(value) if not any(loc[: len(gone)] == gone for gone in left_out)]
+    assert sorted(map(repr, restored.values())) == sorted(map(repr, kept))
+    for loc, original in restored.items():
+        there = value_at(left, loc)
+        if isinstance(there, int):
+            assert value_at(value, original) == there
+        else:
+            assert type(value_at(value, original)) in (dict, list)

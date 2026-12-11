@@ -38,7 +38,8 @@ can be used on its own by a caller that has only JSON:
 2. `definition.read_configuration(configuration)` returns the
    configuration as that definition reads it. It type-checks the
    configuration, checks the envelope of each nested declaration (an extra
-   member, a `must_understand` of `false`), and then runs the rules, for
+   member, a `must_understand` of `false` on a kind that does not support
+   it), and then runs the rules, for
    one configuration: `GZIP_CODEC.read_configuration({"level": 12})`.
 3. `resolve(declaration, CodecDefinition, CORE_AND_EXTENSIONS_CONTEXT)` reads a whole
    declaration in a scope. It checks the envelope, maps the name to a
@@ -222,8 +223,9 @@ The envelope
 uses the shortest form every reader accepts: a data type with nothing to
 configure is its bare name, and any other declaration is an object,
 `{"name": ...}`, because a Zarr v3.0 reader does not accept a short-hand
-name in `codecs`. Raw bits write their size back into the name, in
-decimal, so `r008` becomes `r8`. A declaration with any problem, including an
+name in `codecs`. A `must_understand` of `false` on a codec or a storage
+transformer is kept, though such a reader does not accept it. Raw bits
+write their size back into the name, in decimal, so `r008` becomes `r8`. A declaration with any problem, including an
 unknown key, has no simplest spelling, because a simpler spelling would
 erase what its author wrote. The result of `canonical` is checked again,
 and an invalid result raises `ValueError`, which indicates a bug in the

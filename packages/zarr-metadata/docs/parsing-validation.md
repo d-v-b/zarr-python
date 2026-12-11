@@ -103,7 +103,7 @@ For each declaration, we do two steps:
 1. **Resolve** the name. We look up the name of the declaration in the registry.
 2. **Validate** the configuration. If we found a match, we must then ensure that the configuration of the JSON value works for the type we resolved.
 
-What if a name isn't in the registry? This is **not** a problem with the document. The document might be perfectly valid, and written by a program with a bigger registry than ours. An unknown name tells us something about our registry, not about the document. So we don't report it as a problem. Instead we mark the declaration as **unknown** and skip the second step. The program that reads the document decides what to do with it. A program that only needs to list the arrays in a hierarchy might be fine with an unknown codec. A program that decodes chunks is not, and it can try again with a more comprehensive registry.
+What if a name isn't in the registry? This is **not** a problem with the document. The document might be perfectly valid, and written by a program with a bigger registry than ours. An unknown name tells us something about our registry, not about the document. So we don't report it as a problem. Instead we mark the declaration as **unknown** and skip the second step. The program that reads the document decides what to do with it. A program that only needs to list the arrays in a hierarchy might be fine with an unknown codec. A program that decodes chunks is not, unless it may ignore the codec, which the last section of this page describes. It can try again with a more comprehensive registry.
 
 If the name is in the registry, we validate the configuration. Suppose our metadata JSON had the following `chunk_grid` member: `"chunk_grid": {"name": "regular", "configuration": "error"}`. Say we resolved the name `"regular"` to the [regular chunk grid](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/chunk-grids/regular-grid/index.html) defined in the core spec. Before we can interpret this chunk grid, we must check the structure of the `configuration` member. The spec requires `configuration` to be a JSON object with a `chunk_shape` member. `chunk_shape` must be a JSON array of positive integers. Our `"configuration": "error"` member has the wrong type, so this is a problem localized to `/chunk_grid/configuration`.
 
@@ -173,7 +173,7 @@ What about declarations marked as unknown? We know nothing about them, and so we
 
 This procedure yields one of two values:
 
-1. A Zarr metadata object where every known declaration is valid on its own and consistent with every other known declaration. If no declaration is unknown, this is the metadata that a program can use to decode chunks. If some declaration is unknown, the program needs a registry that knows it before it can decode chunks.
+1. A Zarr metadata object where every known declaration is valid on its own and consistent with every other known declaration. If no declaration is unknown, this is the metadata that a program can use to decode chunks. If some declaration is unknown, the program needs a registry that knows it before it can decode chunks, unless it may ignore the declaration, which the next section describes.
 2. An enumeration of localized consistency problems, e.g. "`/chunk_grid/configuration/chunk_shape`: expected one chunk length per dimension of `shape`".
 
 ## How `zarr-metadata` implements these stages
@@ -222,14 +222,15 @@ for problem in problems:
 # ('configuration', 'level') invalid_value
 ```
 
-A declaration with an unknown name is called **unclaimed**, because no definition in the context claims that name. It is not reported as a problem: it is read as an `UnclaimedDeclaration`, and the checks that depend on it are skipped, as described above. So an empty `reading.problems` does not mean that every declaration is known. A program that decodes chunks should also check that no declaration is unclaimed. A model's `unclaimed_declarations` lists each one, at any depth, by its location. It leaves out an extra field that says `"must_understand": false`, with everything in it, since a reader may ignore it.
+A declaration with an unknown name is called **unclaimed**, because no definition in the context claims that name. It is not reported as a problem: it is read as an `UnclaimedDeclaration`, and the checks that depend on it are skipped, as described above. So an empty `reading.problems` does not mean that every declaration is known. A program that decodes chunks should also check that it understands each declaration it must. A model's `unclaimed_declarations` lists each unclaimed declaration a reader must understand, at any depth, by its location. It leaves out a codec, a storage transformer or an extra field that says `"must_understand": false`, with everything in it, since a reader may ignore it. A program that ignores such a codec must also check the codecs that are left, which the reader below does.
 
 To report each of these as a problem too, read the document with `read_openable_node_metadata_v3`. Its problems are:
 
 1. the problems of `read_node_metadata_v3`,
-2. then one problem of kind `unclaimed_declaration` for each declaration that a reader must understand and that nothing in the context claims.
+2. then one problem of kind `unclaimed_declaration` for each declaration that a reader must understand and that nothing in the context claims,
+3. then each problem the document has once each codec or storage transformer in a list that such a reader ignores is left out. One that is inside another ignored declaration stays in it. An array whose only array -> bytes codec says `"must_understand": false` and is unclaimed has one, for example.
 
-So its reading has no problems exactly when a reader that understands the context can open the node:
+So when its reading has no problems, a reader that understands the context can open the node:
 
 ```python test="true" session="parsing-validation"
 from zarr_metadata.model import read_openable_node_metadata_v3

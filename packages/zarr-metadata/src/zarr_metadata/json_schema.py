@@ -35,8 +35,9 @@ writes a whole v3 `zarr.json`, array or group, as the scope reads it
 (`CORE_AND_EXTENSIONS_CONTEXT` when none is given). Its declarations are written
 as the scope reads them. For each definition, the schema accepts its
 declaration (its name, its configuration as its TypedDict declares it,
-including bounds, a `must_understand` of `true`, and its bare name when
-it needs no configuration). It also accepts a name that nothing in scope
+including bounds, a `must_understand` that is `true`, or any boolean for
+a codec or a storage transformer, and its bare name when it needs no
+configuration). It also accepts a name that nothing in scope
 claims, with any configuration. A nested declaration is written in the same
 scope, and a member that accepts only codecs of static size accepts
 only those. The rules are not in the schema, so a declaration it accepts may

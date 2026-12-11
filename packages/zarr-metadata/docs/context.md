@@ -113,7 +113,7 @@ except MetadataValidationError as error:
 # [('codecs', 1, 'configuration', 'level')]
 ```
 
-An unclaimed declaration is never an error, but a reader that does not understand a codec cannot decode the array's chunks. `unclaimed_declarations` lists every declaration that nothing in the context claims, so a reader can check that it understands everything before it opens the array. With a valid `gzip` level, the document reads in the new context, and only `unknown` is left:
+An unclaimed declaration is never an error, but a reader that does not understand a codec cannot decode the array's chunks, unless it may ignore the codec ([Parsing and Validation](parsing-validation.md) says when). `unclaimed_declarations` lists every declaration that nothing in the context claims and that a reader must understand, so a reader can check that before it opens the array. It leaves out a codec or a storage transformer that says `"must_understand": false`, which a reader may ignore. With a valid `gzip` level, the document reads in the new context, and only `unknown` is left:
 
 ```python test="true" session="context"
 fixed_codecs = (codecs[0], {"name": "gzip", "configuration": {"level": 1}}, codecs[2])

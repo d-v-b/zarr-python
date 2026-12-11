@@ -103,16 +103,47 @@ what the package does.
 - Any other name is rejected before any definition is consulted.
 - So `""` and `"foo/bar"` are problems, not unknown extensions.
 
-**`must_understand: false` is rejected at every extension point**,
-including codecs and storage transformers.
+**A codec or a storage transformer may say `must_understand: false`.
+A data type, a chunk grid and a chunk key encoding may not.**
 
 - The
   [core spec](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/core/index.html#must-understand)
-  names only the data type, chunk grid and chunk key encoding.
-- But a reader that skips a codec reads wrong bytes. That is just as bad as
-  a reader that skips a data type and reads wrong values.
-- On an unknown top-level member, `must_understand` keeps its meaning: a
-  reader can skip that member.
+  says so: "An extension object MAY explicitly set `must_understand=False`
+  if implementations can ignore its presence", and this "is not supported
+  for the following extension points: data type, chunk grid, and chunk key
+  encoding". It does not say what a reader that understands the
+  declaration does with it, or how a writer writes it back. The rest of
+  this entry is what the package does.
+- A codec or a storage transformer that says it is read like any other.
+  If a definition in the context claims its name, its configuration is
+  checked, and a problem in it is reported. A codec the context claims is
+  read as part of the `codecs` list, and the checks across the list
+  apply to it.
+- The declaration's `must_understand` is then `False`.
+  `unclaimed_declarations` leaves the declaration out when nothing in the
+  context claims it, and leaves out every declaration inside one that
+  says it.
+- The member is kept wherever the declaration is written, also by
+  `canonicalize`. A reader that does not understand the declaration may
+  ignore it only when the member is there. So a declaration that says it
+  does not equal the same declaration without it. A Zarr v3.0 reader does
+  not accept the member in `codecs`.
+- The package does not check that ignoring the declaration is safe. That
+  is the writer's statement.
+- `read_node_metadata_v3` does not check what is left of a `codecs` list
+  once a codec is ignored. A list whose only array -> bytes codec is
+  unclaimed and may be ignored has no problem there.
+  `read_openable_node_metadata_v3` does check it. It reads the document a
+  second time without each codec or storage transformer in a list that a
+  reader that understands the context ignores. Those are the ones that
+  may be ignored and that the context does not claim, and the one that
+  may be ignored and most closely holds a declaration the reader must
+  understand and the context does not claim. A codec the context claims
+  is not ignored otherwise. Nothing is taken from inside a declaration
+  that is itself ignored. Each problem only that reading has is reported.
+  Its message ends with the names of what was left out.
+- On an unknown top-level member, the same member lets a reader skip
+  that member.
 
 **A v3 `regular` chunk grid's chunk lengths must be at least 1**, even
 along a dimension of length 0.

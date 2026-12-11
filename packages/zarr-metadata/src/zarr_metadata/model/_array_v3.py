@@ -255,16 +255,14 @@ def read_array_v3(
     shape, shape_problems = dimension_lengths(doc, "shape")
     problems.extend(shape_problems)
     # Each extension point is read by `resolve`. It first checks the
-    # envelope. Every extension *point* must be understood, so a
-    # `must_understand` of `false` is refused at each one: ignoring a codec
-    # gives wrong bytes just as ignoring a data type gives wrong values.
-    # The spec names only the first three
+    # envelope. The spec does not support a `must_understand` of `false`
+    # on a data type, a chunk grid or a chunk key encoding
     # (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1580-L1581),
-    # which this reader treats as an oversight, not as permission. Then
-    # `resolve` checks the configuration against the definition in
-    # `context` that claims the name. `must_understand: false` keeps its
-    # meaning where it has one: on an unknown top-level extension *field*,
-    # which a reader really can skip.
+    # so it is a problem there. It is accepted on a codec and on a storage
+    # transformer, which a reader that does not understand them may then
+    # ignore, as it may ignore an unknown top-level extension *field* that
+    # says the same. Then `resolve` checks the configuration against the
+    # definition in `context` that claims the name.
     # Each member is refined once, here, and the refined value is kept.
     # The document the model holds is built from these values, so nothing
     # is walked twice.
@@ -447,11 +445,6 @@ def must_understand_subset(
         for name, declaration in declarations.items()
         if isinstance(declaration, UnclaimedDeclaration) and not _waived(values[name])
     }
-
-
-def waived_members(values: Mapping[str, object]) -> list[str]:
-    """The keys of the extra fields in `values` (by key, as written) that say `"must_understand": false`, which a reader may ignore."""
-    return [key for key, value in values.items() if _waived(value)]
 
 
 def _waived(value: object) -> bool:
@@ -649,17 +642,17 @@ class ZarrV3ArrayMetadata(Keyed):
 
     @property
     def unclaimed_declarations(self) -> dict[Loc, UnclaimedDeclaration]:
-        """Every declaration nothing in scope claims, at any depth, by its location in the document, except an extra field that says `"must_understand": false` and every declaration inside it, claimed or not, since a reader may ignore such a member whole.
+        """Every declaration nothing in scope claims and a reader must understand, at any depth, by its location in the document. A codec, a storage transformer or an extra field that says `"must_understand": false` is left out, with every declaration inside it, claimed or not, since a reader may ignore it whole.
 
-        This answers whether a reader can open the array: the spec requires
-        a reader to refuse a node with a declaration it does not understand, and
-        the scope is what the reader understands. A codec inside a shard is
-        located inside the shard's configuration. The model only reports
-        these declarations; refusing to open is up to the reader.
+        The spec requires a reader to refuse a node with a declaration it
+        does not understand, and the scope is what the reader understands.
+        A codec inside a shard is located inside the shard's configuration.
+        The model only reports these declarations; refusing to open is up to
+        the reader. An empty result does not say that the codecs left once a
+        reader ignores the ones it may ignore are ones it can use;
+        `read_openable_node_metadata_v3` checks that too.
         """
-        return unclaimed_declarations_of(
-            self._reading.declarations(), waived_members(self._shown[2])
-        )
+        return unclaimed_declarations_of(self._reading.declarations())
 
     @property
     def must_understand_fields(self) -> dict[str, ZarrV3ExtensionField]:
@@ -748,8 +741,10 @@ class ZarrV3ArrayMetadata(Keyed):
         a declaration in `data_type`, `chunk_grid`, `chunk_key_encoding`,
         `codecs` or `storage_transformers` is still written in the
         shortest form every reader accepts, without an empty
-        `configuration` or a `must_understand` of `true`; an extra field
-        keeps its `must_understand` as written. A document that is
+        `configuration` or a `must_understand` of `true`. A
+        `must_understand` of `false` on a codec or a storage transformer
+        is kept, though a Zarr v3.0 reader does not accept it, and an
+        extra field keeps its `must_understand` as written. A document that is
         already in this spelling is returned as it is, in a new model.
         """
         return type(self)(self._normal_form, context=self._context)
