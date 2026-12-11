@@ -1,4 +1,4 @@
-"""The JSON shapes of a v2 dtype and a v2 codec, and the alias that annotates a member holding a v2 dtype. They are in their own module so that both the array document and the definitions can import them without a cycle; `zarr_metadata.v2.data_type` and `zarr_metadata.v2.codec` export the shapes, and `zarr_metadata.v2.definition` the alias."""
+"""The JSON shapes of a v2 dtype and a v2 codec, and the aliases that annotate a member holding a v2 dtype or a v2 codec. They are in their own module so that both the array document and the definitions can import them without a cycle; `zarr_metadata.v2.data_type` and `zarr_metadata.v2.codec` export the shapes, and `zarr_metadata.v2.definition` the aliases."""
 
 from typing_extensions import TypeAliasType, TypedDict
 
@@ -46,8 +46,12 @@ class ZarrV2CodecMetadata(TypedDict, extra_items=JSONValue):
 ZarrV2DataTypeDeclaration = TypeAliasType("ZarrV2DataTypeDeclaration", ZarrV2DataTypeMetadata)
 """A declaration of a v2 dtype: the value of a document's `dtype` member, or the type of a struct record. It is read in the same scope as its container."""
 
+ZarrV2CodecDeclaration = TypeAliasType("ZarrV2CodecDeclaration", ZarrV2CodecMetadata)
+"""A declaration of a v2 codec: the value of a document's `compressor` member, or an entry of its `filters`. It is read in the same scope as its container."""
+
 
 __all__ = [
+    "ZarrV2CodecDeclaration",
     "ZarrV2CodecMetadata",
     "ZarrV2DataTypeDeclaration",
     "ZarrV2DataTypeMetadata",

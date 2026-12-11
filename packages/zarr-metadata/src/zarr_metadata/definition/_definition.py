@@ -1065,6 +1065,14 @@ class TypedDocument(Generic[T]):
     the typed document reads each declaration as the scope read it, not
     from here.
     """
+    members: dict[str, object]
+    """Each member the TypedDict declares that has no problem of its type, refined, by key, whether or not `document` is None: the same members as `document`, when there is one.
+
+    It is what a reading shows of a document that is not its TypedDict:
+    whether a member that may be `null` is, or whether a list of
+    declarations is there at all. A declaration is here as written, and
+    as None when it is not JSON, so `declarations` says where each one is.
+    """
     declarations: tuple[_NestedDeclaration, ...]
     """Each declaration held by a member that has no problem of its type, in order, located in the input. They are there whether or not `document` is None, so each is read on its own."""
     extension_fields: dict[str, object]
@@ -1128,7 +1136,7 @@ def typed_document(doc: Mapping[object, object], shape: type[T], at: Loc = ()) -
     # document.
     sound = len(problems) == 0 and all(_named(declaration) for declaration in nested)
     return TypedDocument(
-        cast("T", members) if sound else None, tuple(nested), extension_fields, problems
+        cast("T", members) if sound else None, members, tuple(nested), extension_fields, problems
     )
 
 

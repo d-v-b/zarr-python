@@ -288,10 +288,10 @@ def test_refines_orders_models_by_information() -> None:
 
 
 def test_error_a_document_with_a_problem_is_refused_at_construction() -> None:
-    """No model is invalid: the constructor raises with every problem the read finds."""
+    """No model is invalid: the constructor raises with every problem the read finds, those of a member's type before those of a declaration."""
     with pytest.raises(MetadataValidationError) as raised:
         ZarrV2ArrayMetadata({**ARRAY, "dtype": "float32", "order": "Q"})
-    assert [p.loc for p in raised.value.problems] == [("dtype",), ("order",)]
+    assert [p.loc for p in raised.value.problems] == [("order",), ("dtype",)]
 
 
 def test_the_dataclass_machinery_is_gone() -> None:

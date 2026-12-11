@@ -1640,12 +1640,12 @@ V2_DOC_CASES: list[Expect[Callable[[], object], frozenset[tuple[str | int, ...]]
     ),
     Expect(
         _mutate(_build_v2, _set("shape", [1, "x"])),
-        frozenset({("shape",)}),
+        frozenset({("shape", 1)}),
         id="bad-shape",
     ),
     Expect(
         _mutate(_mutate(_build_v2, _del("chunks")), _set("shape", [1, "x"])),
-        frozenset({("chunks",), ("shape",)}),
+        frozenset({("chunks",), ("shape", 1)}),
         id="missing-chunks-and-bad-shape",
     ),
 ]
@@ -2294,6 +2294,51 @@ def test_a_v2_dtype_of_nested_records_is_read_to_the_levels_a_reader_walks() -> 
         ]
 
 
+def _records_with_a_subarray(levels: int) -> dict[str, object]:
+    """A v2 array document whose dtype is field records nested `levels` deep, the innermost with a subarray shape, which is an array one level below its record."""
+    dtype: object = [["f", "<i4", [2]]]
+    for _ in range(levels - 1):
+        dtype = [["f", dtype]]
+    return {
+        **ZarrV2ArrayMetadata.create_default(shape=(2,)).to_json(),
+        "dtype": dtype,
+        "fill_value": None,
+    }
+
+
+def test_a_v2_dtype_of_nested_records_with_a_subarray_shape_is_read_one_level_short() -> None:
+    """Records nested one level short of the deepest a reader walks are read with a subarray shape. The deepest records with one are still JSON within the levels a reader walks: the shape sits at the last level."""
+    deepest = (JSON_DEPTH - 2) // 2
+    document = _records_with_a_subarray(deepest - 1)
+    assert read_array_metadata_v2(document).problems == ()
+    model = ZarrV2ArrayMetadata.from_json(document)
+    assert json_text(model.to_json()) == json_text(cast("JSONValue", document))
+    assert validate_json(_records_with_a_subarray(deepest)) == ()
+    assert len(validate_json(_records_with_a_subarray(deepest + 1))) != 0
+
+
+@pytest.mark.xfail(
+    reason=(
+        "a struct's configuration is the synthetic {'fields': records}, so its records are "
+        "checked one level deeper than the document writes them"
+    )
+)
+def test_a_v2_dtype_of_nested_records_with_a_subarray_shape_is_read_to_the_levels_a_reader_walks() -> (
+    None
+):
+    """The subarray shape of the innermost of the deepest records a reader walks sits at the last level, within the limit, so the document is valid.
+
+    It is refused. The struct's definition checks its records as the
+    member `fields` of its configuration, one level below where the
+    document writes them, and so finds the shape one level too deep.
+    Reading the document by its TypedDict does not change this: it types
+    the `dtype` where it sits, but the definition still reads the records
+    in its configuration.
+    """
+    document = _records_with_a_subarray((JSON_DEPTH - 2) // 2)
+    assert read_array_metadata_v2(document).problems == ()
+
+
 def test_a_v2_document_nested_as_deep_as_a_reader_walks_is_read_and_written() -> None:
     """Previously the v2 models were copied with `copy.deepcopy`, which uses two stack frames per level, and they overflowed on documents that their validators accept."""
     fill_value: dict[str, object] = {}
@@ -2380,7 +2425,7 @@ def test_shape_rejects_json_booleans() -> None:
     v3 = dict(ZarrV3ArrayMetadata.create_default().to_json()) | {"shape": (True, True)}
     assert [p.loc for p in read_array_metadata_v3(v3).problems] == [("shape", 0), ("shape", 1)]
     v2 = dict(ZarrV2ArrayMetadata.create_default().to_json()) | {"chunks": (True,)}
-    assert [p.loc for p in read_array_metadata_v2(v2).problems] == [("chunks",)]
+    assert [p.loc for p in read_array_metadata_v2(v2).problems] == [("chunks", 0)]
 
 
 def test_shape_rejects_negative_dimensions() -> None:
@@ -2391,7 +2436,7 @@ def test_shape_rejects_negative_dimensions() -> None:
     ]
     v2 = dict(ZarrV2ArrayMetadata.create_default().to_json()) | {"chunks": (-5,)}
     assert [(p.loc, p.kind) for p in read_array_metadata_v2(v2).problems] == [
-        (("chunks",), "invalid_value")
+        (("chunks", 0), "invalid_value")
     ]
 
 
@@ -2744,21 +2789,23 @@ def test_a_problem_shows_an_integer_too_long_to_write_by_its_size(
     interpreter_writes_4300_digits: None,
 ) -> None:
     # `int` refuses to write more than 4,300 digits. The message gives the
-    # size instead of raising. A v2 document's `zarr_format` is compared
-    # with the value as given; a v3 document's is refined first, which
-    # refuses the integer itself.
-    document = {**ZarrV2ArrayMetadata.create_default().to_json(), "zarr_format": 10**5000}
-    (problem,) = read_array_metadata_v2(document).problems
-    assert problem.message == f"expected 2, got an integer of {(10**5000).bit_length()} bits"
-    document = {**ZarrV3ArrayMetadata.create_default().to_json(), "zarr_format": 10**5000}
-    (problem,) = read_array_metadata_v3(document).problems
-    assert (problem.loc, problem.message) == (
-        ("zarr_format",),
-        (
-            f"an integer of {(10**5000).bit_length()} bits has more digits than JSON text "
-            "holds here, as sys.get_int_max_str_digits bounds it"
-        ),
+    # size instead of raising. A document's `zarr_format` is refined
+    # first, in either format, which refuses the integer itself.
+    documents = (
+        {**ZarrV2ArrayMetadata.create_default().to_json(), "zarr_format": 10**5000},
+        {**ZarrV3ArrayMetadata.create_default().to_json(), "zarr_format": 10**5000},
     )
+    for document, read in zip(
+        documents, (read_array_metadata_v2, read_array_metadata_v3), strict=True
+    ):
+        (problem,) = read(document).problems
+        assert (problem.loc, problem.message) == (
+            ("zarr_format",),
+            (
+                f"an integer of {(10**5000).bit_length()} bits has more digits than JSON text "
+                "holds here, as sys.get_int_max_str_digits bounds it"
+            ),
+        )
     problem = resolve({"name": "gzip", 10**5000: 1}, CodecDefinition, CORE_AND_EXTENSIONS_CONTEXT)[
         1
     ][0]
