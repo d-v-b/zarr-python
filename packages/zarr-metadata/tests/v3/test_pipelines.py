@@ -304,15 +304,17 @@ def test_error_a_pipeline_without_an_array_to_bytes_codec(codecs: list[JSONValue
     [
         # After a bytes -> bytes codec, the unclaimed codec receives bytes.
         [GZIP, "zfpy"],
-        [GZIP, "crc32c", "zfpy"],
         [GZIP, "zfpy", "crc32c"],
         [_transpose(0, 1), GZIP, "zfpy"],
         # Before an array -> array codec, the unclaimed codec outputs an array.
         ["zfpy", _transpose(0, 1)],
         ["zfpy", _transpose(0, 1), GZIP],
         [_transpose(0, 1), "zfpy", _transpose(0, 1)],
-        # Neither of two unclaimed codecs can be it.
+        # Neither of two unclaimed codecs can be it, whether or not the claimed
+        # codec that rules one out is next to it.
         ["zfpy", _transpose(0, 1), GZIP, "acme.vlen"],
+        [GZIP, "zfpy", "acme.vlen"],
+        ["zfpy", "acme.vlen", _transpose(0, 1)],
     ],
 )
 def test_error_a_pipeline_whose_unclaimed_codecs_cannot_be_its_array_to_bytes_codec(
