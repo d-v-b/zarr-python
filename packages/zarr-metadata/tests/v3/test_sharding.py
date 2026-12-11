@@ -148,6 +148,18 @@ def _handed(stages: tuple[Stage, ...], at: Where = ()) -> dict[Where, Chunk | No
                 (0, "index_codecs", 1): None,
             },
         ),
+        # A codec that nothing in scope claims may be the array -> bytes codec
+        # of either pipeline.
+        (
+            [_shard([4, 4], codecs=["acme.codec", "crc32c"], index=["acme.codec", "crc32c"])],
+            _chunk({8}, {8}),
+            {
+                (0, "codecs", 0): _chunk({4}, {4}),
+                (0, "codecs", 1): None,
+                (0, "index_codecs", 0): _index({2}, {2}, {2}),
+                (0, "index_codecs", 1): None,
+            },
+        ),
         # A shard within a shard is read the same way.
         (
             [_shard([4, 4], codecs=[_shard([2, 2])])],
@@ -213,6 +225,16 @@ def test_error_an_inner_chunk_length_that_does_not_divide_the_shard(
         (
             _shard([4, 4], codecs=["bytes"]),
             [((0, "configuration", "codecs", 0, "configuration"), "missing_key")],
+        ),
+        # A codec that nothing in scope claims receives bytes after a
+        # bytes -> bytes codec, so neither pipeline has an array -> bytes codec.
+        (
+            _shard([4, 4], codecs=["crc32c", "acme.codec"]),
+            [((0, "configuration", "codecs"), "invalid_value")],
+        ),
+        (
+            _shard([4, 4], index=["crc32c", "acme.codec"]),
+            [((0, "configuration", "index_codecs"), "invalid_value")],
         ),
         # The index has data type uint64, whose values take several bytes, and
         # has one more axis than the shard.
