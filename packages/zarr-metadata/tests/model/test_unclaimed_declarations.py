@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import UserList
 from typing import Annotated, Any, NotRequired
 
 import pytest
@@ -594,7 +595,7 @@ def test_read_openable_node_metadata_v3_leaves_what_an_ignored_declaration_holds
 def test_error_read_openable_node_metadata_v3_reads_a_member_without_the_items_a_reader_ignores(
     node: dict[str, Any],
 ) -> None:
-    """A member a reader must understand, of an array or of a group, is read without the codecs it holds that the reader ignores. A problem this finds keeps its `ctx`, and its `input` is taken from the document as written."""
+    """A member a reader must understand, of an array or of a group, is read without the codecs it holds that the reader ignores. A problem this finds keeps its `ctx`, and its `input` is what the document as written has there, or `UNSET`."""
     document = {**node, "acme.pipe": {"codecs": ({**_shard_of("bytes", ZSTD), **IGNORED},)}}
     assert read_node_metadata_v3(document, context=PIPING).problems == ()
     reading = read_openable_node_metadata_v3(document, context=PIPING)
@@ -610,6 +611,13 @@ def test_error_read_openable_node_metadata_v3_reads_a_member_without_the_items_a
     assert reading.problems[0].ctx == {"min_length": 1}
     assert reading.problems[0].input == document["acme.pipe"]["codecs"]
     assert reading.metadata is None
+    # A sequence a problem cannot hold is not replaced by what the second
+    # reading saw in its place.
+    unheld = {**node, "acme.pipe": {"codecs": UserList(document["acme.pipe"]["codecs"])}}
+    reading = read_openable_node_metadata_v3(unheld, context=PIPING)
+    assert [(problem.loc, problem.input) for problem in reading.problems] == [
+        (("acme.pipe", "codecs"), UNSET)
+    ]
 
 
 _JSON = st.recursive(
