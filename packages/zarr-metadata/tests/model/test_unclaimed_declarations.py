@@ -13,7 +13,8 @@ from typing_extensions import TypedDict
 
 from zarr_metadata import UNSET
 from zarr_metadata._json import value_at
-from zarr_metadata.definition import UnclaimedDeclaration
+from zarr_metadata.definition import UnclaimedDeclaration, resolve
+from zarr_metadata.definition._definition import declarations_of
 from zarr_metadata.model import (
     ZarrV2ArrayMetadata,
     ZarrV2GroupMetadata,
@@ -24,10 +25,17 @@ from zarr_metadata.model import (
     read_node_metadata_v3,
     read_openable_node_metadata_v3,
 )
-from zarr_metadata.model._shared import restored_loc, shifts_of, without_items
+from zarr_metadata.model._shared import (
+    ignored_declarations_of,
+    restored_loc,
+    shifts_of,
+    unclaimed_declarations_of,
+    without_items,
+)
 from zarr_metadata.v3 import CORE_CONTEXT
 from zarr_metadata.v3.definition import (
     ArrayExtraFieldDefinition,
+    CodecDefinition,
     GroupExtraFieldDefinition,
     ZarrV3CodecDeclaration,
     ZarrV3Context,
@@ -100,7 +108,7 @@ IGNORABLE: tuple[tuple[str, dict[str, Any], set[tuple[str | int, ...]]], ...] = 
         set(),
     ),
 )
-"""Documents with a codec or a storage transformer that says whether a reader must understand it, each with an id and the locations of the unclaimed declarations a reader must understand, in `CORE_CONTEXT`. A reader that ignores what it may ignore can use what is left of each."""
+"""Documents with a codec or a storage transformer that says whether a reader must understand it, each with an id and the locations of the unclaimed declarations a reader must understand, in `CORE_CONTEXT`. What is left of each once a reader ignores what it may ignore has no problem, other than each unclaimed declaration listed."""
 IGNORED = {"must_understand": False}
 """The member that says a reader may ignore the declaration it is in."""
 ACME_X = {"name": "acme.x", "must_understand": False}
@@ -204,7 +212,7 @@ def test_unclaimed_declarations_are_what_a_reader_must_understand(
     model: Any,  # noqa: ANN401 - a model of either format
     unclaimed: set[tuple[str | int, ...]],
 ) -> None:
-    """`unclaimed_declarations` maps the location of each declaration nothing in scope claims to the declaration, at any depth: a codec inside a shard is located inside the shard's configuration. An extra field, a codec or a storage transformer that says `"must_understand": false` is left out with every declaration inside it, claimed or not, as the spec lets a reader ignore it. So when it is empty, the scope claims every declaration a reader must understand."""
+    """`unclaimed_declarations` maps the location of each declaration nothing in scope claims to the declaration, at any depth: a codec inside a shard is located inside the shard's configuration. An extra field, a codec or a storage transformer that says `"must_understand": false` is left out with every declaration inside it, claimed or not, as the spec lets a reader ignore it. So when it is empty, each declaration the scope does not claim is one a reader may ignore, or is inside one."""
     found = model.unclaimed_declarations
     assert set(found) == unclaimed
     assert all(isinstance(declaration, UnclaimedDeclaration) for declaration in found.values())
@@ -534,6 +542,46 @@ def test_error_read_openable_node_metadata_v3_reports_what_is_left_that_a_reader
         for problem in reading.problems[len(plain.problems) :]
     ] == found
     assert reading.metadata is None
+
+
+@pytest.mark.parametrize(
+    ("declaration", "ignored", "unclaimed"),
+    [
+        (ACME_X, [()], []),
+        ({"name": "acme.x"}, [], [()]),
+        ({**_shard_of("bytes", ZSTD), **IGNORED}, [()], []),
+        ({**_shard_of(_shard_of("bytes", ZSTD)), **IGNORED}, [()], []),
+        (
+            _shard_of({**_shard_of("bytes", ZSTD), **IGNORED}),
+            [("configuration", "codecs", 0)],
+            [],
+        ),
+        (_shard_of("bytes", ZSTD), [], [("configuration", "codecs", 1)]),
+        ({**_shard_of("bytes"), **IGNORED}, [()], []),
+        (_shard_of("bytes", {"name": "gzip", "configuration": {"level": 1}, **IGNORED}), [], []),
+    ],
+    ids=[
+        "ignorable-and-unclaimed",
+        "unclaimed",
+        "an-ignorable-shard-that-holds-an-unclaimed-codec",
+        "an-ignorable-shard-that-holds-a-shard-that-holds-one",
+        "a-shard-that-holds-an-ignorable-shard-that-holds-one",
+        "a-shard-that-holds-an-unclaimed-codec",
+        "an-ignorable-shard-that-is-not-an-item",
+        "an-ignorable-codec-the-scope-claims-in-a-list",
+    ],
+)
+def test_the_declarations_a_reader_ignores_and_the_ones_it_must_understand(
+    declaration: dict[str, Any],
+    ignored: list[tuple[str | int, ...]],
+    unclaimed: list[tuple[str | int, ...]],
+) -> None:
+    """`ignored_declarations_of` and `unclaimed_declarations_of` read the declarations of one declaration as they read a document's: the declaration itself is at `()`, which is not an item of a list, and it is ignored whole when it is ignored."""
+    resolved, problems = resolve(declaration, CodecDefinition, CORE_CONTEXT)
+    assert problems == ()
+    found = list(declarations_of(resolved))
+    assert list(ignored_declarations_of(found)) == ignored
+    assert list(unclaimed_declarations_of(found)) == unclaimed
 
 
 class _PipeConfiguration(TypedDict, closed=True):

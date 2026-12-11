@@ -294,7 +294,7 @@ class Definition(Generic[C]):
     declaration_aliases: ClassVar[tuple[TypeAliasType, ...]] = ()
     """The declaration aliases used to annotate a configuration member that holds a declaration of this kind. For a codec: `ZarrV3CodecDeclaration` and `ZarrV3StaticCodecDeclaration`."""
     _may_be_ignored: ClassVar[bool] = False
-    """Whether a declaration of this kind may say `"must_understand": false`, which lets a reader that does not understand the declaration ignore it. True for a v3 codec and a v3 storage transformer. The spec does not support it for a data type, a chunk grid or a chunk key encoding (https://github.com/zarr-developers/zarr-specs/blob/v3.1.0/docs/v3/core/index.rst?plain=1#L1551-L1564)."""
+    """Whether the envelope of a declaration of this kind may say `"must_understand": false`, which lets a reader that does not understand the declaration ignore it. True for a v3 codec and a v3 storage transformer. An extra field has no envelope and says it in its value. The spec does not support it for a data type, a chunk grid or a chunk key encoding (https://github.com/zarr-developers/zarr-specs/blob/v3.1.0/docs/v3/core/index.rst?plain=1#L1551-L1564)."""
 
     name: str
     """The name the metadata uses. A scope files the definition under this name."""
@@ -350,7 +350,7 @@ class Definition(Generic[C]):
 
     @classmethod
     def _must_understand(cls, json: JSONValue | UNSET) -> bool:
-        """Whether a reader must understand `json`, a declaration of this kind as written. False only when the kind may be ignored and the envelope says `"must_understand": false`."""
+        """Whether a reader must understand `json`, a declaration of this kind as written. False when the envelope of the kind may say `"must_understand": false` and does. A kind without an envelope, as an extra field is, overrides this."""
         return not (
             cls._may_be_ignored and is_object(json) and json.get("must_understand") is False
         )
@@ -1176,7 +1176,7 @@ class UnclaimedDeclaration:
         return _nothing_nested()
 
     def to_json(self) -> JSONValue:
-        """The declaration as a document writes it, sharing no objects with the declaration. The configuration is as written, in the envelope `AcceptedDeclaration.to_json` writes, with a `"must_understand": false` kept."""
+        """The declaration as a document writes it, sharing no objects with the declaration. The configuration is as written, in the envelope `AcceptedDeclaration.to_json` writes, with the `"must_understand": false` of a codec or a storage transformer kept."""
         return copied(written_json(self))
 
 

@@ -261,9 +261,9 @@ def ignored_declarations_of(
     nothing in the scope claims. It also ignores the one that most closely
     holds a declaration it must understand and that nothing in the scope
     claims, since it cannot use the one without the other. And one that is
-    not an item of an array, as an extra field is not, counts as ignored:
-    the readers check nothing else in the document against it, so
-    ignoring it is always open to the reader. Each is ignored whole, with every
+    not an item of an array, as an extra field is not, counts as ignored.
+    Ignoring it is always open to the reader, and what its absence means
+    is up to whatever holds it. Each is ignored whole, with every
     declaration it holds.
     """
     found = list(declarations)
@@ -274,11 +274,11 @@ def ignored_declarations_of(
     for loc, declaration in found:
         unclaimed = isinstance(declaration, UnclaimedDeclaration)
         if loc in ignorable:
-            if unclaimed or len(loc) == 0 or not isinstance(loc[-1], int):
+            if unclaimed or not is_item(loc):
                 ignored.add(loc)
         elif unclaimed:
             # The innermost declaration that may be ignored and holds this one.
-            for depth in range(len(loc) - 1, 0, -1):
+            for depth in range(len(loc) - 1, -1, -1):
                 if loc[:depth] in ignorable:
                     ignored.add(loc[:depth])
                     break
@@ -306,7 +306,12 @@ def unclaimed_declarations_of(
 def held_by_any(loc: Loc, outer: Collection[Loc], *, strictly: bool = False) -> bool:
     """Whether `loc` is one of the locations in `outer`, a set, or is inside one. With `strictly`, only whether it is inside one."""
     deepest = len(loc) - 1 if strictly else len(loc)
-    return any(loc[:depth] in outer for depth in range(1, deepest + 1))
+    return any(loc[:depth] in outer for depth in range(deepest + 1))
+
+
+def is_item(loc: Loc) -> bool:
+    """Whether `loc` is the location of an item of an array. The location of a whole document, `()`, is not."""
+    return len(loc) != 0 and isinstance(loc[-1], int)
 
 
 def without_items(value: object, left_out: Collection[Loc]) -> object:

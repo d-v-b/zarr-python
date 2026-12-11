@@ -68,6 +68,7 @@ from zarr_metadata.model._shared import (
     check_literal,
     held_by_any,
     ignored_declarations_of,
+    is_item,
     load_store_json,
     located_conflicts,
     member_changes,
@@ -858,9 +859,7 @@ def read_openable_node_metadata_v3(
     left_out = {
         loc: declarations[loc]
         for loc in declarations
-        if loc in ignored
-        and isinstance(loc[-1], int)
-        and not held_by_any(loc, ignored, strictly=True)
+        if loc in ignored and is_item(loc) and not held_by_any(loc, ignored, strictly=True)
     }
     if len(left_out) != 0:
         added.extend(_problems_of_what_is_left(value, reading, left_out, context))

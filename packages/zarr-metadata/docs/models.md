@@ -206,7 +206,8 @@ A model has two lists of what its context does not recognize:
   looks at any depth, such as a codec inside a shard. It leaves out a
   codec, a storage transformer or an extra field that says
   `"must_understand": false`, and every declaration inside it. When it is
-  empty, the context claims every declaration a reader must understand.
+  empty, each declaration the context does not claim is one a reader may
+  ignore, or is inside one.
   `read_openable_node_metadata_v3` also checks the codecs that are left
   once a reader ignores the ones it may ignore.
 
