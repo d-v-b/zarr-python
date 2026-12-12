@@ -1,4 +1,4 @@
-"""Helpers that the v2 and v3 readers share: reading the declarations of a typed document, building the document a model holds, checking the keys of a document that is not typed, and reading store JSON."""
+"""Helpers that the v2 and v3 readers share: building the document a model holds, checking the keys of a document that is not typed, and reading store JSON. `zarr_metadata.model._steps` holds the loop that reads the members of a typed document."""
 
 from __future__ import annotations
 
@@ -26,7 +26,6 @@ from zarr_metadata.definition._definition import (
     canonical_of,
     held,
     is_declaration,
-    read_found,
 )
 from zarr_metadata.definition._scope import Conflict, claim_key
 from zarr_metadata.v3._definition import ExtraFieldDefinition
@@ -36,7 +35,7 @@ if TYPE_CHECKING:
 
     from zarr_metadata._common import JSONValue
     from zarr_metadata._typed_json import Loc
-    from zarr_metadata.definition._definition import Context, ResolvedDeclaration, TypedDocument
+    from zarr_metadata.definition._definition import ResolvedDeclaration
 
 
 def missing_keys(
@@ -276,38 +275,6 @@ def dimension_lengths(
     if any(item < 0 for item in value):
         return None, (ValidationProblem((key,), "expected non-negative integers", "invalid_value"),)
     return tuple(value), ()
-
-
-def read_declarations(
-    typed: TypedDocument[Any], context: Context, at: Loc
-) -> tuple[
-    dict[str, ResolvedDeclaration[Any]],
-    dict[str, list[ResolvedDeclaration[Any]]],
-    list[ValidationProblem],
-]:
-    """Read each declaration of `typed`, a document at `at` as `typed_document` typed it, in `context`, as `read_found` reads it.
-
-    Returns three values: each declaration that a member holds directly,
-    as the scope read it, by the member's key; the declarations of each
-    member that holds a list of them, in order, by the member's key; and
-    every problem, located in the document. A member that holds an empty
-    list, or has a problem of its type, has no key in either. A
-    declaration nested deeper than an entry of a member's list is listed
-    under the member's key all the same, so where it was is not kept: no
-    document a reader types has one.
-    """
-    read: dict[str, ResolvedDeclaration[Any]] = {}
-    listed: dict[str, list[ResolvedDeclaration[Any]]] = {}
-    problems: list[ValidationProblem] = []
-    for declaration in typed.declarations:
-        resolved, found = read_found(declaration, context, at)
-        problems.extend(found)
-        key = cast("str", declaration.loc[len(at)])
-        if len(declaration.loc) == len(at) + 1:
-            read[key] = resolved
-        else:
-            listed.setdefault(key, []).append(resolved)
-    return read, listed, problems
 
 
 class _HoldsReading(Protocol):

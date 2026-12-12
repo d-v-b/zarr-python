@@ -843,8 +843,8 @@ def _checker(shape: type) -> _Checker:
 
 
 @functools.cache
-def _declaring(shape: type) -> frozenset[str]:
-    """The members of `shape`, a TypedDict, whose values may hold a declaration, so a search for declarations walks only these."""
+def declaring_members(shape: type) -> frozenset[str]:
+    """The members of `shape`, a TypedDict, whose values may hold a declaration: the members a scope reads. A search for declarations walks only these."""
     held: set[str] = set()
     for key, (annotation, _) in typeddict_keys(shape).members.items():
         meeting = _Meeting()
@@ -1055,23 +1055,25 @@ class TypedDocument(Generic[T]):
     None when the document is not that: a member has a problem of its type,
     or holds a declaration that is not JSON (a value in it has no JSON
     type, or is nested past the depth limit), has no name, or has a
-    configuration that is not an object (`_named`). So a check that compares
-    one member with another reads a typed document, or does not run, as a
-    definition's `rules` run only on a configuration that typed.
+    configuration that is not an object (`_named`). A model is built only
+    from a typed document. A check of one member against another does
+    not need the whole document typed: it runs when the members it
+    reads are (`TypedDocument.members`, `read_member`).
 
     What else a declaration's envelope holds (a `must_understand` that is
     not a boolean, a key the envelope does not declare) is not checked here:
-    the scope's reading of the declaration reports it. A check that reads
-    the typed document reads each declaration as the scope read it, not
-    from here.
+    the scope's reading of the declaration reports it. A check reads each
+    declaration as the scope read it, not from here.
     """
     members: dict[str, object]
     """Each member the TypedDict declares that has no problem of its type, refined, by key, whether or not `document` is None: the same members as `document`, when there is one.
 
-    It is what a reading shows of a document that is not its TypedDict:
-    whether a member that may be `null` is, or whether a list of
-    declarations is there at all. A declaration is here as written, and
-    as None when it is not JSON, so `declarations` says where each one is.
+    It is what the members are read from, whether or not the document is
+    its TypedDict: a check of one member against another runs when the
+    members it reads are here, and a reading shows whether a member that
+    may be `null` is, or whether a list of declarations is there at all
+    (`read_member`). A declaration is here as written, and as None when
+    it is not JSON, so `declarations` says where each one is.
     """
     declarations: tuple[_NestedDeclaration, ...]
     """Each declaration held by a member that has no problem of its type, in order, located in the input. They are there whether or not `document` is None, so each is read on its own."""
@@ -1123,7 +1125,7 @@ def typed_document(doc: Mapping[object, object], shape: type[T], at: Loc = ()) -
             if key not in wrong
         }
     )
-    declaring = _declaring(shape)
+    declaring = declaring_members(shape)
     nested: list[_NestedDeclaration] = []
     members: dict[str, object] = {}
     for key, value in kept.items():
@@ -1157,6 +1159,48 @@ def read_found(
         declaration.loc,
     )
     return resolved, within((*found, *_sized(declaration, resolved)), at)
+
+
+def read_member(
+    typed: TypedDocument[Any], key: str, context: Context, at: Loc = ()
+) -> tuple[ResolvedDeclaration[Any] | tuple[ResolvedDeclaration[Any], ...] | None, Problems, bool]:
+    """Read the declarations that the member `key` of `typed` holds (a document at `at`, as `typed_document` typed it) in `context`, as `read_found` reads each. Return the member as the scope read it; every problem, located in the document; and whether each declaration it holds is one.
+
+    `key` is a member whose annotation holds a declaration
+    (`declaring_members`) and that has no problem of its type
+    (`TypedDocument.members`). A member that is a declaration is read as
+    that declaration. A member that is a list of declarations is read as
+    each one, in order; an empty list holds none. A member that holds no
+    declaration and is no list is `null`, where its annotation allows
+    one, and is read as None. A declaration nested deeper than an entry
+    of the member's list is listed with the entries all the same, so
+    where it was is not kept: no document a reader types has one.
+
+    A declaration is one when it is JSON, has a name, and its
+    configuration, if any, is an object (`_named`): what
+    `TypedDocument.document` asks of each. A member that holds one that
+    is not is still read, since the scope's reading reports why, but a
+    check that compares it with another member does not run, as a
+    definition's rules do not run on a configuration that holds one.
+    """
+    depth = len(at)
+    read: list[ResolvedDeclaration[Any]] = []
+    problems: list[ValidationProblem] = []
+    alone = False
+    sound = True
+    for declaration in typed.declarations:
+        if declaration.loc[depth] != key:
+            continue
+        resolved, found = read_found(declaration, context, at)
+        read.append(resolved)
+        problems.extend(found)
+        alone = alone or len(declaration.loc) == depth + 1
+        sound = sound and _named(declaration)
+    if alone:
+        return read[0], tuple(problems), sound
+    if typed.members[key] is None:
+        return None, (), True
+    return tuple(read), tuple(problems), sound
 
 
 def named_configuration(
@@ -2363,6 +2407,7 @@ __all__ = [
     "declaration_kind",
     "declaration_locations",
     "declarations_of",
+    "declaring_members",
     "document_json",
     "filed_under",
     "fill_value_as_written",
@@ -2378,6 +2423,7 @@ __all__ = [
     "no_fill_value_named",
     "no_rules",
     "read_found",
+    "read_member",
     "read_only",
     "resolve",
     "resolve_refined",

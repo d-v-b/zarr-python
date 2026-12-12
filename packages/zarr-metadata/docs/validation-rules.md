@@ -68,16 +68,18 @@ In a v2 document:
   is checked against the `dtype` the document names. The dtype's
   definition does this check.
 
-These checks compare one member with another. In either format, they run
-only on a document in which:
+A document is read in two steps, whatever its format. First each member
+is checked against the type the document's TypedDict gives it. Then each
+member is read: a member that holds a declaration is read by the
+context, and a member that depends on another is checked against it, as
+listed above.
 
-- each key is a string, each member the document's TypedDict requires
-  is present, and each member it declares has the type it gives the
-  member. A v2 array document is read with its attributes under
-  `attributes`, so `attributes` is one of these members: a `.zattrs`
-  that is not an object of JSON values stops the checks on its
-  `.zarray`;
-- each member that holds a declaration holds one. In v3, a data type,
+Each check says which members it reads, and runs when each of them was
+read:
+
+- the member is present, where the TypedDict requires it, and has the
+  type the TypedDict gives it;
+- if the member holds a declaration, it holds one. In v3, a data type,
   chunk grid, chunk key encoding, codec or storage transformer is a
   name, or an object with a `name` and, if it writes a `configuration`,
   an object there. In v2, a `dtype` is a string other than `struct`, or
@@ -85,18 +87,49 @@ only on a document in which:
   with a string `id`. Every value in the declaration has a JSON type and
   is nested no deeper than the limit below.
 
-For any other document the reader reports what is wrong with each member
-and each declaration on its own, and does not compare them. A v3
-document's codecs are then not read as a pipeline, so their order is not
-checked either. Fixing those problems can then show a problem between
-two members.
+So a member that is missing or mistyped is reported on its own, and is
+never blamed on, or for, another member. A problem in one member does
+not hide a problem between two others: a v3 document with no
+`fill_value` still has its chunk grid checked against its shape, and a
+v2 array whose `.zattrs` is not an object still has its `chunks` checked
+against its `shape`. Fixing a problem can still show another, in a check
+that reads the member fixed.
 
-Any other problem inside a declaration does not stop these checks: a
-`level` out of range, a key the configuration does not declare, a
+| Check | Reads |
+|---|---|
+| v3 chunk grid against the shape | `chunk_grid`, `shape` |
+| v3 fill value | `fill_value`, `data_type` |
+| v3 codecs as a pipeline | `codecs`, `data_type`, and the chunk grid against the shape |
+| v3 dimension names | `dimension_names`, `shape` |
+| v2 chunks | `chunks`, `shape` |
+| v2 fill value | `fill_value`, `dtype` |
+
+A v3 document's codecs are read as a pipeline from the chunks the grid
+gives over the shape. When the shape, the chunk grid or the data type
+was not read, they are not read as a pipeline, so their order is not
+checked either.
+
+Any other problem inside a declaration does not stop a check that reads
+it: a `level` out of range, a key the configuration does not declare, a
 `must_understand` that is not a boolean, a v2 field record that is not
-one. Neither does a problem in a member the TypedDict does not declare.
-The declaration is compared as the context read it, and one the context
-refused says nothing about the members it is compared with.
+one. The declaration is compared as the context read it, and one the
+context refused says nothing about the members it is compared with.
+
+The problems of a document come in one order, whatever order it writes
+its members in:
+
+1. a key that is not a string and, in a document that takes no other
+   members (a v2 group), each key the TypedDict does not declare, in
+   the order the document writes them;
+2. each member's type, in the order the TypedDict declares the members,
+   a missing member in its place;
+3. in a document that takes other members (an array, a v3 group), each
+   member the TypedDict does not declare, in the order the document
+   writes them;
+4. each member as it is read, in the order the TypedDict declares the
+   members: the declarations it holds, then its check against the
+   members it depends on. A check runs after everything it reads was
+   read; in both formats the declared order already puts it there.
 
 The readers do no arithmetic on element values. For example, they do not
 check whether a fill value survives a `cast_value` round trip.

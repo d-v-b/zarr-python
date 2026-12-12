@@ -50,12 +50,12 @@ from zarr_metadata.model._shared import (
     load_store_json,
     located_conflicts,
     member_changes,
-    read_declarations,
     reading_of,
     refined_document,
     simplest,
     unclaimed_declarations_of,
 )
+from zarr_metadata.model._steps import Check, Step, plan, read_members
 
 # A runtime import: `get_type_hints` resolves the public signatures.
 from zarr_metadata.v2._context import ZarrV2Context  # noqa: TC001
@@ -79,6 +79,7 @@ from zarr_metadata.v2.group import ZARR_V2_GROUP_METADATA_STORE_KEY
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
 
+    from zarr_metadata._json import Problems
     from zarr_metadata._typed_json import Loc
     from zarr_metadata.definition._scope import Claims
     from zarr_metadata.v2.array import ZarrV2ArrayMetadataStoreKey
@@ -143,7 +144,7 @@ class ZarrV2ArrayMetadataReading:
     filters: tuple[ResolvedDeclaration[ZarrV2CodecDefinition[Any]], ...] | UNSET | None = UNSET
     """The filters, each as the scope read it; None when written as `null`."""
     problems: tuple[ValidationProblem, ...] = ()
-    """Every reason the read found that the document is not valid. The members are compared only once each has its type (`compare_members_v2`), so fixing a problem here can show another."""
+    """Every reason the read found that the document is not valid. A member is checked against another only once both were read (`read_members`), so fixing a problem here can show another."""
     metadata: ZarrV2ArrayMetadata | None = None
     """The document's model, which holds these declarations, when there is no problem; None otherwise."""
     at: Loc = ()
@@ -186,8 +187,9 @@ def read_array_v2(
     # The document is read in two steps, as a v3 document is. First its
     # TypedDict types each member, as its annotation says: the one
     # statement of what a member holds. Then what the annotations cannot
-    # say is checked on the typed members: each declaration as the scope
-    # reads it, and each member against the others.
+    # say is checked, member by member in the order the TypedDict
+    # declares them: each declaration as the scope reads it, and each
+    # member against the members it depends on (`ARRAY_STEPS_V2`).
     #
     # Unlike the group document ("Other keys MUST NOT be present",
     # https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v2/v2.0.rst#L313), the v2 array document is open: other keys "SHOULD NOT be
@@ -200,17 +202,15 @@ def read_array_v2(
     problems.extend(found)
     # A typestr is read by its family's definition, a list of field records
     # as a struct, and a codec by the definition that claims its id.
-    read, listed, found = read_declarations(typed, context, ())
+    read, found = read_members(typed, ARRAY_PLAN_V2, context)
     problems.extend(found)
-    document = typed.document
-    if document is not None:
-        problems.extend(compare_members_v2(document, read["dtype"]))
     reading = ZarrV2ArrayMetadataReading(
         dtype=read.get("dtype", UNSET),
-        compressor=_compressor_read(typed.members, read),
-        filters=_filters_read(typed.members, listed),
+        compressor=read.get("compressor", UNSET),
+        filters=read.get("filters", UNSET),
         problems=with_input(problems, value),
     )
+    document = typed.document
     if document is None or len(problems) != 0:
         return reading, None
     return reading, ArrayMembersV2(
@@ -227,39 +227,55 @@ def read_array_v2(
     )
 
 
-def compare_members_v2(
-    document: ZarrV2ArrayMetadataJSON, dtype: ResolvedDeclaration[ZarrV2DataTypeDefinition[Any]]
-) -> list[ValidationProblem]:
-    """Check each member of `document`, a typed v2 array document, against the member it depends on. Return the problems found.
+class ArrayReadV2(TypedDict, total=False):
+    """What reading the members of a v2 array document gives: each member that holds a declaration, as a scope read it. A member with a problem of its type is not there."""
 
-    `dtype` is the document's `dtype` as a scope read it. These checks
-    compare one member with another, so they take the document as its
-    TypedDict: every required member is there, with its type.
-    `read_array_v2` runs them only for a document that is one
-    (`TypedDocument.document` says exactly when), so a member that is
-    missing or is not what its annotation says is reported on its own,
-    and never blamed on, or for, another member. A dtype with a problem
-    of its own does not stop them: it is compared as the scope read it,
-    and a dtype that is refused or unclaimed says nothing about the fill
-    value.
+    dtype: ResolvedDeclaration[ZarrV2DataTypeDefinition[Any]]
+    """The dtype, as the scope read it."""
+    compressor: ResolvedDeclaration[ZarrV2CodecDefinition[Any]] | None
+    """The compressor, as the scope read it; None when the document writes `null`."""
+    filters: tuple[ResolvedDeclaration[ZarrV2CodecDefinition[Any]], ...] | None
+    """Each filter, as the scope read it; None when the document writes `null`. "A list of JSON objects providing codec configurations, or null" (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v2/v2.0.rst#L76-L79): an empty list is a list."""
 
-    The problems come in this order: those of `chunks`, then the fill
-    value's.
-    """
-    problems: list[ValidationProblem] = []
-    # "A list of integers defining the length of each dimension of a chunk
-    # of the array" (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v2/v2.0.rst#L59-L60):
-    # a chunk has the array's dimensions, so one length for each.
-    if len(document["chunks"]) != len(document["shape"]):
-        problems.append(
-            ValidationProblem(
-                ("chunks",), "expected the same number of dimensions as shape", "invalid_value"
-            )
-        )
-    # The fill value is checked against the dtype the scope read. If nothing
-    # in scope claims the dtype, the fill value is not checked.
-    problems.extend(fill_value_problems(dtype, document["fill_value"], ("fill_value",)))
-    return problems
+
+class _ChunksOverShape(TypedDict):
+    """What the chunks are checked against."""
+
+    chunks: tuple[int, ...]
+    shape: tuple[int, ...]
+
+
+def _chunks(read: _ChunksOverShape) -> Problems:
+    """The chunks, checked against the shape. "A list of integers defining the length of each dimension of a chunk of the array" (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v2/v2.0.rst#L59-L60): a chunk has the array's dimensions, so one length for each."""
+    if len(read["chunks"]) == len(read["shape"]):
+        return ()
+    return (
+        ValidationProblem(
+            ("chunks",), "expected the same number of dimensions as shape", "invalid_value"
+        ),
+    )
+
+
+class _FillValueOfDtype(TypedDict):
+    """What the fill value is checked against."""
+
+    fill_value: JSONValue
+    dtype: ResolvedDeclaration[ZarrV2DataTypeDefinition[Any]]
+
+
+def _fill_value(read: _FillValueOfDtype) -> Problems:
+    """The fill value, checked against the dtype the scope read. If nothing in scope claims the dtype, or the scope refuses it, the fill value is not checked."""
+    return fill_value_problems(read["dtype"], read["fill_value"], ("fill_value",))
+
+
+ARRAY_STEPS_V2: Final[tuple[Step, ...]] = (
+    Check("chunks", _chunks),
+    Check("fill_value", _fill_value),
+)
+"""What the members of a v2 array document depend on: each check of one member against others. What a step reads is the keys of the TypedDict its function takes."""
+
+ARRAY_PLAN_V2: Final = plan(ZarrV2ArrayMetadataJSON, ArrayReadV2, ARRAY_STEPS_V2)
+"""How the members of a v2 array document are read: `ARRAY_STEPS_V2`, in the order `plan` derives."""
 
 
 def read_extra_fields_v2(
@@ -285,40 +301,6 @@ def read_extra_fields_v2(
             values[key] = refined
         problems.extend(found)
     return values, tuple(problems)
-
-
-def _compressor_read(
-    members: Mapping[str, object], read: Mapping[str, ResolvedDeclaration[Any]]
-) -> ResolvedDeclaration[ZarrV2CodecDefinition[Any]] | UNSET | None:
-    """The `compressor` of a reading: the codec as the scope read it, None when the document writes `null`, and `UNSET` when the document has no `compressor`, or one that is neither an object nor `null`.
-
-    `members` holds each member of the document that has no problem of
-    its type (`TypedDocument.members`), and `read` each declaration a
-    member holds directly, as the scope read it. A `compressor` that
-    typed is a codec or `null`, so one that holds no codec is `null`.
-    """
-    if "compressor" in read:
-        return read["compressor"]
-    return None if "compressor" in members else UNSET
-
-
-def _filters_read(
-    members: Mapping[str, object], listed: Mapping[str, Sequence[ResolvedDeclaration[Any]]]
-) -> tuple[ResolvedDeclaration[ZarrV2CodecDefinition[Any]], ...] | UNSET | None:
-    """The `filters` of a reading: each codec as the scope read it, None when the document writes `null`, and `UNSET` when the document has no `filters`, or one that is neither an array nor `null`, which holds no filters to read.
-
-    `members` holds each member of the document that has no problem of
-    its type (`TypedDocument.members`), and `listed` the declarations of
-    each member that holds a list of them, as the scope read them. "A
-    list of JSON objects providing codec configurations, or null"
-    (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v2/v2.0.rst#L76-L79):
-    an empty list is a list.
-    """
-    if "filters" not in members:
-        return UNSET
-    if members["filters"] is None:
-        return None
-    return tuple(listed.get("filters", ()))
 
 
 NODE_FILES_V2: Final = (
@@ -428,9 +410,9 @@ def read_array_metadata_v2(
     a `RefusedDeclaration`), every problem, and, when there are no problems,
     the document's model. A dtype or codec that the scope refuses is a
     problem. One that the scope does not claim is not a problem.
-    Once each member has its type, `fill_value` is checked against the
-    dtype the scope read, and `chunks` against `shape`
-    (`compare_members_v2`).
+    `fill_value` is checked against the dtype the scope read, and
+    `chunks` against `shape`, each once the two members were read
+    (`ARRAY_STEPS_V2`).
     """
     context = scoped(context, CORE_V2_CONTEXT)
     reading, members = read_array_v2(value, context)

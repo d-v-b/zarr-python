@@ -24,9 +24,10 @@ found, as values. Nothing is raised.
     - an `AcceptedDeclaration`, when a definition claims its name;
     - an `UnclaimedDeclaration`, when no definition does;
     - a `RefusedDeclaration`, when a definition claims it but finds problems.
-- Each codec, with the chunk it receives once the members are compared.
-- Every problem the read found. The members are compared with each other
-  only once each has its type, so fixing a problem can show another
+- Each codec, with the chunk it receives once the shape, the chunk grid
+  and the data type were read.
+- Every problem the read found. A member is checked against another
+  only once both were read, so fixing a problem can show another
   ([Checks across the document](validation-rules.md#checks-across-the-document)).
 - The model, when there are no problems.
 
@@ -86,8 +87,9 @@ The other v3 readers work the same way:
   `from_key_value`.
 
 The v2 readers read a document the same way: each member by its
-TypedDict first, then each declaration in the context, then the members
-against each other.
+TypedDict first, then each member in the order the TypedDict declares
+them, its declarations in the context and its check against the members
+it depends on.
 
 - `read_array_metadata_v2` reads an array document with its attributes
   under `attributes`. Its declarations are the `dtype`, the `compressor`
