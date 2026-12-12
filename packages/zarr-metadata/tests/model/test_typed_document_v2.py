@@ -284,7 +284,7 @@ def test_a_fill_value_is_not_checked_against_a_dtype_nothing_claims() -> None:
 
 
 def test_error_a_fill_value_is_not_checked_against_a_dtype_the_scope_refuses() -> None:
-    """A dtype that the scope refuses says nothing about the fill value, so the comparison finds nothing: the document is typed, and the dtype's own problem is the only one."""
+    """A dtype that the scope refuses says nothing about the fill value, so the comparison finds nothing: the dtype's own problem is the only one."""
     refused = read_array_metadata_v2(_array(dtype="<f3", fill_value="anything"))
     assert [(problem.loc, problem.kind) for problem in refused.problems] == [
         (("dtype",), "invalid_value")
@@ -425,6 +425,15 @@ def test_error_a_reading_shows_the_codecs_of_a_v2_document_that_is_not_typed(
     reading = read_array_metadata_v2(doc)
     assert reading.metadata is None
     assert (_kinds(reading.compressor), _kinds(reading.filters)) == (compressor, filters)
+
+
+def test_error_a_reading_of_a_v2_document_with_no_dtype_holds_none() -> None:
+    """The reading of a document with no `dtype` holds no dtype (`UNSET`), not a `null`."""
+    reading = read_array_metadata_v2(_without("dtype"))
+    assert [(problem.loc, problem.kind) for problem in reading.problems] == [
+        (("dtype",), "missing_key")
+    ]
+    assert reading.dtype is UNSET
 
 
 _OUT_OF_ORDER: dict[Any, Any] = {

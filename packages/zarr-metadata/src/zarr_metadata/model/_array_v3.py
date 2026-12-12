@@ -215,9 +215,9 @@ def read_array_v3(
     # which a reader really can skip.
     read, found = read_members(typed, ARRAY_PLAN_V3, context, at)
     problems.extend(found)
-    # Until the grid's chunks over the shape are known, nothing is known
-    # about the chunk the first codec receives, so the codecs are not read
-    # as a pipeline.
+    # Until the grid's chunks over the shape, the data type and each
+    # codec were read, nothing is known about the chunk the first codec
+    # receives, so the codecs are not read as a pipeline.
     reading = ZarrV3ArrayMetadataReading(
         data_type=read.get("data_type", UNSET),
         chunk_grid=read.get("chunk_grid", UNSET),
@@ -930,8 +930,9 @@ def read_array_metadata_v3(
     members it reads were read (`ARRAY_STEPS_V3`): each is present, has
     its type, and holds a declaration where it should. A member that
     was not read is reported on its own, and the codecs are not read as
-    a pipeline without the shape, the chunk grid and the data type. So
-    fixing a problem can show a problem between two members. Unknown
+    a pipeline without the shape, the chunk grid, the data type and each
+    codec. So fixing a problem can show a problem between two members.
+    Unknown
     top-level keys are allowed (they map to
     `extra_fields`). A reader must understand each one that does not
     declare `must_understand: false`; the model reports these as

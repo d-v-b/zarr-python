@@ -77,11 +77,10 @@ listed above.
 Each check says which members it reads, and runs when each of them was
 read:
 
-- the member is present, where the TypedDict requires it, and has the
-  type the TypedDict gives it;
+- the member is present and has the type the TypedDict gives it;
 - if the member holds a declaration, it holds one. In v3, a data type,
   chunk grid, chunk key encoding, codec or storage transformer is a
-  name, or an object with a `name` and, if it writes a `configuration`,
+  name, or an object with a string `name` and, if it writes a `configuration`,
   an object there. In v2, a `dtype` is a string other than `struct`, or
   an array, and a `compressor` or an entry of `filters` is an object
   with a string `id`. Every value in the declaration has a JSON type and
@@ -105,9 +104,10 @@ that reads the member fixed.
 | v2 fill value | `fill_value`, `dtype` |
 
 A v3 document's codecs are read as a pipeline from the chunks the grid
-gives over the shape. When the shape, the chunk grid or the data type
-was not read, they are not read as a pipeline, so their order is not
-checked either.
+gives over the shape. When the shape, the chunk grid, the data type or
+the codecs were not read (one entry of `codecs` that is not a
+declaration is enough), they are not read as a pipeline, so their order
+is not checked either.
 
 Any other problem inside a declaration does not stop a check that reads
 it: a `level` out of range, a key the configuration does not declare, a
@@ -115,21 +115,27 @@ it: a `level` out of range, a key the configuration does not declare, a
 one. The declaration is compared as the context read it, and one the
 context refused says nothing about the members it is compared with.
 
-The problems of a document come in one order, whatever order it writes
-its members in:
+The problems of a document come in one order. The order the document
+writes its keys in decides only the order of the problems at keys the
+TypedDict does not declare:
 
 1. a key that is not a string and, in a document that takes no other
    members (a v2 group), each key the TypedDict does not declare, in
    the order the document writes them;
 2. each member's type, in the order the TypedDict declares the members,
-   a missing member in its place;
+   a missing member in its place. Where a member holds a declaration, or
+   a list of them, what is checked here is the member up to the
+   declaration: that a list of them is a list, or `null` where the
+   TypedDict allows it;
 3. in a document that takes other members (an array, a v3 group), each
    member the TypedDict does not declare, in the order the document
    writes them;
 4. each member as it is read, in the order the TypedDict declares the
-   members: the declarations it holds, then its check against the
-   members it depends on. A check runs after everything it reads was
-   read; in both formats the declared order already puts it there.
+   members: the declarations it holds, including a value that should be
+   a declaration and is not one (a `data_type` that is a number), then
+   its check against the members it depends on. A check runs after
+   everything it reads was read; in both formats the declared order
+   already puts it there.
 
 The readers do no arithmetic on element values. For example, they do not
 check whether a fill value survives a `cast_value` round trip.

@@ -617,6 +617,16 @@ def _piped(reading: ZarrV3ArrayMetadataReading) -> bool:
         # A member that holds something that is not a declaration.
         (_array(data_type=5, fill_value="high"), [(("data_type",), "invalid_type")]),
         (_array(data_type=math.nan, codecs=["bytes", "bytes"]), [(("data_type",), "invalid_type")]),
+        # One codec that is not a declaration, first or last, is enough:
+        # the order of these codecs is wrong, and is not checked.
+        (
+            _array(codecs=[{"name": "gzip", "configuration": 5}, "bytes"]),
+            [(("codecs", 0, "configuration"), "invalid_type")],
+        ),
+        (
+            _array(codecs=["bytes", {"name": "bytes", "configuration": 5}]),
+            [(("codecs", 1, "configuration"), "invalid_type")],
+        ),
     ],
     ids=[
         "a-shape-that-is-not-an-array-under-a-grid-of-two-axes",
@@ -626,6 +636,8 @@ def _piped(reading: ZarrV3ArrayMetadataReading) -> bool:
         "a-grid-that-is-a-number-and-codecs-out-of-order",
         "a-data-type-that-is-a-number-and-a-fill-value-of-no-type",
         "a-data-type-that-is-not-json-and-codecs-out-of-order",
+        "a-first-codec-that-is-not-a-declaration-and-codecs-out-of-order",
+        "a-last-codec-that-is-not-a-declaration-and-two-array-to-bytes-codecs",
     ],
 )
 def test_error_a_check_does_not_run_when_a_member_it_reads_was_not_read(
@@ -701,6 +713,23 @@ GRID_OF_TWO = (("chunk_grid", "configuration", "chunk_shape"), "invalid_value")
             ],
             True,
         ),
+        # No check reads the chunk key encoding, and the dimension names
+        # are checked against the shape alone.
+        (
+            {**_without("chunk_grid"), "dimension_names": ["x", "y"]},
+            [(("chunk_grid",), "missing_key"), (("dimension_names",), "invalid_value")],
+            False,
+        ),
+        (
+            _array(chunk_key_encoding=5, fill_value="high"),
+            [(("chunk_key_encoding",), "invalid_type"), (("fill_value",), "invalid_type")],
+            True,
+        ),
+        (
+            _array(chunk_key_encoding={"configuration": {}}, codecs=["bytes", "bytes"]),
+            [(("chunk_key_encoding", "name"), "missing_key"), (("codecs", 1), "invalid_value")],
+            True,
+        ),
         # A declaration's own problem is a fact about that declaration, so
         # it is reported whatever else is wrong.
         (
@@ -722,17 +751,77 @@ GRID_OF_TWO = (("chunk_grid", "configuration", "chunk_shape"), "invalid_value")
         "a-data-type-that-is-not-json-and-a-grid-of-two-axes",
         "a-data-type-that-is-a-number-and-two-names",
         "a-storage-transformer-that-is-not-a-declaration-and-a-fill-value-of-no-type",
+        "no-chunk-grid-and-two-names",
+        "a-chunk-key-encoding-that-is-a-number-and-a-fill-value-of-no-type",
+        "a-chunk-key-encoding-with-no-name-and-codecs-out-of-order",
         "a-shape-that-is-not-an-array-beside-a-codec-with-a-problem",
     ],
 )
 def test_error_a_check_runs_when_the_members_it_reads_were_read_whatever_else_is_wrong(
     doc: dict[Any, Any], expected: list[tuple[Loc, str]], piped: bool
 ) -> None:
-    """A check runs when each member it reads has its type and each declaration it reads is one, so a problem in one member does not hide a problem between two others. The codecs are read as a pipeline when the shape, the chunk grid and the data type were read."""
+    """A check runs when each member it reads has its type and each declaration it reads is one, so a problem in one member does not hide a problem between two others. The codecs are read as a pipeline when the shape, the chunk grid, the data type and each codec were read."""
     reading = read_array_metadata_v3(doc)
     assert reading.metadata is None
     assert [(problem.loc, problem.kind) for problem in reading.problems] == expected
     assert _piped(reading) is piped
+
+
+_FAULTS: dict[str, object] = {
+    "dimension_names": ["x", "y"],
+    "extra": b"x",
+    "codecs": ["bytes", GZIP_99],
+    "storage_transformers": [{"name": "acme.t", "must_understand": False}],
+    "chunk_key_encoding": {"name": "default", "configuration": {"separator": "x"}},
+    "chunk_grid": TWO_LENGTHS,
+    "shape": [4],
+    "data_type": {"name": "uint8", "configuration": {"x": 1}},
+    "zarr_format": 3,
+}
+"""Members of a v3 array document, written last member first, each with a problem a scope or a check finds."""
+
+
+@pytest.mark.parametrize(
+    ("doc", "expected"),
+    [
+        (
+            {**_FAULTS, 3: 4, "attributes": 5, "other": {1: 2}},
+            [
+                (),
+                ("node_type",),
+                ("fill_value",),
+                ("attributes",),
+                ("extra",),
+                ("other",),
+                ("data_type", "configuration", "x"),
+                ("chunk_grid", "configuration", "chunk_shape"),
+                ("chunk_key_encoding", "configuration", "separator"),
+                ("codecs", 1, "configuration", "level"),
+                ("storage_transformers", 0, "must_understand"),
+                ("dimension_names",),
+            ],
+        ),
+        (
+            {**_FAULTS, "fill_value": 300, "node_type": "array"},
+            [
+                ("extra",),
+                ("data_type", "configuration", "x"),
+                ("chunk_grid", "configuration", "chunk_shape"),
+                ("chunk_key_encoding", "configuration", "separator"),
+                ("fill_value",),
+                ("codecs", 1, "configuration", "level"),
+                ("storage_transformers", 0, "must_understand"),
+                ("dimension_names",),
+            ],
+        ),
+    ],
+    ids=["a-document-that-is-not-typed", "a-typed-document"],
+)
+def test_error_problems_come_by_type_then_by_member_as_it_is_read(
+    doc: dict[Any, Any], expected: list[Loc]
+) -> None:
+    """The problems of a v3 array document come in a fixed order, whatever order it writes its members in: a key that is not a string; then each member's type, a missing member's included, in the order the TypedDict declares the members; then each member the TypedDict does not declare, in the order the document writes them; then each member as it is read, in the order the TypedDict declares the members: the problems of the declarations it holds, and then of its check against the members it depends on."""
+    assert [problem.loc for problem in read_array_metadata_v3(doc).problems] == expected
 
 
 @pytest.mark.parametrize(
@@ -766,7 +855,7 @@ def test_error_a_check_runs_when_the_members_it_reads_were_read_whatever_else_is
 def test_error_a_declaration_with_a_problem_is_still_compared(
     member: dict[str, object], expected: list[tuple[Loc, str]]
 ) -> None:
-    """A declaration that the scope refuses is still a declaration, so the checks that read it run: here the reader finds two lengths in a grid over one dimension, and reads the codecs as a pipeline. Each problem comes at its member, in the order the TypedDict declares the members, after any in a member the spec does not define."""
+    """A declaration with a problem of its own, whether or not the scope refuses it for the problem, is still a declaration, so the checks that read it run: here the reader finds two lengths in a grid over one dimension, and reads the codecs as a pipeline. Each problem comes at its member, in the order the TypedDict declares the members, after any in a member the spec does not define."""
     reading = read_array_metadata_v3(_array(chunk_grid=TWO_LENGTHS, **member))
     assert [(problem.loc, problem.kind) for problem in reading.problems] == expected
     first = reading.pipeline[0].incoming

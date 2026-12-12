@@ -1070,9 +1070,10 @@ class TypedDocument(Generic[T]):
 
     It is what the members are read from, whether or not the document is
     its TypedDict: a check of one member against another runs when the
-    members it reads are here, and a reading shows whether a member that
-    may be `null` is, or whether a list of declarations is there at all
-    (`read_member`). A declaration is here as written, and as None when
+    members it reads are here and each one that holds a declaration
+    holds one (`read_member`), and a reading shows whether a member that
+    may be `null` is, or whether a list of declarations is there at all.
+    A declaration is here as written, and as None when
     it is not JSON, so `declarations` says where each one is.
     """
     declarations: tuple[_NestedDeclaration, ...]
@@ -1097,8 +1098,9 @@ def typed_document(doc: Mapping[object, object], shape: type[T], at: Loc = ()) -
     written.
 
     The result holds the document as `shape` only when it is one
-    (`TypedDocument.document`), so a check that needs two members takes
-    the TypedDict and reads each member it declares as required.
+    (`TypedDocument.document`), and each member that has no problem of
+    its type whether or not it is one (`TypedDocument.members`), so a
+    check that needs two members can run when those two were read.
     """
     keys = typeddict_keys(shape)
     extension_fields: dict[str, object] = {}
@@ -1171,8 +1173,9 @@ def read_member(
     (`TypedDocument.members`). A member that is a declaration is read as
     that declaration. A member that is a list of declarations is read as
     each one, in order; an empty list holds none. A member that holds no
-    declaration and is no list is `null`, where its annotation allows
-    one, and is read as None. A declaration nested deeper than an entry
+    declaration and is no list is `null`, where `typed_document` reads a
+    `null` as no declaration (a v2 `compressor` or `filters`), and is
+    read as None. A declaration nested deeper than an entry
     of the member's list is listed with the entries all the same, so
     where it was is not kept: no document a reader types has one.
 

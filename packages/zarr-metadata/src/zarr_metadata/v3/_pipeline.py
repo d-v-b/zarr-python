@@ -184,6 +184,7 @@ def unread_pipeline(
     A reader holds the codecs this way when it cannot say what chunk they
     receive, because the shape, the chunk grid or the data type is
     missing, does not have its type, or holds something that is not a
+    declaration, or because an entry of the codecs is not a
     declaration. Their order is not checked, and no codec is checked
     against a chunk, until those members are read. A codec that derives
     a chunk from its own configuration, as a shard does for its inner

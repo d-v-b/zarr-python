@@ -70,9 +70,10 @@ configuration. A grid that does not declare shape rules fits every
 shape. It also declares the lengths of its chunks along each axis of an
 array it fits, with `chunk_lengths`: a set per axis, because a
 rectilinear grid's chunks differ in length. A reading that read the
-shape and the chunk grid stores both results for the grid it read: an entry
-for each dimension of the shape, with None where the lengths are
-unknown.
+shape and the chunk grid reports the first result as problems. Once it
+also read the data type and the codecs, it stores the second in the
+chunk the first codec receives: an entry for each dimension of the
+shape, with None where the lengths are unknown.
 
 A codec is checked against its input. The array passes its first codec
 a `Chunk`: the lengths of the grid's chunks along each of the array's
@@ -83,7 +84,7 @@ example, a `transpose` whose `order` has the wrong number of axes). An
 array -> array codec declares what it passes to the next codec with
 `transition`, whatever its chunk rules found. For example, `transpose`
 permutes the axes. A reading reads the codec declarations as a pipeline,
-once the shape, the chunk grid and the data type were read. It
+once the shape, the chunk grid, the data type and each codec were read. It
 checks their order (array -> array codecs, one array -> bytes codec,
 bytes -> bytes codecs), then checks each codec against the chunk it
 receives, and records a `Stage` for each codec with that chunk. A codec

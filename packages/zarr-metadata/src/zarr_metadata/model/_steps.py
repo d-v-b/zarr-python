@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from graphlib import TopologicalSorter
 from typing import TYPE_CHECKING, Any, Generic, TypeAlias, TypeVar, cast, get_type_hints
 
-from typing_extensions import is_typeddict
+from typing_extensions import Format, get_annotations, is_typeddict
 
 from zarr_metadata._typed_json import typeddict_keys
 from zarr_metadata.definition._definition import declaring_members, read_member
@@ -80,14 +80,31 @@ def _function(step: Step) -> Callable[..., object]:
 
 
 def view_of(step: Step) -> type:
-    """The TypedDict that the function of `step` takes, which names what the step reads; `TypeError` when its first parameter is not annotated with one."""
+    """The TypedDict that the function of `step` takes, which names what the step reads.
+
+    Raises `TypeError` when the function is not a function defined in a
+    module, takes anything but one parameter that can be passed by
+    position, or does not annotate that parameter with a TypedDict that
+    resolves in its module.
+    """
     function = _function(step)
     name = getattr(function, "__qualname__", repr(function))
-    parameters = tuple(inspect.signature(function).parameters.values())
-    annotation = parameters[0].annotation if len(parameters) != 0 else inspect.Parameter.empty
-    # An annotation is a string under `from __future__ import annotations`.
-    # Only this one is evaluated, in the function's module, so the others
-    # may name what is imported for type checking only.
+    if not inspect.isfunction(function):
+        msg = f"{name}: a step's function is a function defined in a module, got {function!r}"
+        raise TypeError(msg)
+    code = function.__code__
+    if (
+        code.co_argcount != 1
+        or code.co_kwonlyargcount != 0
+        or code.co_flags & (inspect.CO_VARARGS | inspect.CO_VARKEYWORDS) != 0
+    ):
+        msg = f"{name}: a step's function takes one parameter, what it reads"
+        raise TypeError(msg)
+    # Only the parameter's annotation is evaluated, in the function's
+    # module, so the function's return annotation may name what is
+    # imported for type checking only.
+    annotations = get_annotations(function, format=Format.FORWARDREF)
+    annotation = annotations.get(code.co_varnames[0], inspect.Parameter.empty)
     holder = type(
         "_View",
         (),
@@ -95,12 +112,12 @@ def view_of(step: Step) -> type:
     )
     try:
         view = get_type_hints(holder)["view"]
-    except NameError as error:
+    except (NameError, AttributeError, SyntaxError) as error:
         msg = f"{name}: {error}; the type of what it reads must resolve in its module"
         raise TypeError(msg) from error
     if not (isinstance(view, type) and is_typeddict(view)):
         msg = (
-            f"{name}: annotate its first parameter with a TypedDict that names what it reads, "
+            f"{name}: annotate its parameter with a TypedDict that names what it reads, "
             f"got {view!r}"
         )
         raise TypeError(msg)
@@ -123,30 +140,53 @@ def plan(shape: type, read: type[R], steps: Sequence[Step]) -> Plan[R]:
     steps that could run next, the one at the member `shape` declares
     first runs, then the one written first in `steps`. So members are
     read in the order the TypedDict declares them, except where a
-    dependency says otherwise, and the order `steps` is written in
-    decides nothing else.
+    dependency says otherwise. The order `steps` is written in decides
+    only which of two steps at one member runs first, when both could.
 
     What a step reads is the keys of the TypedDict its function takes
     (`view_of`), so it is said once, where a type checker holds the
     function to it. Raises `TypeError` for steps that cannot be planned:
 
-    - a step at a member `shape` does not declare, or that does not read
-      the member it is at;
+    - a `shape` or a `read` that is not a TypedDict;
+    - a step listed twice;
+    - a step whose function `view_of` refuses;
+    - a step at a member `shape` does not declare, or whose view does
+      not require the member it is at;
     - a product that gives the name of a member, or a name another gives;
     - a step that reads a name that is neither a member nor given;
     - a step that reads a name as another type than it has: the type in
       `read` for a declaration or a product, and the type in `shape`
       for any other member;
     - a `read` that does not declare exactly the members of `shape` that
-      hold declarations, and the products.
+      hold declarations, and the products, or that requires one: a
+      member that was not read is not in what the steps give.
+
+    `read` is the one statement of the type each declaration and each
+    product is read as: every view is held to it. Nothing here compares
+    it with what a product's function returns, or with the annotation
+    of the member that holds a declaration; a type checker holds each
+    product's function to its own annotation.
 
     Steps that depend on each other in a circle raise
     `graphlib.CycleError`.
     """
+    for named in (shape, read):
+        if not is_typeddict(named):
+            msg = f"expected a TypedDict, got {named!r}"
+            raise TypeError(msg)
+    if len(frozenset(steps)) != len(steps):
+        msg = "a step is listed twice"
+        raise TypeError(msg)
     declared = typeddict_keys(shape).members
     order = {key: index for index, key in enumerate(declared)}
     declaring = declaring_members(shape)
     given = typeddict_keys(read).members
+    if len(typeddict_keys(read).required) != 0:
+        msg = (
+            f"{read.__name__} requires {sorted(typeddict_keys(read).required)!r}; "
+            "what the steps give holds a name only when it was read, so no key is required"
+        )
+        raise TypeError(msg)
     products: dict[str, Product[Any]] = {}
     for step in steps:
         if step.at not in declared:
@@ -174,8 +214,8 @@ def plan(shape: type, read: type[R], steps: Sequence[Step]) -> Plan[R]:
         sorter.add(key)
     for index, step in enumerate(steps):
         view = typeddict_keys(view_of(step))
-        if step.at not in view.members:
-            msg = f"{_label(step)} does not read the member it is at"
+        if step.at not in view.required:
+            msg = f"{_label(step)} does not require the member it is at"
             raise TypeError(msg)
         for name, (annotation, _) in view.members.items():
             if name not in declared and name not in products:
