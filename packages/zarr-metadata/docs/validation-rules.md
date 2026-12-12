@@ -125,14 +125,15 @@ TypedDict does not declare:
 2. each member's type, in the order the TypedDict declares the members,
    a missing member in its place. Where a member holds a declaration, or
    a list of them, what is checked here is the member up to the
-   declaration: that a list of them is a list, or `null` where the
-   TypedDict allows it;
+   declaration: that a list of them is a list or, in v2, `null`, and
+   that a v2 `compressor` is an object or `null`;
 3. in a document that takes other members (an array, a v3 group), each
    member the TypedDict does not declare, in the order the document
    writes them;
 4. each member as it is read, in the order the TypedDict declares the
    members: the declarations it holds, including a value that should be
-   a declaration and is not one (a `data_type` that is a number), then
+   a declaration and is not one (a `data_type`, a `dtype` or an entry of
+   `codecs` that is a number, a `compressor` with no `id`), then
    its check against the members it depends on. A check runs after
    everything it reads was read; in both formats the declared order
    already puts it there.

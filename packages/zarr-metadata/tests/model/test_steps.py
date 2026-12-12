@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from functools import partial
+from functools import partial, update_wrapper
 from graphlib import CycleError
-from typing import TYPE_CHECKING, Any, NotRequired
+from typing import TYPE_CHECKING, Any, NotRequired, Required
 
 import pytest
 from typing_extensions import TypedDict
@@ -351,8 +351,8 @@ def _size_alone(read: _Size) -> Problems:
     return () if read["size"] > 0 else _problem("size", "empty")
 
 
-def test_two_steps_at_one_member_run_in_the_order_written_when_one_had_to_wait() -> None:
-    """Two steps at one member run in the order they are written once both can run, even when the one written second could have run before the first could."""
+def test_two_steps_at_one_member_that_can_both_run_run_in_the_order_written() -> None:
+    """Two steps at one member run in the order they are written when both can run: here the codec is declared first, so by the time either step's member comes, the step that reads the codec can run too, though the other could have run from the start."""
     steps: tuple[Step, ...] = (Check("size", _size), Check("size", _size_alone))
     assert _names(plan(_CodecFirst, _CodedRead, steps)) == ["codec", "_size", "_size_alone"]
     assert _names(plan(_CodecFirst, _CodedRead, steps[::-1])) == ["codec", "_size_alone", "_size"]
@@ -371,7 +371,7 @@ def _compressor(read: _Compressed) -> Problems:
     [(None, ["null"]), ({"id": "zlib"}, ["a codec"]), ({"id": 5}, [])],
     ids=["null", "a-codec", "not-a-codec"],
 )
-def test_error_a_step_reads_a_member_that_is_null_where_a_declaration_may_be(
+def test_a_step_reads_a_member_that_is_null_where_a_declaration_may_be(
     compressor: object, expected: list[str]
 ) -> None:
     """A member that may hold a declaration or `null` was read when it is `null`: a step that reads it runs, and reads None. One that holds something that is not a declaration is withheld."""
@@ -598,10 +598,22 @@ class _AreaRequired(TypedDict, closed=True):
     area: int
 
 
-def test_error_a_read_typeddict_that_requires_a_key_is_refused() -> None:
+class _VolumeRequired(TypedDict, closed=True, total=False):
+    area: int
+    volume: Required[int]
+
+
+@pytest.mark.parametrize(
+    ("read", "steps", "required"),
+    [(_AreaRequired, (AREA,), "area"), (_VolumeRequired, (AREA, VOLUME), "volume")],
+    ids=["every-key", "one-key-of-two"],
+)
+def test_error_a_read_typeddict_that_requires_a_key_is_refused(
+    read: type, steps: tuple[Step, ...], required: str
+) -> None:
     """What the steps give holds a name only when it was read, so its TypedDict requires none."""
-    with pytest.raises(TypeError, match=r"_AreaRequired requires \['area'\]"):
-        plan(_Box, _AreaRequired, (AREA,))
+    with pytest.raises(TypeError, match=rf"{read.__name__} requires \['{required}'\]"):
+        plan(_Box, read, steps)
 
 
 @pytest.mark.parametrize("named", ["shape", "read"])
@@ -642,20 +654,56 @@ def _width_and_more(read: _Width, more: int = 0) -> Problems:
     return () if read["width"] > more else _problem("width", "narrow")
 
 
+def _width_and_named(read: _Width, *, more: int = 0) -> Problems:
+    return _width_and_more(read, more)
+
+
+def _width_and_others(read: _Width, *others: _Width) -> Problems:
+    return _width_and_more(read, len(others))
+
+
+def _width_and_keywords(read: _Width, **more: int) -> Problems:
+    return _width_and_more(read, len(more))
+
+
+def _no_parameter() -> Problems:
+    return ()
+
+
 @pytest.mark.parametrize(
-    ("rule", "message"),
-    [
-        (_width_and_more, "a step's function takes one parameter"),
-        (partial(_width_and_more, more=1), "a step's function is a function defined in a module"),
-    ],
-    ids=["two-parameters", "a-partial"],
+    "rule",
+    [_width_and_more, _width_and_named, _width_and_others, _width_and_keywords, _no_parameter],
+    ids=["two-parameters", "a-keyword-only-parameter", "more-by-position", "keywords", "none"],
 )
 def test_error_a_step_whose_function_does_not_take_one_parameter_is_refused(
-    rule: Callable[[_Width], Problems], message: str
+    rule: Callable[..., Problems],
 ) -> None:
     """A step's function is passed what it reads and nothing else, and its one parameter says what that is."""
-    with pytest.raises(TypeError, match=message):
+    with pytest.raises(TypeError, match="a step's function takes one parameter"):
         plan(_Box, _Nothing, (Check("width", rule),))
+
+
+def test_error_a_step_whose_function_is_not_a_plain_function_is_refused() -> None:
+    """A plan reads what a step takes from its function, so the function is one a `def` makes: a `functools.partial` of one says nothing of what it takes."""
+    with pytest.raises(TypeError, match="a step's function is a plain function, got functools"):
+        plan(_Box, _Nothing, (Check("width", partial(_width_and_more, more=1)),))
+
+
+def _forwarded(*args: _Width, **kwargs: _Width) -> Problems:
+    return _width(*args, **kwargs)
+
+
+WRAPPED = update_wrapper(_forwarded, _width)
+"""`_width`, wrapped as `functools.wraps` wraps a function: the wrapper takes anything, and says what it wraps."""
+
+
+def test_a_step_whose_function_wraps_another_reads_what_the_wrapped_function_takes() -> None:
+    """A function that `functools.wraps` made of a step's function says what it takes through the function it wraps, whatever its own parameters are, and is what the step runs."""
+    planned = plan(_Box, _Nothing, (Check("width", WRAPPED),))
+    assert [needs for _, needs in planned.steps] == [frozenset({"width"})]
+    typed = typed_document({"width": 10, "height": 1, "depth": 1}, _Box)
+    found = read_members(typed, planned, CORE_CONTEXT)[1]
+    assert [(problem.loc, problem.message) for problem in found] == [(("width",), "too wide")]
 
 
 def test_error_steps_that_read_each_other_in_a_circle_are_refused() -> None:

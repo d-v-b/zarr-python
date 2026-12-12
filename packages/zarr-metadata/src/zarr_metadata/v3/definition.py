@@ -71,9 +71,9 @@ shape. It also declares the lengths of its chunks along each axis of an
 array it fits, with `chunk_lengths`: a set per axis, because a
 rectilinear grid's chunks differ in length. A reading that read the
 shape and the chunk grid reports the first result as problems. Once it
-also read the data type and the codecs, it stores the second in the
-chunk the first codec receives: an entry for each dimension of the
-shape, with None where the lengths are unknown.
+also read the data type and the codecs, the second is the chunk it
+reads the codecs from: an entry for each dimension of the shape, with
+None where the lengths are unknown.
 
 A codec is checked against its input. The array passes its first codec
 a `Chunk`: the lengths of the grid's chunks along each of the array's

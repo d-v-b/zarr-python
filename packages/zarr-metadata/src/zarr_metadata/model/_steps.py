@@ -82,15 +82,20 @@ def _function(step: Step) -> Callable[..., object]:
 def view_of(step: Step) -> type:
     """The TypedDict that the function of `step` takes, which names what the step reads.
 
-    Raises `TypeError` when the function is not a function defined in a
-    module, takes anything but one parameter that can be passed by
-    position, or does not annotate that parameter with a TypedDict that
-    resolves in its module.
+    Raises `TypeError` when the function is not a plain function (one a
+    `def` makes, or a wrapper that `functools.wraps` made of one), takes
+    anything but one parameter that can be passed by position, or does
+    not annotate that parameter with a TypedDict that resolves in its
+    module.
     """
-    function = _function(step)
-    name = getattr(function, "__qualname__", repr(function))
+    name = getattr(_function(step), "__qualname__", repr(_function(step)))
+    # A wrapper says what it takes through the function it wraps.
+    function = inspect.unwrap(_function(step))
     if not inspect.isfunction(function):
-        msg = f"{name}: a step's function is a function defined in a module, got {function!r}"
+        msg = (
+            f"{name}: a step's function is a plain function, got {function!r}; "
+            "write a function that takes what the step reads and calls it"
+        )
         raise TypeError(msg)
     code = function.__code__
     if (
@@ -100,19 +105,19 @@ def view_of(step: Step) -> type:
     ):
         msg = f"{name}: a step's function takes one parameter, what it reads"
         raise TypeError(msg)
-    # Only the parameter's annotation is evaluated, in the function's
+    # Only the parameter's annotation is resolved, in the function's
     # module, so the function's return annotation may name what is
     # imported for type checking only.
-    annotations = get_annotations(function, format=Format.FORWARDREF)
-    annotation = annotations.get(code.co_varnames[0], inspect.Parameter.empty)
-    holder = type(
-        "_View",
-        (),
-        {"__annotations__": {"view": annotation}, "__module__": function.__module__},
-    )
     try:
+        annotations = get_annotations(function, format=Format.FORWARDREF)
+        annotation = annotations.get(code.co_varnames[0], inspect.Parameter.empty)
+        holder = type(
+            "_View",
+            (),
+            {"__annotations__": {"view": annotation}, "__module__": function.__module__},
+        )
         view = get_type_hints(holder)["view"]
-    except (NameError, AttributeError, SyntaxError) as error:
+    except Exception as error:
         msg = f"{name}: {error}; the type of what it reads must resolve in its module"
         raise TypeError(msg) from error
     if not (isinstance(view, type) and is_typeddict(view)):
