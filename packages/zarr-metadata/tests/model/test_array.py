@@ -2317,7 +2317,7 @@ def test_a_v2_dtype_of_nested_records_with_a_subarray_shape_is_read_one_level_sh
 
 
 def test_error_a_v2_dtype_of_records_nested_deeper_than_a_reader_walks_is_refused() -> None:
-    """Records nested one level past the deepest a reader walks, with a subarray shape, are not JSON within the levels a reader walks, and the reader refuses the document for its depth: the problem is located at the last level a reader walks."""
+    """Records nested one level past the deepest a reader walks, with a subarray shape, are not JSON within the levels a reader walks, and the reader refuses the document for its depth: the problem is located one level past the last that a reader walks."""
     document = _records_with_a_subarray((JSON_DEPTH - 2) // 2 + 1)
     assert len(validate_json(document)) != 0
     assert [

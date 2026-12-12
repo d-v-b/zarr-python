@@ -375,40 +375,67 @@ def test_error_a_reading_shows_the_codecs_of_a_v2_document_that_is_not_typed(
     assert (_kinds(reading.compressor), _kinds(reading.filters)) == (compressor, filters)
 
 
-def test_error_problems_come_by_member_then_by_declaration_then_between_members() -> None:
-    """The problems of a v2 array document come in a fixed order: a key that is not a string; then each member's own, a missing member's included, in the order the TypedDict declares the members; then each member the TypedDict does not declare; then each declaration's, in the order the document writes them; then, in a typed document, those between two members, `chunks` before the fill value."""
-    untyped: dict[Any, Any] = {
-        "filters": [ZLIB_99],
-        "order": "Q",
-        "extra": b"x",
-        "compressor": ZLIB_99,
-        "dtype": "<f3",
-        "chunks": "x",
-        "shape": [-1],
-        "zarr_format": 2,
-        1: 2,
-    }
-    assert [problem.loc for problem in read_array_metadata_v2(untyped).problems] == [
-        (),
-        ("shape", 0),
-        ("chunks",),
-        ("fill_value",),
-        ("order",),
-        ("extra",),
-        ("filters", 0, "level"),
-        ("compressor", "level"),
-        ("dtype",),
-    ]
-    typed = {**untyped, "order": "C", "chunks": [2, 2], "shape": [4], "dtype": "|u1"}
-    del typed[1]
-    typed["fill_value"] = 300
-    assert [problem.loc for problem in read_array_metadata_v2(typed).problems] == [
-        ("extra",),
-        ("filters", 0, "level"),
-        ("compressor", "level"),
-        ("chunks",),
-        ("fill_value",),
-    ]
+_OUT_OF_ORDER: dict[Any, Any] = {
+    "filters": [ZLIB_99, {"id": "delta"}],
+    "order": "Q",
+    "extra": b"x",
+    "compressor": ZLIB_99,
+    "dtype": "<f3",
+    "chunks": "x",
+    "shape": [-1],
+    "zarr_format": 2,
+    1: 2,
+}
+"""A v2 array document that writes its members in another order than its TypedDict declares them. It has a key that is not a string and no `fill_value`, and each other member has a problem."""
+
+
+@pytest.mark.parametrize(
+    ("doc", "expected"),
+    [
+        (
+            _OUT_OF_ORDER,
+            [
+                (),
+                ("shape", 0),
+                ("chunks",),
+                ("fill_value",),
+                ("order",),
+                ("extra",),
+                ("filters", 0, "level"),
+                ("filters", 1, "dtype"),
+                ("compressor", "level"),
+                ("dtype",),
+            ],
+        ),
+        (
+            {
+                "filters": [ZLIB_99, {"id": "delta"}],
+                "order": "C",
+                "extra": b"x",
+                "compressor": ZLIB_99,
+                "dtype": "|u1",
+                "chunks": [2, 2],
+                "shape": [4],
+                "zarr_format": 2,
+                "fill_value": 300,
+            },
+            [
+                ("extra",),
+                ("filters", 0, "level"),
+                ("filters", 1, "dtype"),
+                ("compressor", "level"),
+                ("chunks",),
+                ("fill_value",),
+            ],
+        ),
+    ],
+    ids=["a-document-that-is-not-typed", "a-typed-document"],
+)
+def test_error_problems_come_by_member_then_by_declaration_then_between_members(
+    doc: dict[Any, Any], expected: list[Loc]
+) -> None:
+    """The problems of a v2 array document come in a fixed order: a key that is not a string; then each member's own, a missing member's included, in the order the TypedDict declares the members; then each member the TypedDict does not declare; then each declaration's, in the order the document writes them, the entries of `filters` in their order; then, in a typed document, those between two members, `chunks` before the fill value."""
+    assert [problem.loc for problem in read_array_metadata_v2(doc).problems] == expected
 
 
 def test_error_a_member_the_v2_array_document_does_not_declare_must_be_json() -> None:
