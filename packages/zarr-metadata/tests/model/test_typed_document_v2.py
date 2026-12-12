@@ -369,15 +369,15 @@ def _kinds(value: object) -> object:
 def test_error_a_reading_shows_the_codecs_of_a_v2_document_that_is_not_typed(
     doc: dict[Any, Any], compressor: object, filters: object
 ) -> None:
-    """The reading of a document with a problem still tells a `compressor` or `filters` written as `null` (None) from one the document does not have, or that is neither a codec nor `null` (`UNSET`), and holds each codec that was read, an empty list of filters included."""
+    """The reading of a document with a problem still tells a `compressor` or `filters` written as `null` (None) from one the document does not have, or a `compressor` that is neither an object nor `null`, or `filters` that are neither an array nor `null` (`UNSET`). It holds each codec that was read, one that the scope refused and an empty list of filters included."""
     reading = read_array_metadata_v2(doc)
     assert reading.metadata is None
     assert (_kinds(reading.compressor), _kinds(reading.filters)) == (compressor, filters)
 
 
 def test_error_problems_come_by_member_then_by_declaration_then_between_members() -> None:
-    """The problems of a v2 array document come in a fixed order: each member's own, in the order the TypedDict declares the members; then each member the TypedDict does not declare; then each declaration's, in the order the document writes them; then, in a typed document, those between two members."""
-    untyped = {
+    """The problems of a v2 array document come in a fixed order: a key that is not a string; then each member's own, a missing member's included, in the order the TypedDict declares the members; then each member the TypedDict does not declare; then each declaration's, in the order the document writes them; then, in a typed document, those between two members, `chunks` before the fill value."""
+    untyped: dict[Any, Any] = {
         "filters": [ZLIB_99],
         "order": "Q",
         "extra": b"x",
@@ -386,11 +386,13 @@ def test_error_problems_come_by_member_then_by_declaration_then_between_members(
         "chunks": "x",
         "shape": [-1],
         "zarr_format": 2,
-        "fill_value": 0,
+        1: 2,
     }
     assert [problem.loc for problem in read_array_metadata_v2(untyped).problems] == [
+        (),
         ("shape", 0),
         ("chunks",),
+        ("fill_value",),
         ("order",),
         ("extra",),
         ("filters", 0, "level"),
@@ -398,6 +400,7 @@ def test_error_problems_come_by_member_then_by_declaration_then_between_members(
         ("dtype",),
     ]
     typed = {**untyped, "order": "C", "chunks": [2, 2], "shape": [4], "dtype": "|u1"}
+    del typed[1]
     typed["fill_value"] = 300
     assert [problem.loc for problem in read_array_metadata_v2(typed).problems] == [
         ("extra",),
