@@ -1,4 +1,4 @@
-"""Helpers that the v2 and v3 readers share: checking the keys of a document, refining its members and attributes, and reading and writing store JSON."""
+"""Helpers that the v2 and v3 readers share: reading the declarations of a typed document, building the document a model holds, checking the keys of a document that is not typed, and reading store JSON."""
 
 from __future__ import annotations
 
@@ -17,7 +17,6 @@ from zarr_metadata._json import (
     outside_of,
     refine_json,
     with_input,
-    within,
 )
 from zarr_metadata._sentinel import UNSET
 from zarr_metadata._typed_json import typeddict_keys
@@ -27,6 +26,7 @@ from zarr_metadata.definition._definition import (
     canonical_of,
     held,
     is_declaration,
+    read_found,
 )
 from zarr_metadata.definition._scope import Conflict, claim_key
 from zarr_metadata.v3._definition import ExtraFieldDefinition
@@ -36,7 +36,7 @@ if TYPE_CHECKING:
 
     from zarr_metadata._common import JSONValue
     from zarr_metadata._typed_json import Loc
-    from zarr_metadata.definition._definition import ResolvedDeclaration
+    from zarr_metadata.definition._definition import Context, ResolvedDeclaration, TypedDocument
 
 
 def missing_keys(
@@ -69,30 +69,6 @@ def check_literal(
     if len(found) != 0 or type(value) is not type(expected) or value != expected:
         return (outside_of((key,), doc[key], (expected,)),)
     return ()
-
-
-def other_members(
-    doc: Mapping[object, object],
-    standard_keys: frozenset[str],
-    *,
-    additional_reserved_keys: frozenset[str] = frozenset(),
-    at: Loc = (),
-) -> tuple[dict[str, JSONValue], tuple[ValidationProblem, ...]]:
-    """Each member outside `standard_keys`, refined, and every problem found in them. A member that is not JSON is left out of the result."""
-    members: dict[str, JSONValue] = {}
-    problems: list[ValidationProblem] = []
-    reserved_keys = standard_keys | additional_reserved_keys
-    for key, value in doc.items():
-        if not isinstance(key, str):
-            problems.append(non_string_key(key, ()))
-            continue
-        if key in reserved_keys:
-            continue
-        refined, found = refine_json(value, (*at, key))
-        problems.extend(within(found, at))
-        if len(found) == 0:
-            members[key] = refined
-    return members, tuple(problems)
 
 
 def member_changes(
@@ -302,42 +278,36 @@ def dimension_lengths(
     return tuple(value), ()
 
 
-def validate_attributes(value: object) -> tuple[ValidationProblem, ...]:
-    """Validate an `attributes` value: a mapping with string keys.
+def read_declarations(
+    typed: TypedDocument[Any], context: Context, at: Loc
+) -> tuple[
+    dict[str, ResolvedDeclaration[Any]],
+    dict[str, list[ResolvedDeclaration[Any]]],
+    list[ValidationProblem],
+]:
+    """Read each declaration of `typed`, a document at `at` as `typed_document` typed it, in `context`, as `read_found` reads it.
 
-    Returns a problem at `("attributes",)` if it is not, else `()`. The v2
-    readers use it. The loc is relative to the document, not to the
-    value, since this function is only called with a document's `attributes`
-    value.
+    Returns three values: each declaration that a member holds directly,
+    as the scope read it, by the member's key; the declarations of each
+    member that holds a list of them, in order, by the member's key; and
+    every problem, located in the document. A member that holds an empty
+    list, or has a problem of its type, has no key in either. A
+    declaration nested deeper than an entry of a member's list is listed
+    under the member's key all the same, so where it was is not kept: no
+    document a reader types has one.
     """
-    return attributes_of(value)[1]
-
-
-def attributes_of(
-    value: object, at: Loc = ()
-) -> tuple[dict[str, JSONValue] | None, tuple[ValidationProblem, ...]]:
-    """An `attributes` value refined, and every problem `validate_attributes` finds. The value is None when it is not an object with string keys, or holds a value that is not JSON.
-
-    `at` is the location, within the input document, of the document
-    that holds the attributes. Nesting depth is counted from the root of
-    the input document. The problems are located relative to the
-    document that holds the attributes.
-    """
-    if not is_object(value) or not all(isinstance(k, str) for k in value):
-        return None, (
-            ValidationProblem(
-                ("attributes",), "expected an object with string keys", "invalid_type"
-            ),
-        )
-    attributes: dict[str, JSONValue] = {}
+    read: dict[str, ResolvedDeclaration[Any]] = {}
+    listed: dict[str, list[ResolvedDeclaration[Any]]] = {}
     problems: list[ValidationProblem] = []
-    for key, item in value.items():
-        if not isinstance(key, str):
-            continue
-        refined, found = refine_json(item, (*at, "attributes", key))
+    for declaration in typed.declarations:
+        resolved, found = read_found(declaration, context, at)
         problems.extend(found)
-        attributes[key] = refined
-    return (attributes if len(problems) == 0 else None), within(problems, at)
+        key = cast("str", declaration.loc[len(at)])
+        if len(declaration.loc) == len(at) + 1:
+            read[key] = resolved
+        else:
+            listed.setdefault(key, []).append(resolved)
+    return read, listed, problems
 
 
 class _HoldsReading(Protocol):

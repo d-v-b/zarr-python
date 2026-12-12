@@ -42,7 +42,7 @@ The [Context](context.md) page shows this with an example.
 
 ## Checks across the document
 
-Some checks relate one part of a v3 document to another:
+Some checks relate one part of a document to another. In a v3 document:
 
 - The
   [fill value](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/core/index.html#fill-value)
@@ -57,28 +57,46 @@ Some checks relate one part of a v3 document to another:
   receives. This includes a
   [shard's](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/codecs/sharding-indexed/index.html#configuration-parameters)
   inner codecs and index codecs.
+- `dimension_names` has one name for each dimension of the shape.
 
-These checks, and the check of `dimension_names` against the shape,
-compare one member with another. They run only on a document in which:
+In a v2 document:
 
-- each member the spec requires is present, and each member the spec
-  defines has the type its TypedDict gives it;
-- each data type, chunk grid, chunk key encoding, codec and storage
-  transformer that a member holds directly is a declaration: a name, or
-  an object with a `name` and, if it writes a `configuration`, an object
-  there. Every value in it has a JSON type and is nested no deeper than
-  the limit below.
+- `chunks` has one length for each dimension of the
+  [`shape`](https://zarr-specs.readthedocs.io/en/latest/v2/v2.0.html#metadata).
+- The
+  [fill value](https://zarr-specs.readthedocs.io/en/latest/v2/v2.0.html#fill-value-encoding)
+  is checked against the `dtype` the document names. The dtype's
+  definition does this check.
+
+These checks compare one member with another. In either format, they run
+only on a document in which:
+
+- each key is a string, each member the document's TypedDict requires
+  is present, and each member it declares has the type it gives the
+  member. A v2 array document is read with its attributes under
+  `attributes`, so `attributes` is one of these members: a `.zattrs`
+  that is not an object of JSON values stops the checks on its
+  `.zarray`;
+- each member that holds a declaration holds one. In v3, a data type,
+  chunk grid, chunk key encoding, codec or storage transformer is a
+  name, or an object with a `name` and, if it writes a `configuration`,
+  an object there. In v2, a `dtype` is a string other than `struct`, or
+  an array, and a `compressor` or an entry of `filters` is an object
+  with a string `id`. Every value in the declaration has a JSON type and
+  is nested no deeper than the limit below.
 
 For any other document the reader reports what is wrong with each member
-and each declaration on its own, and does not compare them. Its codecs
-are not read as a pipeline, so their order is not checked either. Fixing
-those problems can then show a problem between two members.
+and each declaration on its own, and does not compare them. A v3
+document's codecs are then not read as a pipeline, so their order is not
+checked either. Fixing those problems can then show a problem between
+two members.
 
 Any other problem inside a declaration does not stop these checks: a
 `level` out of range, a key the configuration does not declare, a
-`must_understand` that is not a boolean. Neither does a problem in a member the spec does
-not define. The declaration is compared as the context read it, and one
-the context refused says nothing about the members it is compared with.
+`must_understand` that is not a boolean, a v2 field record that is not
+one. Neither does a problem in a member the TypedDict does not declare.
+The declaration is compared as the context read it, and one the context
+refused says nothing about the members it is compared with.
 
 The readers do no arithmetic on element values. For example, they do not
 check whether a fill value survives a `cast_value` round trip.

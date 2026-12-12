@@ -39,7 +39,7 @@ from zarr_metadata.definition._definition import (
     Definition,
     WithFillValue,
 )
-from zarr_metadata.v2._declaration_json import ZarrV2DataTypeDeclaration
+from zarr_metadata.v2._declaration_json import ZarrV2CodecDeclaration, ZarrV2DataTypeDeclaration
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -161,7 +161,7 @@ class ZarrV2DataTypeDefinition(WithFillValue[C], kind=True, format=2):
     label: ClassVar[str] = "v2 data type"
     """The name of the kind in error messages, "v2 data type"."""
     declaration_aliases: ClassVar[tuple[TypeAliasType, ...]] = (ZarrV2DataTypeDeclaration,)
-    """The declaration alias that annotates a configuration member holding a v2 dtype, `ZarrV2DataTypeDeclaration`. The type of each struct record is one."""
+    """The declaration alias that annotates a member holding a v2 dtype, `ZarrV2DataTypeDeclaration`. A document's `dtype` is one, and so is the type of each struct record."""
 
     def _refusal(self) -> str | None:
         if parse_typestr(self.name) is not None:
@@ -280,6 +280,8 @@ class ZarrV2CodecDefinition(Definition[C], kind=True, format=2):
 
     label: ClassVar[str] = "v2 codec"
     """The name of the kind in error messages, "v2 codec"."""
+    declaration_aliases: ClassVar[tuple[TypeAliasType, ...]] = (ZarrV2CodecDeclaration,)
+    """The declaration alias that annotates a member holding a v2 codec, `ZarrV2CodecDeclaration`. A document's `compressor` is one, and so is each entry of its `filters`."""
 
     @classmethod
     def _name_problem(cls, name: str, at: Loc) -> ValidationProblem | None:
