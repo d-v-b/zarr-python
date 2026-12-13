@@ -1079,7 +1079,7 @@ class TypedDocument(Generic[T]):
     declarations: tuple[_NestedDeclaration, ...]
     """Each declaration held by a member that has no problem of its type, in order, located in the input. They are there whether or not `document` is None, so each is read on its own."""
     mistyped: frozenset[str]
-    """The key of each member the TypedDict declares that the document has, and that has a problem of its type. A member the TypedDict declares is in `members`, or here, or the document does not have it."""
+    """The key of each member the TypedDict declares that the document has and that is not in `members`: it has a problem of its type, or the document was refused whole. A member the TypedDict declares is in `members`, or here, or the document does not have it."""
     extension_fields: dict[str, object]
     """Each member the TypedDict does not declare, by key, as written, for the scope to read."""
     problems: Problems

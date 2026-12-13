@@ -14,6 +14,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Generic, TypeAlias, TypeVar, cast, get_type_hints
 
+from typing_extensions import is_typeddict
+
 from zarr_metadata._typed_json import typeddict_keys
 from zarr_metadata.definition._definition import declaring_members, read_member
 
@@ -33,7 +35,7 @@ class Check(Generic[V]):
     """A check of one member against the members it depends on."""
 
     view: type[V]
-    """A TypedDict that names what the check reads: members of the document, each as it was read, and the values that products give. The check runs when each key the view requires was read."""
+    """A TypedDict that names what the check reads: members of the document, each as it was read, and the values that products give. The check runs when each key the view requires was read. A key it does not require is a member a document may leave out: the check runs without it when the document has none, and does not run when the document has one that could not be read."""
     rule: Callable[[V], Iterable[ValidationProblem]]
     """The problems, located in the document. It takes the view, so a type checker holds it to what the view names."""
 
@@ -87,12 +89,16 @@ def plan(shape: type, read: type[R], steps: Sequence[Step]) -> Plan[R]:
 
     - a `read` that does not declare exactly the members of `shape` that
       hold declarations, and the products;
+    - a step whose view is not a TypedDict with at least one key;
     - a step that reads a name that is neither a member of `shape` nor
       given by a product written before it;
     - a step whose view gives a name another type than it is read as;
+    - a step whose view does not require a name that is not a member a
+      document of `shape` may leave out;
     - a product that gives the name of a member, or a name another gives.
     """
     members = typeddict_keys(shape).members
+    loose = members.keys() - typeddict_keys(shape).required
     declaring = declaring_members(shape)
     given = typeddict_keys(read).members
     gives = declaring | {step.gives for step in steps if isinstance(step, Product)}
@@ -107,6 +113,9 @@ def plan(shape: type, read: type[R], steps: Sequence[Step]) -> Plan[R]:
     places = {key: index for index, key in enumerate(members)}
     placed: list[tuple[int, Step, frozenset[str], frozenset[str]]] = []
     for step in steps:
+        if not is_typeddict(step.view) or len(typeddict_keys(step.view).members) == 0:
+            msg = f"the view of a step is a TypedDict with at least one key, got {step.view!r}"
+            raise TypeError(msg)
         name = step.view.__name__
         view = typeddict_keys(step.view)
         unknown = sorted(view.members.keys() - places.keys())
@@ -117,7 +126,7 @@ def plan(shape: type, read: type[R], steps: Sequence[Step]) -> Plan[R]:
             )
             raise TypeError(msg)
         for key, (annotation, _) in view.members.items():
-            has = (given if key in given else members)[key][0]
+            has = (members if key in members and key not in declaring else given)[key][0]
             if _plain(annotation) != _plain(has):
                 msg = (
                     f"{name} reads {key!r} as {_plain(annotation)!r}; it is read as {_plain(has)!r}"
@@ -130,6 +139,12 @@ def plan(shape: type, read: type[R], steps: Sequence[Step]) -> Plan[R]:
                 raise TypeError(msg)
             places[step.gives] = place
         optional = frozenset(view.members.keys() - view.required)
+        if not optional <= loose:
+            msg = (
+                f"{name} does not require {sorted(optional - loose)!r}; only a member that "
+                f"a document of {shape.__name__} may leave out can be read that way"
+            )
+            raise TypeError(msg)
         placed.append((place, step, view.required, optional))
     ordered: list[tuple[str | Step, frozenset[str], frozenset[str]]] = []
     for index, key in enumerate(members):
@@ -149,10 +164,10 @@ def read_members(
     A step runs when everything its view requires was read: each member
     has no problem of its type, each declaration it holds is one
     (`read_member`), and each product was given. A name its view does
-    not require stops it in the same way, with one exception: a member
-    the document does not have, which the step then reads as missing.
-    A document that writes a member wrongly does not mean what a
-    document without it means. So a member that is
+    not require is a member a document may leave out. It stops the step
+    in the same way when the document has it, and the step runs without
+    it when the document does not. A document that writes a member
+    wrongly does not mean what a document without it means. So a member that is
     missing, or is not what its annotation says, is reported on its own,
     and never blamed on, or for, another member; and a problem in one
     member does not hide a problem between two others. A declaration
@@ -166,12 +181,10 @@ def read_members(
     values: dict[str, object] = dict(typed.members)
     given: dict[str, object] = {}
     problems: list[ValidationProblem] = []
-    # Each name that was written, or would have been given, and was not read.
+    # Each member the document has that could not be read.
     unread = set(typed.mistyped)
     for step, needs, optional in plan.steps:
         if not (needs <= values.keys() and unread.isdisjoint(optional)):
-            if isinstance(step, Product):
-                unread.add(step.gives)
             continue
         if isinstance(step, str):
             given[step], found, sound = read_member(typed, step, context, at)
