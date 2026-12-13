@@ -72,7 +72,13 @@ from zarr_metadata.v3._definition import (
     chunk_grid_lengths,
     default_array_bytes_codec,
 )
-from zarr_metadata.v3._pipeline import Stage, codec_for_chunk, read_pipeline, unread_pipeline
+from zarr_metadata.v3._pipeline import (
+    Stage,
+    codec_for_chunk,
+    order_problems,
+    read_stages,
+    unread_pipeline,
+)
 from zarr_metadata.v3.array import (
     ZARR_V3_ARRAY_METADATA_STORE_KEY,
     ZarrV3ArrayMetadataJSON,
@@ -285,6 +291,17 @@ def _fill_value(read: _FillValueOfDataType) -> Problems:
     return fill_value_problems(read["data_type"], read["fill_value"], ("fill_value",))
 
 
+class _Codecs(TypedDict):
+    """What the order of the codecs is checked from: the codecs alone."""
+
+    codecs: tuple[ResolvedDeclaration[CodecDefinition[Any]], ...]
+
+
+def _codec_order(read: _Codecs) -> Problems:
+    """The order of the codecs. A codec that a definition claims and refuses still has that definition's kind, so it still has a place in the order."""
+    return order_problems(read["codecs"], ("codecs",))
+
+
 class _CodecsOverChunk(TypedDict):
     """What the codecs are read as a pipeline from."""
 
@@ -294,9 +311,9 @@ class _CodecsOverChunk(TypedDict):
 
 
 def _pipeline(read: _CodecsOverChunk) -> tuple[tuple[Stage, ...], Problems]:
-    """The codecs, read as a pipeline. The first codec receives the grid's chunks, of the array's data type. The codecs are checked in order, each against the chunk it receives. A codec that a definition claims and refuses still has that definition's kind, so it still has a place in the order of the codecs."""
+    """The codecs, read as a pipeline. The first codec receives the grid's chunks, of the array's data type. The codecs are checked in turn, each against the chunk it receives. Their order is checked by `_codec_order`."""
     chunk = Chunk(read["chunk_lengths"], read["data_type"])
-    return read_pipeline(read["codecs"], chunk, ("codecs",))
+    return read_stages(read["codecs"], chunk, ("codecs",))
 
 
 class _NamesOverShape(TypedDict):
@@ -320,6 +337,7 @@ def _dimension_names(read: _NamesOverShape) -> Problems:
 ARRAY_STEPS_V3: Final[tuple[Step, ...]] = (
     Product(_GridOverShape, "chunk_lengths", _chunk_lengths),
     Check(_FillValueOfDataType, _fill_value),
+    Check(_Codecs, _codec_order),
     Product(_CodecsOverChunk, "pipeline", _pipeline),
     Check(_NamesOverShape, _dimension_names),
 )

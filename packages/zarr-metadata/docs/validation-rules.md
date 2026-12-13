@@ -98,16 +98,18 @@ that reads the member fixed.
 |---|---|
 | v3 chunk grid against the shape | `chunk_grid`, `shape` |
 | v3 fill value | `fill_value`, `data_type` |
+| v3 codec order | `codecs` |
 | v3 codecs as a pipeline | `codecs`, `data_type`, and the chunk grid against the shape |
 | v3 dimension names | `dimension_names`, `shape` |
 | v2 chunks | `chunks`, `shape` |
 | v2 fill value | `fill_value`, `dtype` |
 
-A v3 document's codecs are read as a pipeline from the chunks the grid
-gives over the shape. When the shape, the chunk grid, the data type or
-the codecs were not read (one entry of `codecs` that is not a
-declaration is enough), they are not read as a pipeline, so their order
-is not checked either.
+The order of a v3 document's codecs is read from the codecs alone, so
+it is checked whatever is wrong with another member. The codecs are
+read as a pipeline, each checked against the chunk it receives, from
+the chunks the grid gives over the shape. When the shape, the chunk
+grid or the data type was not read, they are not read as a pipeline.
+One entry of `codecs` that is not a declaration stops both checks.
 
 Any other problem inside a declaration does not stop a check that reads
 it: a `level` out of range, a key the configuration does not declare, a

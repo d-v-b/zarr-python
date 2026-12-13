@@ -609,14 +609,21 @@ def _piped(reading: ZarrV3ArrayMetadataReading) -> bool:
         (_array(shape="x", chunk_grid=TWO_LENGTHS), [(("shape",), "invalid_type")]),
         (_array(shape="x", dimension_names=["x", "y"]), [(("shape",), "invalid_type")]),
         # The codecs are read as a pipeline from the grid's chunks over the
-        # shape. Without them, their order is not checked, and a shard does
-        # not check its inner codecs against the chunk lengths it writes.
-        (_array(shape="x", codecs=["bytes", "bytes"]), [(("shape",), "invalid_type")]),
+        # shape. Without them, a transpose is not checked against the
+        # chunk's axes, and a shard does not check its inner codecs
+        # against the chunk lengths it writes.
+        (_array(shape="x", codecs=[TRANSPOSE_TWO, "bytes"]), [(("shape",), "invalid_type")]),
         (_array(shape=[-1], codecs=[SHARD_OF_TWO]), [(("shape", 0), "invalid_value")]),
-        (_array(chunk_grid=5, codecs=["bytes", "bytes"]), [(("chunk_grid",), "invalid_type")]),
+        (
+            _array(chunk_grid=5, codecs=[TRANSPOSE_TWO, "bytes"]),
+            [(("chunk_grid",), "invalid_type")],
+        ),
         # A member that holds something that is not a declaration.
         (_array(data_type=5, fill_value="high"), [(("data_type",), "invalid_type")]),
-        (_array(data_type=math.nan, codecs=["bytes", "bytes"]), [(("data_type",), "invalid_type")]),
+        (
+            _array(data_type=math.nan, codecs=[TRANSPOSE_TWO, "bytes"]),
+            [(("data_type",), "invalid_type")],
+        ),
         # One codec that is not a declaration, first or last, is enough:
         # the order of these codecs is wrong, and is not checked.
         (
@@ -631,11 +638,11 @@ def _piped(reading: ZarrV3ArrayMetadataReading) -> bool:
     ids=[
         "a-shape-that-is-not-an-array-under-a-grid-of-two-axes",
         "a-shape-that-is-not-an-array-under-two-names",
-        "a-shape-that-is-not-an-array-and-codecs-out-of-order",
+        "a-shape-that-is-not-an-array-and-a-transpose-of-two-axes",
         "a-negative-length-and-a-shard-of-two-axes",
-        "a-grid-that-is-a-number-and-codecs-out-of-order",
+        "a-grid-that-is-a-number-and-a-transpose-of-two-axes",
         "a-data-type-that-is-a-number-and-a-fill-value-of-no-type",
-        "a-data-type-that-is-not-json-and-codecs-out-of-order",
+        "a-data-type-that-is-not-json-and-a-transpose-of-two-axes",
         "a-first-codec-that-is-not-a-declaration-and-codecs-out-of-order",
         "a-last-codec-that-is-not-a-declaration-and-two-array-to-bytes-codecs",
     ],
@@ -730,6 +737,23 @@ GRID_OF_TWO = (("chunk_grid", "configuration", "chunk_shape"), "invalid_value")
             [(("chunk_key_encoding", "name"), "missing_key"), (("codecs", 1), "invalid_value")],
             True,
         ),
+        # The order of the codecs is read from the codecs alone, so it is
+        # checked when they are not read as a pipeline.
+        (
+            _array(shape="x", codecs=["bytes", "bytes"]),
+            [(("shape",), "invalid_type"), (("codecs", 1), "invalid_value")],
+            False,
+        ),
+        (
+            _array(chunk_grid=5, codecs=["bytes", "bytes"]),
+            [(("chunk_grid",), "invalid_type"), (("codecs", 1), "invalid_value")],
+            False,
+        ),
+        (
+            _array(data_type=math.nan, codecs=["bytes", "bytes"]),
+            [(("data_type",), "invalid_type"), (("codecs", 1), "invalid_value")],
+            False,
+        ),
         # A declaration's own problem is a fact about that declaration, so
         # it is reported whatever else is wrong.
         (
@@ -754,13 +778,16 @@ GRID_OF_TWO = (("chunk_grid", "configuration", "chunk_shape"), "invalid_value")
         "no-chunk-grid-and-two-names",
         "a-chunk-key-encoding-that-is-a-number-and-a-fill-value-of-no-type",
         "a-chunk-key-encoding-with-no-name-and-codecs-out-of-order",
+        "a-shape-that-is-not-an-array-and-codecs-out-of-order",
+        "a-grid-that-is-a-number-and-codecs-out-of-order",
+        "a-data-type-that-is-not-json-and-codecs-out-of-order",
         "a-shape-that-is-not-an-array-beside-a-codec-with-a-problem",
     ],
 )
 def test_error_a_check_runs_when_the_members_it_reads_were_read_whatever_else_is_wrong(
     doc: dict[Any, Any], expected: list[tuple[Loc, str]], piped: bool
 ) -> None:
-    """A check runs when each member it reads has its type and each declaration it reads is one, so a problem in one member does not hide a problem between two others. The codecs are read as a pipeline when the shape, the chunk grid, the data type and each codec were read."""
+    """A check runs when each member it reads has its type and each declaration it reads is one, so a problem in one member does not hide a problem between two others. The codecs are read as a pipeline when the shape, the chunk grid, the data type and each codec were read; their order is checked when each codec was read."""
     reading = read_array_metadata_v3(doc)
     assert reading.metadata is None
     assert [(problem.loc, problem.kind) for problem in reading.problems] == expected

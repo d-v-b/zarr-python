@@ -234,6 +234,7 @@ def _names(planned: Plan[Any]) -> list[str]:
                 "chunk_key_encoding",
                 "_fill_value",
                 "codecs",
+                "_codec_order",
                 "pipeline",
                 "storage_transformers",
                 "_dimension_names",
