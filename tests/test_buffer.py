@@ -164,17 +164,16 @@ async def test_sharding_use_of_gpu_prototype() -> None:
             fill_value=0,
         )
         expect[:] = cp.arange(100).reshape(10, 10)
-        msg = "Creating a zarr.buffer.gpu.Buffer with an array that does not support the __cuda_array_interface__ for zero-copy transfers, falling back to slow copy based path"
-        with pytest.warns(ZarrUserWarning, match=msg):
-            await a.setitem(
-                selection=(slice(0, 10), slice(0, 10)),
-                value=expect[:],
-                prototype=gpu.buffer_prototype,
-            )
-        with pytest.warns(ZarrUserWarning, match=msg):
-            got = await a.getitem(
-                selection=(slice(0, 10), slice(0, 10)), prototype=gpu.buffer_prototype
-            )
+        # No slow-path warning: the shard index is decoded and encoded in host
+        # memory, and moved to the device with `from_bytes`, which does not warn.
+        await a.setitem(
+            selection=(slice(0, 10), slice(0, 10)),
+            value=expect[:],
+            prototype=gpu.buffer_prototype,
+        )
+        got = await a.getitem(
+            selection=(slice(0, 10), slice(0, 10)), prototype=gpu.buffer_prototype
+        )
         assert isinstance(got, cp.ndarray)
         assert cp.array_equal(expect, got)
 

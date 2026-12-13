@@ -24,7 +24,7 @@ from zarr.codecs.sharding import (
 from zarr.core.array_spec import ArrayConfig, ArraySpec
 from zarr.core.buffer import Buffer as ABCBuffer
 from zarr.core.buffer import NDBuffer, default_buffer_prototype
-from zarr.core.buffer.cpu import Buffer
+from zarr.core.buffer.cpu import Buffer, buffer_prototype
 from zarr.core.buffer.cpu import NDBuffer as CPUNDBuffer
 from zarr.core.chunk_grids import ChunkGrid
 from zarr.core.config import config
@@ -458,7 +458,7 @@ async def test_load_partial_shard_nested_sharding_missing_outer_chunk(
 def test_shard_reader_create_empty() -> None:
     """Test _ShardReader.create_empty creates reader with empty index."""
     chunks_per_shard = (2, 3)
-    reader = _ShardReader.create_empty(chunks_per_shard)
+    reader = _ShardReader.create_empty(chunks_per_shard, buffer_prototype)
 
     assert reader.index.is_all_empty()
     assert len(reader.buf) == 0
@@ -468,7 +468,7 @@ def test_shard_reader_create_empty() -> None:
 def test_shard_reader_iteration() -> None:
     """Test _ShardReader iteration yields all chunk coordinates."""
     chunks_per_shard = (2, 2)
-    reader = _ShardReader.create_empty(chunks_per_shard)
+    reader = _ShardReader.create_empty(chunks_per_shard, buffer_prototype)
 
     coords = list(reader)
 
@@ -482,7 +482,7 @@ def test_shard_reader_iteration() -> None:
 def test_shard_reader_getitem_raises_for_empty() -> None:
     """Test _ShardReader.__getitem__ raises KeyError for empty chunks."""
     chunks_per_shard = (2,)
-    reader = _ShardReader.create_empty(chunks_per_shard)
+    reader = _ShardReader.create_empty(chunks_per_shard, buffer_prototype)
 
     with pytest.raises(KeyError):
         _ = reader[(0,)]

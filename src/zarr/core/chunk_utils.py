@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, cast
 
 from zarr.abc.codec import GetResult, SupportsSyncCodec, _codec_supports_sync
+from zarr.core.buffer.core import _as_prototype_buffer, _as_prototype_nd_buffer
 from zarr.core.indexing import is_scalar
 
 if TYPE_CHECKING:
@@ -106,6 +107,9 @@ def scatter_chunk(
     if selected is None:
         out[out_selection] = fill_value_or_default(chunk_spec)
         return GetResult(status="missing")
+    # A partial decode (`decode_partial`) returns the array-bytes codec's output
+    # directly, so convert it here like the chain runners convert each stage.
+    selected = _as_prototype_nd_buffer(selected, chunk_spec.prototype)
     if drop_axes:
         selected = selected.squeeze(axis=drop_axes)
     out[out_selection] = selected
@@ -225,6 +229,11 @@ class ChunkTransform:
 
     All codecs must implement `SupportsSyncCodec`. Construction will
     raise `TypeError` if any codec does not.
+
+    Every codec gets its input as the buffer kind its own spec's prototype
+    names, and the chain's output is returned as the kind `chunk_spec.prototype`
+    names (see `_as_prototype_buffer`), so a codec that ignores the prototype
+    cannot mix buffer kinds in the chain.
     """
 
     codecs: tuple[Codec, ...]
@@ -316,16 +325,20 @@ class ChunkTransform:
         """
         aa_specs, ab_spec = self._resolve_specs(chunk_spec)
 
-        data: Buffer = chunk_bytes
+        data = chunk_bytes
         for bb_codec in reversed(self._bb_codecs):
-            data = bb_codec._decode_sync(data, ab_spec)
+            data = bb_codec._decode_sync(_as_prototype_buffer(data, ab_spec.prototype), ab_spec)
 
-        chunk_array: NDBuffer = self._ab_codec._decode_sync(data, ab_spec)
+        chunk_array = self._ab_codec._decode_sync(
+            _as_prototype_buffer(data, ab_spec.prototype), ab_spec
+        )
 
         for aa_codec, aa_spec in zip(reversed(self._aa_codecs), reversed(aa_specs), strict=True):
-            chunk_array = aa_codec._decode_sync(chunk_array, aa_spec)
+            chunk_array = aa_codec._decode_sync(
+                _as_prototype_nd_buffer(chunk_array, aa_spec.prototype), aa_spec
+            )
 
-        return chunk_array
+        return _as_prototype_nd_buffer(chunk_array, chunk_spec.prototype)
 
     def encode_chunk(self, chunk_array: NDBuffer, chunk_spec: ArraySpec) -> Buffer | None:
         """Encode a single chunk through the full codec chain, synchronously.
@@ -342,25 +355,31 @@ class ChunkTransform:
         """
         aa_specs, ab_spec = self._resolve_specs(chunk_spec)
 
-        aa_data: NDBuffer = chunk_array
+        aa_data = chunk_array
         for aa_codec, aa_spec in zip(self._aa_codecs, aa_specs, strict=True):
-            aa_result = aa_codec._encode_sync(aa_data, aa_spec)
+            aa_result = aa_codec._encode_sync(
+                _as_prototype_nd_buffer(aa_data, aa_spec.prototype), aa_spec
+            )
             if aa_result is None:
                 return None
             aa_data = aa_result
 
-        ab_result = self._ab_codec._encode_sync(aa_data, ab_spec)
+        ab_result = self._ab_codec._encode_sync(
+            _as_prototype_nd_buffer(aa_data, ab_spec.prototype), ab_spec
+        )
         if ab_result is None:
             return None
 
-        bb_data: Buffer = ab_result
+        bb_data = ab_result
         for bb_codec in self._bb_codecs:
-            bb_result = bb_codec._encode_sync(bb_data, ab_spec)
+            bb_result = bb_codec._encode_sync(
+                _as_prototype_buffer(bb_data, ab_spec.prototype), ab_spec
+            )
             if bb_result is None:
                 return None
             bb_data = bb_result
 
-        return bb_data
+        return _as_prototype_buffer(bb_data, chunk_spec.prototype)
 
     def compute_encoded_size(self, byte_length: int, array_spec: ArraySpec) -> int:
         for codec in self.codecs:

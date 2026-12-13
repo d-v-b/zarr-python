@@ -10,7 +10,6 @@ from numcodecs.compat import ensure_bytes, ensure_ndarray_like
 from zarr.abc.codec import ArrayBytesCodec
 from zarr.core.config import config
 from zarr.errors import PickleCodecDisabledError
-from zarr.registry import get_ndbuffer_class
 
 if TYPE_CHECKING:
     from zarr.abc.numcodec import Numcodec
@@ -94,7 +93,7 @@ class V2Codec(ArrayBytesCodec):
         chunk = chunk.reshape(-1, order="A")
         chunk = chunk.reshape(chunk_spec.shape, order=chunk_spec.order)
 
-        return get_ndbuffer_class().from_ndarray_like(chunk)
+        return chunk_spec.prototype.nd_buffer.from_ndarray_like(chunk)
 
     def _encode_sync(
         self,
