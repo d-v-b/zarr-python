@@ -297,6 +297,18 @@ def test_error_a_fill_value_is_not_checked_against_a_dtype_the_scope_refuses() -
     assert isinstance(refused.dtype, RefusedDeclaration)
 
 
+def test_error_a_v2_dtype_with_a_problem_the_scope_reads_does_not_stop_the_fill_value_check() -> (
+    None
+):
+    """A dtype with a problem that the scope reads all the same, here a record with a field of a size no float has, is still what the fill value is checked against: both problems are reported."""
+    reading = read_array_metadata_v2(_array(dtype=[["a", "<f3"]], fill_value=300))
+    assert [(problem.loc, problem.kind) for problem in reading.problems] == [
+        (("dtype", 0, 1), "invalid_value"),
+        (("fill_value",), "invalid_type"),
+    ]
+    assert isinstance(reading.dtype, AcceptedDeclaration)
+
+
 @pytest.mark.parametrize(
     ("doc", "expected"),
     [

@@ -8,22 +8,37 @@ they share is the process, which `docs/validation-rules.md` gives:
 2. each member is read, in the same order: the declarations it holds,
    then each check that reads it last. A check runs when each member it
    reads was read: it is present, has its type, and holds a declaration
-   where it should.
+   where it should. A declaration with a problem of its own is still
+   read, and a check that reads it still runs; one the context refuses
+   says nothing about the members it is compared with.
+
+A reader of a v3 node of either kind reads `node_type` to tell which
+TypedDict the document has, as `docs/models.md` says, and reads no
+other member when it cannot tell (`Route.tagged`).
 
 This module holds that process as a model (`expected`), and a table for
 each kind of document: a valid document, and the faults that give one
-member a problem (`Fault`). Every combination of up to three faults is
-read through every route (`Route`), and four properties are held, each
-by its own test, so that a route which breaks one says which:
+member a problem (`Fault`). Every set of up to three faults, one to a
+member, is read through every route (`Route`), and four properties are
+held, each by its own test, so that a route which breaks one says which:
 
 - the problems do not depend on the order the document writes its keys in;
 - a problem of one member is reported whatever else is wrong;
 - a check runs exactly when the members it reads were read;
 - the problems come in the order the process gives.
 
+The last property implies the two before it. They are held separately
+because they say what went wrong: a member blamed for another, or a
+check that ran too early or not at all.
+
 A format's table says what its checks read. Nothing else here knows a
 format, so a new kind of document, or a new route to one, is a new entry
 in `ROUTES`. Only public names are imported.
+
+What the model does not see: the location of a problem below its
+member, its kind and its message; the order of two problems at one
+member; and keys the TypedDict does not declare. The tests of each
+reader hold those by example.
 """
 
 from __future__ import annotations
@@ -43,6 +58,7 @@ from zarr_metadata.model import (
     read_group_metadata_v3,
     read_node_metadata_v2,
     read_node_metadata_v3,
+    read_openable_node_metadata_v3,
 )
 from zarr_metadata.v2.array import ZarrV2ArrayMetadataJSON
 from zarr_metadata.v2.group import ZarrV2GroupMetadataJSON
@@ -72,6 +88,8 @@ class Fault:
     """The step that finds the problem: the member's type, or the member as it is read."""
     unread: bool
     """Whether the member was not read: it is missing, does not have its type, or should hold a declaration and does not. No check that reads it runs."""
+    silent: bool = False
+    """Whether the member holds a declaration the context refused. It was read, and it says nothing about the members it is compared with: a check that reads it finds no problem."""
     reads: frozenset[str] = frozenset()
     """For a problem that a check between members finds: the members the check reads, this one included. Empty for a problem of the member alone."""
 
@@ -86,9 +104,14 @@ def not_a_declaration(member: str, value: object) -> Fault:
     return Fault(member, value, "read", unread=True)
 
 
-def refused(member: str, value: object) -> Fault:
-    """A member that holds a declaration the context finds a problem in. It was read all the same."""
+def flawed(member: str, value: object) -> Fault:
+    """A member that holds a declaration with a problem of its own that the context reads all the same. A check that reads the member still runs."""
     return Fault(member, value, "read", unread=False)
+
+
+def refused(member: str, value: object) -> Fault:
+    """A member that holds a declaration the context refuses. A check that reads the member finds nothing."""
+    return Fault(member, value, "read", unread=False, silent=True)
 
 
 def unchecked(member: str, value: object, reads: Sequence[str]) -> Fault:
@@ -125,7 +148,7 @@ V3_ARRAY: Final = Kind(
         mistyped("node_type", MISSING),
         mistyped("data_type", MISSING),
         not_a_declaration("data_type", 5),
-        refused("data_type", {"name": "uint8", "configuration": {"x": 1}}),
+        flawed("data_type", {"name": "uint8", "configuration": {"x": 1}}),
         mistyped("shape", MISSING),
         mistyped("shape", "x"),
         mistyped("chunk_grid", MISSING),
@@ -143,16 +166,16 @@ V3_ARRAY: Final = Kind(
         mistyped("codecs", MISSING),
         mistyped("codecs", 5),
         not_a_declaration("codecs", ["bytes", 5]),
-        not_a_declaration("codecs", [5, "bytes"]),
-        refused("codecs", ["bytes", {"name": "gzip", "configuration": {"level": 99}}]),
+        # The codecs are out of order too: a check does not run on a
+        # member that holds something that is not a declaration.
+        not_a_declaration("codecs", [5, {"name": "gzip", "configuration": {"level": 1}}, "bytes"]),
+        flawed("codecs", ["bytes", {"name": "gzip", "configuration": {"level": 99}}]),
         unchecked(
-            "codecs",
-            [{"name": "gzip", "configuration": {"level": 1}}, "bytes"],
-            ("codecs", "data_type", "chunk_grid", "shape"),
+            "codecs", [{"name": "gzip", "configuration": {"level": 1}}, "bytes"], ("codecs",)
         ),
         mistyped("attributes", 5),
         mistyped("storage_transformers", 5),
-        refused("storage_transformers", [{"name": "acme.t", "must_understand": False}]),
+        flawed("storage_transformers", [{"name": "acme.t", "must_understand": False}]),
         mistyped("dimension_names", 5),
         unchecked("dimension_names", ["x", "y"], ("dimension_names", "shape")),
     ),
@@ -275,6 +298,10 @@ def v3_array_in_a_broken_listing(document: Document) -> list[Found]:
     return v3_listing(document, broken=True)
 
 
+def v3_array_to_open(document: Document) -> list[Found]:
+    return found(read_openable_node_metadata_v3(document).problems)
+
+
 def v3_group(document: Document) -> list[Found]:
     return found(read_group_metadata_v3(document).problems)
 
@@ -340,6 +367,10 @@ def v2_group_in_a_listing(document: Document) -> list[Found]:
     return v2_listing(document, ".zgroup")
 
 
+def v2_group_in_a_broken_listing(document: Document) -> list[Found]:
+    return v2_listing(document, ".zgroup", broken=True)
+
+
 @dataclass(frozen=True, slots=True)
 class Route:
     """A way a document of one kind reaches a reader."""
@@ -370,8 +401,46 @@ ROUTES: Final[tuple[Route, ...]] = (
 )
 """Every route held to the process."""
 
-NOT_YET: Final[tuple[Route, ...]] = (Route(V2_ARRAY, v2_array_in_a_broken_listing),)
-"""Routes that do not follow the process yet. A v2 `.zmetadata` that has a problem of its own is not read further, so the problems of its nodes are not reported."""
+CHECKED: Final = tuple(
+    route for route in ROUTES if any(len(fault.reads) != 0 for fault in route.kind.faults)
+)
+"""The routes to a document that has a check between members."""
+
+REORDERED: Final = tuple(
+    route for route in ROUTES if route.read not in (v2_group_as_a_node, v2_group_in_a_listing)
+)
+"""The routes on which a document can write its members in another order. The `.zgroup` of a v2 group holds one member."""
+
+NOT_YET: Final = (
+    pytest.param(
+        Route(V2_ARRAY, v2_array_in_a_broken_listing),
+        id="v2_array_in_a_broken_listing",
+        marks=pytest.mark.xfail(
+            strict=True,
+            raises=AssertionError,
+            reason="a v2 .zmetadata with a problem of its own is not read",
+        ),
+    ),
+    pytest.param(
+        Route(V2_GROUP, v2_group_in_a_broken_listing),
+        id="v2_group_in_a_broken_listing",
+        marks=pytest.mark.xfail(
+            strict=True,
+            raises=AssertionError,
+            reason="a v2 .zmetadata with a problem of its own is not read",
+        ),
+    ),
+    pytest.param(
+        Route(V3_ARRAY, v3_array_to_open, V3_TAGGED),
+        id="v3_array_to_open",
+        marks=pytest.mark.xfail(
+            strict=True,
+            raises=AssertionError,
+            reason="what a reader must understand to open a node is reported after every other problem",
+        ),
+    ),
+)
+"""Routes that do not follow the process yet, each with the reason."""
 
 
 def route_id(route: Route) -> str:
@@ -384,19 +453,15 @@ def declared(kind: Kind) -> list[str]:
 
 
 def combinations(route: Route) -> Iterator[tuple[Fault, ...]]:
-    """Every set of up to three faults of the kind of `route` that the model can predict, as the route reads them: one fault to a member, and no check beside another change to a member it reads that leaves the member read. Such a change may itself decide what the check finds. On a route that reads a node of either kind, a document whose `node_type` could not be read keeps only the faults of the members the route still reads."""
-    for size in (1, 2, 3):
+    """Every set of up to three faults of the kind of `route`, one fault to a member. The empty set is the valid document."""
+    for size in (0, 1, 2, 3):
         for faults in itertools.combinations(route.kind.faults, size):
-            if len({fault.member for fault in faults}) != size:
-                continue
-            changed = {fault.member for fault in faults if not fault.unread}
-            if any(len((fault.reads - {fault.member}) & changed) != 0 for fault in faults):
-                continue
-            yield faults
+            if len({fault.member for fault in faults}) == size:
+                yield faults
 
 
 def seen(route: Route, faults: Sequence[Fault]) -> tuple[Fault, ...]:
-    """The faults of `faults` that `route` reads far enough to find: all of them, unless the route reads a node of either kind and `node_type` has a fault."""
+    """The faults of `faults` that `route` reads far enough to find: all of them, unless the route reads a node of either kind and `node_type` is missing."""
     if len(route.tagged) == 0 or all(fault.member != "node_type" for fault in faults):
         return tuple(faults)
     return tuple(fault for fault in faults if fault.member in route.tagged)
@@ -414,8 +479,10 @@ def faulted(kind: Kind, faults: Sequence[Fault]) -> Document:
 
 
 def runs(fault: Fault, faults: Sequence[Fault]) -> bool:
-    """Whether the step that finds `fault` runs beside `faults`: a check runs when each member it reads was read."""
-    return fault.reads.isdisjoint({other.member for other in faults if other.unread})
+    """Whether the step that finds `fault` finds it beside `faults`: a check runs when each member it reads was read, and finds nothing when a declaration it reads was refused."""
+    stopped = {other.member for other in faults if other.unread}
+    silent = {other.member for other in faults if other.silent and other is not fault}
+    return fault.reads.isdisjoint(stopped | silent)
 
 
 def expected(kind: Kind, faults: Sequence[Fault]) -> list[str]:
@@ -445,7 +512,7 @@ def said(faults: Sequence[Fault]) -> str:
     )
 
 
-@pytest.mark.parametrize("route", ROUTES, ids=route_id)
+@pytest.mark.parametrize("route", REORDERED, ids=route_id)
 def test_the_problems_do_not_depend_on_the_order_of_the_keys(route: Route) -> None:
     """A document that writes its members in another order has the same problems, in the same order."""
     for faults in combinations(route):
@@ -463,9 +530,9 @@ def test_a_problem_of_one_member_is_reported_whatever_else_is_wrong(route: Route
         assert alone <= reported <= {fault.member for fault in read}, said(faults)
 
 
-@pytest.mark.parametrize("route", ROUTES, ids=route_id)
+@pytest.mark.parametrize("route", CHECKED, ids=route_id)
 def test_a_check_runs_exactly_when_the_members_it_reads_were_read(route: Route) -> None:
-    """A check between members finds its problem when each member it reads was read, whatever is wrong with the members it does not read, and does not run when one it reads was not read."""
+    """A check between members finds its problem when each member it reads was read, whatever is wrong with the members it does not read and whatever problem a declaration it reads has of its own. It does not run when a member it reads was not read, and finds nothing when a declaration it reads was refused."""
     for faults in combinations(route):
         reported = members(route.read(faulted(route.kind, faults)))
         read = seen(route, faults)
@@ -484,8 +551,7 @@ def test_the_problems_come_by_type_then_by_member_as_the_typeddict_declares_them
         assert reported == expected(route.kind, seen(route, faults)), said(faults)
 
 
-@pytest.mark.xfail(strict=True, reason="a v2 .zmetadata with a problem of its own is not read")
-@pytest.mark.parametrize("route", NOT_YET, ids=route_id)
+@pytest.mark.parametrize("route", NOT_YET)
 def test_a_route_that_does_not_follow_the_process_yet(route: Route) -> None:
     """The order of the process, for the routes that do not keep it yet. A route that starts to keep it fails here, and moves to `ROUTES`."""
     for faults in combinations(route):
