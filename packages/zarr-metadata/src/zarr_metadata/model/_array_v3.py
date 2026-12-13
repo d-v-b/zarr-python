@@ -318,12 +318,12 @@ def _dimension_names(read: _NamesOverShape) -> Problems:
 
 
 ARRAY_STEPS_V3: Final[tuple[Step, ...]] = (
-    Product("chunk_lengths", _chunk_lengths),
-    Check(_fill_value),
-    Product("pipeline", _pipeline),
-    Check(_dimension_names),
+    Product(_GridOverShape, "chunk_lengths", _chunk_lengths),
+    Check(_FillValueOfDataType, _fill_value),
+    Product(_CodecsOverChunk, "pipeline", _pipeline),
+    Check(_NamesOverShape, _dimension_names),
 )
-"""What the members of a v3 array document depend on: each check of one member against others, and each value read from them. What a step reads is the keys of the TypedDict its function takes."""
+"""What the members of a v3 array document depend on: each check of one member against others, and each value read from them. What a step reads is the keys of its view."""
 
 ARRAY_PLAN_V3: Final = plan(ZarrV3ArrayMetadataJSON, ArrayReadV3, ARRAY_STEPS_V3)
 """How the members of a v3 array document are read: `ARRAY_STEPS_V3`, each where `plan` places it."""

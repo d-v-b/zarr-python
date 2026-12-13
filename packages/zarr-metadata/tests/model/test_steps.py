@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, NotRequired, get_type_hints
+from typing import TYPE_CHECKING, Any, NotRequired
 
 import pytest
 from typing_extensions import TypedDict
 
 from zarr_metadata._common import JSONValue
 from zarr_metadata._json import ValidationProblem
-from zarr_metadata._typed_json import typeddict_keys
 from zarr_metadata.definition import (
     AcceptedDeclaration,
     RefusedDeclaration,
@@ -20,7 +19,7 @@ from zarr_metadata.definition._definition import typed_document
 from zarr_metadata.model import read_array_metadata_v2, read_array_metadata_v3
 from zarr_metadata.model._array_v2 import ARRAY_PLAN_V2, ARRAY_STEPS_V2, ArrayReadV2
 from zarr_metadata.model._array_v3 import ARRAY_PLAN_V3, ARRAY_STEPS_V3, ArrayReadV3
-from zarr_metadata.model._steps import Check, Plan, Product, Step, plan, read_members, view_of
+from zarr_metadata.model._steps import Check, Plan, Product, Step, plan, read_members
 from zarr_metadata.v2 import CORE_V2_CONTEXT
 from zarr_metadata.v2.array import ZarrV2ArrayMetadataJSON
 from zarr_metadata.v2.definition import ZarrV2CodecDefinition
@@ -153,12 +152,20 @@ def _size(read: _SizeOverCodec) -> Problems:
     return _problem("size", "no codec in scope to size")
 
 
-WIDTH = Check(_width)
-HEIGHT = Check(_height)
-AREA = Product("area", _area)
-DEPTH = Check(_depth)
-VOLUME = Product("volume", _volume)
-LABEL = Check(_label)
+class _AreaAlone(TypedDict):
+    area: int
+
+
+def _area_alone(read: _AreaAlone) -> Problems:
+    return () if read["area"] < 100 else _problem("height", "too large")
+
+
+WIDTH = Check(_Width, _width)
+HEIGHT = Check(_HeightOverWidth, _height)
+AREA = Product(_HeightOverWidth, "area", _area)
+DEPTH = Check(_DepthOverArea, _depth)
+VOLUME = Product(_DepthOverArea, "volume", _volume)
+LABEL = Check(_LabelOverWidth, _label)
 
 
 def _names(planned: Plan[Any]) -> list[str]:
@@ -190,9 +197,14 @@ def _names(planned: Plan[Any]) -> list[str]:
         ),
         # Two steps with one place run in the order they are written.
         (plan(_Box, _Area, (HEIGHT, AREA, DEPTH)), ["_height", "area", "_depth"]),
+        # A step that reads only a product has the product's place.
+        (
+            plan(_Box, _Area, (AREA, Check(_AreaAlone, _area_alone), HEIGHT)),
+            ["area", "_area_alone", "_height"],
+        ),
         # A step that reads a member declared after the one its problems
         # are at runs after the scope read that member.
-        (plan(_Coded, _CodedRead, (Check(_size),)), ["codec", "_size"]),
+        (plan(_Coded, _CodedRead, (Check(_SizeOverCodec, _size),)), ["codec", "_size"]),
         (
             ARRAY_PLAN_V3,
             [
@@ -215,6 +227,7 @@ def _names(planned: Plan[Any]) -> list[str]:
         "checks-written-first-first",
         "products",
         "two-steps-with-one-place",
+        "a-step-that-reads-only-a-product",
         "a-declaration-declared-after-the-member-checked",
         "a-v3-array",
         "a-v2-array",
@@ -257,7 +270,7 @@ def test_read_members_runs_each_step_once_what_it_reads_was_read(
 
 def test_a_step_runs_without_a_member_its_view_does_not_require() -> None:
     """A key that a step's view marks `NotRequired` is read when it is there, and does not stop the step when it is not: the step runs either way, and sees whether the member is there."""
-    planned = plan(_Box, _Nothing, (Check(_width_under_label),))
+    planned = plan(_Box, _Nothing, (Check(_LabelMaybe, _width_under_label),))
     without = typed_document({"width": 0, "height": 1, "depth": 1}, _Box)
     with_label = typed_document({"width": 0, "height": 1, "depth": 1, "label": "a"}, _Box)
     assert [problem.message for problem in read_members(without, planned, CORE_CONTEXT)[1]] == [
@@ -277,7 +290,7 @@ def test_a_step_reads_a_declaration_as_the_scope_read_it(
     codec: str, kind: type[object], problems: list[Loc]
 ) -> None:
     """A step that reads a member that holds a declaration reads what the scope read, and what the read gives holds it."""
-    planned = plan(_Coded, _CodedRead, (Check(_size),))
+    planned = plan(_Coded, _CodedRead, (Check(_SizeOverCodec, _size),))
     typed = typed_document({"size": 1, "codec": codec}, _Coded)
     read, found = read_members(typed, planned, CORE_CONTEXT)
     assert [problem.loc for problem in found] == problems
@@ -291,7 +304,7 @@ def test_a_step_reads_a_declaration_as_the_scope_read_it(
 )
 def test_error_a_step_does_not_run_when_a_declaration_it_reads_is_not_one(codec: object) -> None:
     """A member that has its type but holds something that is not a declaration is reported by the scope, kept in what the read gives, and withheld from the steps that read it: `_size` reports a problem for every codec that is not accepted, and reports none here."""
-    planned = plan(_Coded, _CodedRead, (Check(_size),))
+    planned = plan(_Coded, _CodedRead, (Check(_SizeOverCodec, _size),))
     typed = typed_document({"size": 1, "codec": codec}, _Coded)
     read, found = read_members(typed, planned, CORE_CONTEXT)
     assert len(found) != 0
@@ -324,7 +337,7 @@ def test_a_step_reads_a_declaration_its_view_does_not_require_once_the_scope_rea
     doc: dict[object, object], expected: list[str]
 ) -> None:
     """A step whose view names a declaration without requiring it still runs after the scope read that member, and reads it as the scope read it, never as the document wrote it. It runs without the member when the member is missing or is not a declaration."""
-    planned = plan(_Coded, _CodedRead, (Check(_size_under_codec_maybe),))
+    planned = plan(_Coded, _CodedRead, (Check(_CodecMaybe, _size_under_codec_maybe),))
     assert _names(planned) == ["codec", "_size_under_codec_maybe"]
     _, found = read_members(typed_document(doc, _Coded), planned, CORE_CONTEXT)
     assert [problem.message for problem in found if problem.loc == ("size",)] == expected
@@ -347,7 +360,9 @@ def test_a_step_reads_a_member_that_is_null_where_a_declaration_may_be(
     compressor: object, expected: list[str]
 ) -> None:
     """A member that may hold a declaration or `null` was read when it is `null`: a step that reads it runs, and reads None. One that holds something that is not a declaration is withheld."""
-    planned = plan(ZarrV2ArrayMetadataJSON, ArrayReadV2, (*ARRAY_STEPS_V2, Check(_compressor)))
+    planned = plan(
+        ZarrV2ArrayMetadataJSON, ArrayReadV2, (*ARRAY_STEPS_V2, Check(_Compressed, _compressor))
+    )
     typed = typed_document({"compressor": compressor}, ZarrV2ArrayMetadataJSON)
     read, found = read_members(typed, planned, CORE_V2_CONTEXT)
     assert [problem.message for problem in found if problem.loc == ("compressor",)] == expected
@@ -374,7 +389,7 @@ def _units(read: _UnitsOverShape) -> Problems:
 
 def test_a_wider_typeddict_adds_a_member_and_a_step_that_reads_the_others() -> None:
     """A document type that adds a member to another adds a step for it, which reads the members it depends on as any step does: the plan puts it in its place, after the steps of the members declared before it, and the same loop runs it."""
-    planned = plan(_WithUnits, ArrayReadV3, (Check(_units), *ARRAY_STEPS_V3))
+    planned = plan(_WithUnits, ArrayReadV3, (Check(_UnitsOverShape, _units), *ARRAY_STEPS_V3))
     assert _names(planned) == [*_names(ARRAY_PLAN_V3), "_units"]
     doc: dict[object, object] = {
         "zarr_format": 3,
@@ -398,33 +413,6 @@ def test_a_wider_typeddict_adds_a_member_and_a_step_that_reads_the_others() -> N
     ]
     assert read.get("chunk_lengths") == (None,)
     assert [stage.incoming is not None for stage in read.get("pipeline", ())] == [True]
-
-
-def _plain(annotation: object) -> object:
-    """`annotation` without `Annotated` metadata at any level: the type a type checker compares."""
-    holder = type("_Plain", (), {"__annotations__": {"value": annotation}})
-    return get_type_hints(holder)["value"]
-
-
-@pytest.mark.parametrize(
-    ("shape", "read", "steps"),
-    [
-        (ZarrV3ArrayMetadataJSON, ArrayReadV3, ARRAY_STEPS_V3),
-        (ZarrV2ArrayMetadataJSON, ArrayReadV2, ARRAY_STEPS_V2),
-    ],
-    ids=["v3", "v2"],
-)
-def test_each_view_gives_a_name_the_type_it_is_read_as(
-    shape: type, read: type, steps: tuple[Step, ...]
-) -> None:
-    """A step's function is passed each name as it was read: a declaration or a product as the TypedDict of what the steps give types it, and any other member as the document's TypedDict does. A view restates that type, where a type checker holds the function to it, and nothing checks the copy when a document is read, so this test does."""
-    document = typeddict_keys(shape).members
-    given = typeddict_keys(read).members
-    for step in steps:
-        view = view_of(step)
-        for name, (annotation, _) in typeddict_keys(view).members.items():
-            has = given[name][0] if name in given else document[name][0]
-            assert _plain(annotation) == _plain(has), f"{view.__name__}.{name}"
 
 
 def _reversed(doc: dict[str, object]) -> dict[str, object]:
@@ -500,31 +488,72 @@ def test_error_members_are_read_in_the_order_the_typeddict_declares_them(
     assert [problem.loc for problem in read(_reversed(doc)).problems] == expected
 
 
-def _untyped(read: dict[str, int]) -> Problems:
-    return () if read else _problem("width", "empty")
+class _WidthAsText(TypedDict):
+    width: str
 
 
-def _reads_nothing(read: _Nothing) -> Problems:
-    return () if read else _problem("width", "empty")
+def _width_as_text(read: _WidthAsText) -> Problems:
+    return () if read["width"] else _problem("width", "empty")
 
 
-@pytest.mark.parametrize("rule", [_untyped, _reads_nothing], ids=["a-dict", "an-empty-typeddict"])
-def test_error_a_step_whose_function_takes_no_typeddict_is_refused(
-    rule: Callable[[Any], Problems],
+class _AreaAsText(TypedDict):
+    height: int
+    area: str
+
+
+def _height_under_area_as_text(read: _AreaAsText) -> Problems:
+    return () if read["area"] else _problem("height", "empty")
+
+
+class _CodecAsWritten(TypedDict):
+    size: int
+    codec: ZarrV3CodecDeclaration
+
+
+def _size_of_codec_as_written(read: _CodecAsWritten) -> Problems:
+    return () if read["codec"] else _problem("size", "empty")
+
+
+@pytest.mark.parametrize(
+    ("shape", "read", "steps", "name"),
+    [
+        (_Box, _Nothing, (Check(_WidthAsText, _width_as_text),), "width"),
+        (_Box, _Area, (AREA, Check(_AreaAsText, _height_under_area_as_text)), "area"),
+        (_Coded, _CodedRead, (Check(_CodecAsWritten, _size_of_codec_as_written),), "codec"),
+    ],
+    ids=["a-member", "a-product", "a-declaration-as-the-document-writes-it"],
+)
+def test_error_a_step_whose_view_gives_a_name_another_type_is_refused(
+    shape: type, read: type, steps: tuple[Step, ...], name: str
 ) -> None:
-    """What a step reads is the keys of the TypedDict its function takes: a function that takes anything else, or one with no key, does not say, and would have no place."""
-    with pytest.raises(TypeError, match="annotate its parameter with a TypedDict"):
-        plan(_Box, _Nothing, (Check(rule),))
+    """A step's function is passed each name as it was read: a member as its TypedDict types it, and a product or a declaration as the TypedDict of what the steps give does, which is a declaration as a scope read it. A view that says otherwise would let its function read a value of another type than a type checker was told."""
+    with pytest.raises(TypeError, match=f"reads '{name}' as .*; it is read as"):
+        plan(shape, read, steps)
+
+
+class _WidthAndMore(TypedDict):
+    width: int
+    breadth: NotRequired[int]
+
+
+def _width_and_more(read: _WidthAndMore) -> Problems:
+    return () if "breadth" not in read else _problem("width", "broad")
 
 
 @pytest.mark.parametrize(
     ("read", "steps", "name"),
     [
         (_Nothing, (DEPTH,), "area"),
+        (_Nothing, (Check(_WidthAndMore, _width_and_more),), "breadth"),
         (_Volume, (VOLUME, AREA), "area"),
-        (_Volume, (Product("area", _area_of_volume), VOLUME), "volume"),
+        (_Volume, (Product(_WidthOverVolume, "area", _area_of_volume), VOLUME), "volume"),
     ],
-    ids=["a-name-nothing-gives", "a-product-written-after-its-reader", "a-circle"],
+    ids=[
+        "a-name-nothing-gives",
+        "a-name-nothing-gives-that-is-not-required",
+        "a-product-written-after-its-reader",
+        "a-circle",
+    ],
 )
 def test_error_a_step_that_reads_a_name_nothing_before_it_gives_is_refused(
     read: type, steps: tuple[Step, ...], name: str
@@ -534,27 +563,36 @@ def test_error_a_step_that_reads_a_name_nothing_before_it_gives_is_refused(
         plan(_Box, read, steps)
 
 
-@pytest.mark.parametrize(
-    "steps",
-    [(Product("depth", _area),), (AREA, Product("area", _area))],
-    ids=["the-name-of-a-member", "a-name-given-twice"],
-)
-def test_error_a_product_that_gives_a_name_that_is_taken_is_refused(
-    steps: tuple[Step, ...],
-) -> None:
-    """A product gives a name of its own, so a step that reads a name reads one value: the member, or what one product gave."""
-    with pytest.raises(TypeError, match="which is a member of _Box or already given"):
-        plan(_Box, _Area, steps)
+class _DepthGiven(TypedDict, closed=True, total=False):
+    """What the steps of a plan would give if a product could give `depth`, the name of a member."""
+
+    depth: int
 
 
 @pytest.mark.parametrize(
     ("read", "steps"),
-    [(_Nothing, (AREA,)), (_Volume, (AREA,))],
-    ids=["a-product-it-does-not-declare", "a-name-nothing-gives"],
+    [
+        (_DepthGiven, (Product(_HeightOverWidth, "depth", _area),)),
+        (_Area, (AREA, Product(_HeightOverWidth, "area", _area))),
+    ],
+    ids=["the-name-of-a-member", "a-name-given-twice"],
+)
+def test_error_a_product_that_gives_a_name_that_is_taken_is_refused(
+    read: type, steps: tuple[Step, ...]
+) -> None:
+    """A product gives a name of its own, so a step that reads a name reads one value: the member, or what one product gave."""
+    with pytest.raises(TypeError, match="which is a member of _Box or already given"):
+        plan(_Box, read, steps)
+
+
+@pytest.mark.parametrize(
+    ("shape", "read", "steps"),
+    [(_Box, _Nothing, (AREA,)), (_Box, _Volume, (AREA,)), (_Coded, _Nothing, ())],
+    ids=["a-product-it-does-not-declare", "a-name-nothing-gives", "no-declaration"],
 )
 def test_error_a_read_typeddict_that_does_not_declare_what_the_steps_give_is_refused(
-    read: type, steps: tuple[Step, ...]
+    shape: type, read: type, steps: tuple[Step, ...]
 ) -> None:
     """The TypedDict of what the steps give declares each product, and each member that holds a declaration, and nothing else, so a reader that takes a name from it takes one the steps give."""
     with pytest.raises(TypeError, match=f"{read.__name__} declares"):
-        plan(_Box, read, steps)
+        plan(shape, read, steps)

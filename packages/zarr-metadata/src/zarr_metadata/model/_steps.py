@@ -5,7 +5,7 @@ A document is read in two steps. First its TypedDict types each member
 declares them: a member that holds a declaration is read by the scope,
 and a member that depends on another is checked against it. A format
 says what its members depend on with data: a `Check` or a `Product` for
-each dependency, whose function takes a TypedDict naming exactly what it
+each dependency, with a TypedDict, its view, that names exactly what it
 reads. `plan` places each step from that, and `read_members` runs them.
 """
 
@@ -13,8 +13,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Generic, TypeAlias, TypeVar, cast, get_type_hints
-
-from typing_extensions import Format, get_annotations, is_typeddict
 
 from zarr_metadata._typed_json import typeddict_keys
 from zarr_metadata.definition._definition import declaring_members, read_member
@@ -34,18 +32,22 @@ R = TypeVar("R")
 class Check(Generic[V]):
     """A check of one member against the members it depends on."""
 
+    view: type[V]
+    """A TypedDict that names what the check reads: members of the document, each as it was read, and the values that products give. The check runs when each key the view requires was read."""
     rule: Callable[[V], Iterable[ValidationProblem]]
-    """The problems, located in the document. Its parameter is annotated with a TypedDict, the step's view, that names what it reads: members of the document, each as it was read, and the values that products give. It runs when each key the view requires was read."""
+    """The problems, located in the document. It takes the view, so a type checker holds it to what the view names."""
 
 
 @dataclass(frozen=True, slots=True)
 class Product(Generic[V]):
     """A value read from one member and the members it depends on, for the steps after it, such as the lengths of a grid's chunks over a shape."""
 
+    view: type[V]
+    """A TypedDict that names what the product is read from, as a `Check.view` does. The product is read when a check with that view would run."""
     gives: str
     """The name the value is read by. It is not a member of the document."""
     read: Callable[[V], tuple[object, Iterable[ValidationProblem]]]
-    """The value, and the problems found reading it, located in the document. Its parameter is annotated as a `Check.rule`'s is, and it runs when a rule would."""
+    """The value, and the problems found reading it, located in the document."""
 
 
 Step: TypeAlias = "Check[Any] | Product[Any]"
@@ -60,64 +62,53 @@ class Plan(Generic[R]):
     """Each step with the names it needs before it runs. A step that is a string is a member that holds declarations, which the scope reads."""
 
 
-def view_of(step: Step) -> type:
-    """The TypedDict that the function of `step` takes, its view, which names what the step reads. `TypeError` when the function's parameter is not annotated with a TypedDict that names something."""
-    function = step.rule if isinstance(step, Check) else step.read
-    # Only the parameter's annotation is resolved, in the function's
-    # module, so the function's return annotation may name what is
-    # imported for type checking only.
-    annotations = get_annotations(function, format=Format.FORWARDREF)
-    holder = type(
-        "_View",
-        (),
-        {
-            "__annotations__": {"view": next(iter(annotations.values()), None)},
-            "__module__": function.__module__,
-        },
-    )
-    view = get_type_hints(holder)["view"]
-    if not is_typeddict(view) or len(typeddict_keys(view).members) == 0:
-        msg = (
-            f"{function.__qualname__}: annotate its parameter with a TypedDict that names "
-            f"what it reads, got {view!r}"
-        )
-        raise TypeError(msg)
-    return cast("type", view)
+def _plain(annotation: object) -> object:
+    """`annotation` without `Annotated` metadata at any level: the type a type checker compares."""
+    holder = type("_Plain", (), {"__annotations__": {"value": annotation}})
+    return get_type_hints(holder)["value"]
 
 
 def plan(shape: type, read: type[R], steps: Sequence[Step]) -> Plan[R]:
     """The plan that reads the members of a document typed by `shape`, a TypedDict, with `steps`. `read` is the TypedDict of what the steps give.
 
     Members are read in the order `shape` declares them. A step runs
-    where the last name it reads is read: a member at its place in
+    where the last name its view reads is read: a member at its place in
     `shape`, and a product where its own step runs. So a step never
     reads a declaration before the scope read it, and its place is
     derived from what it reads, not written. Steps with one place run in
     the order `steps` writes them, and a product is written before the
     steps that read it.
 
-    What a step reads is the keys of the TypedDict its function takes
-    (`view_of`), so it is said once, where a type checker holds the
-    function to it. Nothing here compares the type a view gives a name
-    with the type the name has in `shape` or in `read`. Raises
-    `TypeError` for steps that would not run as written:
+    A step's function is passed each name as it was read: a declaration
+    or a product as `read` types it, and any other member as `shape`
+    does. A type checker holds the function to its view, and cannot
+    compare the view with `shape` or `read`, so that is done here.
+    Raises `TypeError` for steps that would not run as written:
 
-    - a step whose function `view_of` refuses;
+    - a `read` that does not declare exactly the members of `shape` that
+      hold declarations, and the products;
     - a step that reads a name that is neither a member of `shape` nor
       given by a product written before it;
-    - a product that gives the name of a member, or a name another gives;
-    - a `read` that does not declare exactly the members of `shape` that
-      hold declarations, and the products.
+    - a step whose view gives a name another type than it is read as;
+    - a product that gives the name of a member, or a name another gives.
     """
     members = typeddict_keys(shape).members
     declaring = declaring_members(shape)
+    given = typeddict_keys(read).members
+    gives = declaring | {step.gives for step in steps if isinstance(step, Product)}
+    if frozenset(given) != gives:
+        msg = (
+            f"{read.__name__} declares {sorted(given)!r}; the members of "
+            f"{shape.__name__} that hold declarations and the products are {sorted(gives)!r}"
+        )
+        raise TypeError(msg)
     # Where each name is read: a member at its index in `shape`, and a
     # product where its step runs.
     places = {key: index for index, key in enumerate(members)}
     placed: list[tuple[int, Step, frozenset[str]]] = []
     for step in steps:
-        view = typeddict_keys(view_of(step))
-        name = (step.rule if isinstance(step, Check) else step.read).__qualname__
+        name = step.view.__name__
+        view = typeddict_keys(step.view)
         unknown = sorted(view.members.keys() - places.keys())
         if len(unknown) != 0:
             msg = (
@@ -125,6 +116,13 @@ def plan(shape: type, read: type[R], steps: Sequence[Step]) -> Plan[R]:
                 "nor given by a product written before it"
             )
             raise TypeError(msg)
+        for key, (annotation, _) in view.members.items():
+            has = (given if key in given else members)[key][0]
+            if _plain(annotation) != _plain(has):
+                msg = (
+                    f"{name} reads {key!r} as {_plain(annotation)!r}; it is read as {_plain(has)!r}"
+                )
+                raise TypeError(msg)
         place = max(places[key] for key in view.members)
         if isinstance(step, Product):
             if step.gives in places:
@@ -132,14 +130,6 @@ def plan(shape: type, read: type[R], steps: Sequence[Step]) -> Plan[R]:
                 raise TypeError(msg)
             places[step.gives] = place
         placed.append((place, step, view.required))
-    given = declaring | (places.keys() - members.keys())
-    declared = frozenset(typeddict_keys(read).members)
-    if declared != given:
-        msg = (
-            f"{read.__name__} declares {sorted(declared)!r}; the members of "
-            f"{shape.__name__} that hold declarations and the products are {sorted(given)!r}"
-        )
-        raise TypeError(msg)
     ordered: list[tuple[str | Step, frozenset[str]]] = []
     for index, key in enumerate(members):
         if key in declaring:

@@ -269,10 +269,10 @@ def _fill_value(read: _FillValueOfDtype) -> Problems:
 
 
 ARRAY_STEPS_V2: Final[tuple[Step, ...]] = (
-    Check(_chunks),
-    Check(_fill_value),
+    Check(_ChunksOverShape, _chunks),
+    Check(_FillValueOfDtype, _fill_value),
 )
-"""What the members of a v2 array document depend on: each check of one member against others. What a step reads is the keys of the TypedDict its function takes."""
+"""What the members of a v2 array document depend on: each check of one member against others. What a step reads is the keys of its view."""
 
 ARRAY_PLAN_V2: Final = plan(ZarrV2ArrayMetadataJSON, ArrayReadV2, ARRAY_STEPS_V2)
 """How the members of a v2 array document are read: `ARRAY_STEPS_V2`, each where `plan` places it."""

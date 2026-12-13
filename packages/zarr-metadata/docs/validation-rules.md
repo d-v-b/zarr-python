@@ -213,8 +213,12 @@ are the package's own choice. Each entry says which.
 **A reader walks at most 256 levels of nesting.**
 
 - This limit is the package's own choice. Neither spec limits nesting.
-- A value nested deeper is an `invalid_value` problem at the first level
-  past the limit, wherever it is.
+- A value nested deeper is a problem. Where a member may hold any JSON
+  value, such as a fill value or an attribute, it is an
+  `invalid_value` at the first level past the limit. Where the member's
+  type already rules the value out, such as a list inside a `shape`, it
+  is the `invalid_type` any other value of the wrong type gets, at the
+  member or its element.
 - Measured on Python 3.11 and 3.14, reading a document at the limit uses
   up to two stack frames per level, about 515 in all. `copy.deepcopy` of
   a model uses up to three per level on Python 3.11, about 770 in all,
