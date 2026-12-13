@@ -583,6 +583,8 @@ def test_error_typed_document_holds_no_document_when_a_declaration_is_not_one(
     assert len(read_array_metadata_v3(_array(**member)).problems) == 1
 
 
+TRANSPOSE_ONE = {"name": "transpose", "configuration": {"order": [0]}}
+"""A transpose of one axis, as `_array()` has."""
 TRANSPOSE_TWO = {"name": "transpose", "configuration": {"order": [1, 0]}}
 """A transpose of two axes: `_array()` has one."""
 SHARD_OF_TWO = {
@@ -601,10 +603,10 @@ SHARD_OUT_OF_ORDER = {
     "configuration": {
         "chunk_shape": [2],
         "codecs": [{"name": "gzip", "configuration": {"level": 1}}, "bytes"],
-        "index_codecs": ["bytes"],
+        "index_codecs": [{"name": "bytes", "configuration": {"endian": "little"}}],
     },
 }
-"""A shard whose inner codecs are out of order."""
+"""A shard whose inner codecs are out of order, and nothing else is wrong with."""
 
 
 def _piped(reading: ZarrV3ArrayMetadataReading) -> bool:
@@ -770,9 +772,10 @@ GRID_OF_TWO = (("chunk_grid", "configuration", "chunk_shape"), "invalid_value")
             False,
         ),
         # A codec that the scope refuses keeps its definition's kind, so
-        # it still has a place in the order.
+        # it still has a place in the order: without the `gzip`, these
+        # codecs are in order.
         (
-            _array(codecs=["bytes", GZIP_99, "bytes"]),
+            _array(codecs=[TRANSPOSE_ONE, GZIP_99, "bytes"]),
             [
                 (("codecs", 1, "configuration", "level"), "invalid_value"),
                 (("codecs", 2), "invalid_value"),

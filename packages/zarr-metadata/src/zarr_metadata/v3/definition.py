@@ -92,9 +92,9 @@ codec with that chunk. A codec
 that contains its own pipelines declares what each one receives with
 `pipelines`, keyed by the configuration member that holds each
 pipeline. For example, a shard's inner codecs receive its inner chunks,
-and its index codecs receive the shard index. Each pipeline is read
-then, its order checked with it, and its stages are stored as the
-codec's `Stage.inner`.
+and its index codecs receive the shard index. Each pipeline of a codec
+the scope accepts is read then, its order checked with it, and its
+stages are stored as the codec's `Stage.inner`.
 Two spellings of a codec can mean the same thing for one chunk and not
 for another, which `canonical` cannot tell, since it receives the
 configuration alone. Such a codec declares its simplest spelling for a

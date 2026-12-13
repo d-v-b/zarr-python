@@ -107,7 +107,7 @@ def not_a_declaration(member: str, value: object) -> Fault:
 
 
 def flawed(member: str, value: object) -> Fault:
-    """A member that holds a declaration with a problem of its own that leaves it something to compare: a check that reads the member still runs, and still finds what it finds. A codec the context refuses is one, since it keeps the kind of its definition, and so its place in the order."""
+    """A member that holds a declaration with a problem of its own that takes nothing from what a check compares: a check that reads the member still runs, and finds what it would without that problem."""
     return Fault(member, value, "read", unread=False)
 
 
