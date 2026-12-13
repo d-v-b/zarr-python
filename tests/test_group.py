@@ -2532,6 +2532,7 @@ async def test_create_rooted_hierarchy_invalid(impl: Literal["async", "sync"]) -
     Ensure _create_rooted_hierarchy will raise a ValueError if the input does not contain
     a root node.
     """
+    store = MemoryStore()
     zarr_format = 3
     nodes = {
         "a": GroupMetadata(zarr_format=zarr_format),

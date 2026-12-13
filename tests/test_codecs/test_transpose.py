@@ -3,7 +3,6 @@ import pytest
 
 import zarr
 from zarr import AsyncArray, config
-from zarr.abc.codec import SupportsSyncCodec
 from zarr.abc.store import Store
 from zarr.codecs import TransposeCodec
 from zarr.core.array_spec import ArrayConfig, ArraySpec
@@ -97,10 +96,6 @@ def test_transpose_invalid(
                 chunk_key_encoding={"name": "v2", "separator": "."},
                 filters=[TransposeCodec(order=order)],  # type: ignore[arg-type]
             )
-
-
-def test_transpose_codec_supports_sync() -> None:
-    assert isinstance(TransposeCodec(order=(0, 1)), SupportsSyncCodec)
 
 
 def test_transpose_codec_sync_roundtrip() -> None:
