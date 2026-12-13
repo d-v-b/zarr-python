@@ -114,6 +114,11 @@ literal domain, as a TensorStore view does: `source[10:20]` has domain
 `[10, 20)`, and a further `[2:5]` on it has domain `[12, 15)`. A domain or
 transform key addresses those literal coordinates directly.
 
+A boolean mask holds no coordinates, so `LazyArray` and `IndexTransform` read it
+the same way, through `.oindex` and `.vindex`: it has the shape of the dimensions
+it covers, and each entry stands for the cell at the same position. On the domain
+`[2, 6)`, the mask `[False, False, True, True]` selects coordinates 4 and 5.
+
 ### The key's type picks the frame {#the-keys-type-picks-the-frame}
 
 **The type of a key decides whether it is relative or absolute.** This is the

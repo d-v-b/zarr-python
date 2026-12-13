@@ -103,7 +103,7 @@ PATTERN_CASES: tuple[PatternCase, ...] = (
         "category": "box",
     },
     {
-        # image[mask] — a mask is its nonzero coordinates: two correlated
+        # image[mask] — a mask is its nonzero positions: two correlated
         # ArrayMaps over one flat result axis, row i paired with column i.
         "name": "boolean-mask",
         "mode": "vindex",
