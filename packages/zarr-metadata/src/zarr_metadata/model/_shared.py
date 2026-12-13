@@ -17,6 +17,7 @@ from zarr_metadata._json import (
     non_string_key,
     outside_of,
     refine_json,
+    value_at,
     with_input,
     within,
 )
@@ -28,6 +29,7 @@ from zarr_metadata.definition._definition import (
     canonical_of,
     held,
     is_declaration,
+    must_understand_as_written,
 )
 from zarr_metadata.definition._scope import Conflict, claim_key
 from zarr_metadata.v3._definition import ExtraFieldDefinition
@@ -240,9 +242,9 @@ def canonical_members(
 
 
 def ignored_declarations_of(
-    declarations: Iterable[tuple[Loc, ResolvedDeclaration[Any]]],
+    declarations: Iterable[tuple[Loc, ResolvedDeclaration[Any]]], document: object = UNSET
 ) -> tuple[Loc, ...]:
-    """The location of each of `declarations` (a reading's declarations, at every depth) that a reader that understands the scope, and nothing else, ignores. They are in the order of `declarations`.
+    """The location of each of `declarations` (a reading's declarations, at every depth) that a reader that understands the scope, and nothing else, ignores. They are in the order of `declarations`. `document` is the document they were read from, when the caller has it.
 
     A reader may ignore a declaration that says `"must_understand": false`:
     a codec, a storage transformer or an extra field. It ignores one that
@@ -253,9 +255,16 @@ def ignored_declarations_of(
     Ignoring it is always open to the reader, and what its absence means
     is up to whatever holds it. Each is ignored whole, with every
     declaration it holds.
+
+    A declaration that is not JSON holds no `json`, so it cannot say
+    whether a reader may ignore it. `document` says it for such a
+    declaration, at the declaration's location. Without `document`, a
+    reader must understand it. A model holds no such declaration.
     """
     found = list(declarations)
-    ignorable = {loc for loc, declaration in found if not declaration.must_understand}
+    ignorable = {
+        loc for loc, declaration in found if not _must_be_understood(declaration, loc, document)
+    }
     if len(ignorable) == 0:
         return ()
     ignored: set[Loc] = set()
@@ -273,17 +282,24 @@ def ignored_declarations_of(
     return tuple(loc for loc, _ in found if loc in ignored)
 
 
+def _must_be_understood(declaration: ResolvedDeclaration[Any], loc: Loc, document: object) -> bool:
+    """Whether a reader must understand `declaration`, read at `loc` in `document`. The declaration says so, except one that is not JSON, for which `document` says so when it is given."""
+    if declaration.json is UNSET and document is not UNSET:
+        return must_understand_as_written(declaration.read_as, value_at(document, loc))
+    return declaration.must_understand
+
+
 def unclaimed_declarations_of(
-    declarations: Iterable[tuple[Loc, ResolvedDeclaration[Any]]],
+    declarations: Iterable[tuple[Loc, ResolvedDeclaration[Any]]], document: object = UNSET
 ) -> dict[Loc, UnclaimedDeclaration]:
-    """Each of `declarations` (a reading's declarations, at every depth) that nothing in scope claims and that a reader must understand, by its location.
+    """Each of `declarations` (a reading's declarations, at every depth) that nothing in scope claims and that a reader must understand, by its location. `document` is the document they were read from, when the caller has it.
 
     A declaration a reader ignores, as `ignored_declarations_of` lists
     them, is not one it must understand, and neither is a declaration
     inside one. So neither is listed.
     """
     found = list(declarations)
-    ignored = frozenset(ignored_declarations_of(found))
+    ignored = frozenset(ignored_declarations_of(found, document))
     return {
         loc: declaration
         for loc, declaration in found

@@ -819,19 +819,24 @@ def read_openable_node_metadata_v3(
     each one `context` does not claim, the one that most closely holds a
     declaration it must understand and `context` does not claim, and each
     one that is not an item of a list, as a top-level member is not. None of them is
-    reported, and neither is a declaration inside one.
+    reported, and neither is a declaration inside one. Whether one that
+    is not JSON says it is read from `value`, where `value` writes it.
 
     The codecs and storage transformers that are left must still be ones
     the reader can use. So the document is read a second time without
     each ignored declaration that is an item of a list, as a codec in
     `codecs` is. An item inside another ignored declaration stays in it.
     Each problem only the second reading has is reported, at its location
-    in `value`, after the others. Its message ends with the names of the
-    declarations that were left out, and its `input` is what `value` has
-    at that location, or `UNSET`. An array whose only array -> bytes codec is ignored
-    has such a problem. A problem inside a list item that itself may be
-    ignored is reported too, though a reader could go on to ignore that
-    item.
+    in `value`, after the others. Its message names the declarations
+    that were left out, as in `..., with 'acme.x' ignored`, and its
+    `input` is what `value` has at that location, or `UNSET`. An array
+    whose only array -> bytes codec is ignored has such a problem. A
+    problem inside a list item that itself may be ignored is reported
+    too, though a reader could go on to ignore that item. The second
+    reading follows the rules of the first: when a member of `value` is
+    missing or has the wrong type, neither reading compares its members
+    or reads its codecs as a pipeline, so such a problem of the codecs
+    that are left is reported only once that member is fixed.
 
     The reading has no model when it has a problem. The documents a
     group's `consolidated_metadata` lists are not read, as
@@ -849,9 +854,9 @@ def read_openable_node_metadata_v3(
             "which a reader must understand to open the node",
             "unclaimed_declaration",
         )
-        for loc, declaration in unclaimed_declarations_of(declarations.items()).items()
+        for loc, declaration in unclaimed_declarations_of(declarations.items(), value).items()
     ]
-    ignored = frozenset(ignored_declarations_of(declarations.items()))
+    ignored = frozenset(ignored_declarations_of(declarations.items(), value))
     # An item inside an ignored declaration goes or stays with it.
     left_out = {
         loc: declarations[loc]
@@ -872,7 +877,7 @@ def _problems_of_what_is_left(
     left_out: Mapping[Loc, ResolvedDeclaration[Any]],
     context: ZarrV3Context | None,
 ) -> list[ValidationProblem]:
-    """Each problem of `value` read in `context` without the items at `left_out`, the declarations a reader ignores, that `reading`, the reading of `value` whole, does not have. Each is at its location in `value`, and its message ends with the names of the declarations that were left out."""
+    """Each problem of `value` read in `context` without the items at `left_out`, the declarations a reader ignores, that `reading`, the reading of `value` whole, does not have. Each is at its location in `value`, and its message names the declarations that were left out, as in `..., with 'acme.x' ignored`."""
     known = {(problem.loc, problem.message, problem.kind) for problem in reading.problems}
     names = ", ".join(repr(declaration.name) for declaration in left_out.values())
     shifts = shifts_of(left_out)

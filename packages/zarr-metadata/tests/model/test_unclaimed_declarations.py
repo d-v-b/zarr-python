@@ -527,7 +527,7 @@ def _shard_of(*codecs: object) -> dict[str, Any]:
 def test_error_read_openable_node_metadata_v3_reports_what_is_left_that_a_reader_cannot_use(
     document: dict[str, Any], found: list[tuple[tuple[str | int, ...], str, str]]
 ) -> None:
-    """A reader that understands the scope ignores a codec it may ignore and does not understand, and one it may ignore that holds a codec it must understand and does not. The codecs that are left must be ones it can use, so each problem they have is reported, where the document writes it, and the reading has no model. `read_node_metadata_v3` reads the same document without a problem, since a reader that understands more may be able to use it."""
+    """A reader that understands the scope ignores a codec it may ignore and does not understand, and one it may ignore that holds a codec it must understand and does not. The codecs that are left must be ones it can use, so each problem they have is reported, where the document writes it, and the reading has no model. `read_node_metadata_v3` does not report these problems for the same document, since a reader that understands more may be able to use it."""
     plain = read_node_metadata_v3(document, context=CORE_CONTEXT)
     reading = read_openable_node_metadata_v3(document, context=CORE_CONTEXT)
     assert reading.problems[: len(plain.problems)] == plain.problems
@@ -576,6 +576,90 @@ def test_the_declarations_a_reader_ignores_and_the_ones_it_must_understand(
     found = list(declarations_of(resolved))
     assert list(ignored_declarations_of(found)) == ignored
     assert list(unclaimed_declarations_of(found)) == unclaimed
+
+
+NOT_JSON = b"x"
+"""A value no JSON document holds. A declaration that holds one is refused, and has no `json`."""
+
+
+def _nested(depth: int) -> object:
+    """The number 1 inside `depth` arrays, each the only element of the next."""
+    value: object = 1
+    for _ in range(depth):
+        value = [value]
+    return value
+
+
+TOO_DEEP = _nested(300)
+"""A JSON value nested deeper than a reader walks. A declaration that holds one has no `json` either."""
+UNCLAIMED_IN_SHARD = ("codecs", 0, "configuration", "codecs", 1)
+"""Where `SHARD`, as the first codec, holds `zstd`, which `CORE_CONTEXT` does not claim."""
+
+
+def _holding(document: dict[str, Any], at: tuple[str | int, ...], value: object) -> dict[str, Any]:
+    """`document` with `value` as the `junk` member of the declaration at `at`, a top-level member or its first item."""
+    member = document[str(at[0])]
+    spoiled = {**(member if len(at) == 1 else member[0]), "junk": value}
+    return {**document, str(at[0]): spoiled if len(at) == 1 else (spoiled, *member[1:])}
+
+
+@pytest.mark.parametrize("unread", [NOT_JSON, TOO_DEEP], ids=["not-json", "too-deep"])
+@pytest.mark.parametrize(
+    ("document", "at", "context", "found"),
+    [
+        (
+            {**GROUP, "acme.mirror": {**IGNORED, "codec": {"name": "acme.zip"}}},
+            ("acme.mirror",),
+            GROUP_MIRRORING,
+            [],
+        ),
+        (
+            {**ARRAY, "acme.mirror": {**IGNORED, "codec": {"name": "acme.zip"}}},
+            ("acme.mirror",),
+            MIRRORING,
+            [],
+        ),
+        (
+            {**ARRAY, "codecs": (IGNORABLE_SHARD,)},
+            ("codecs", 0),
+            CORE_CONTEXT,
+            [(("codecs",), "invalid_value", f"{NO_CODECS}, with 'sharding_indexed' ignored")],
+        ),
+        (
+            {**ARRAY, "codecs": (SHARD,)},
+            ("codecs", 0),
+            CORE_CONTEXT,
+            [(UNCLAIMED_IN_SHARD, "unclaimed_declaration", f"{NOTHING_CLAIMS} 'zstd', {TO_OPEN}")],
+        ),
+    ],
+    ids=[
+        "an-ignorable-group-member",
+        "an-ignorable-array-member",
+        "an-ignorable-shard",
+        "a-shard-a-reader-must-understand",
+    ],
+)
+def test_error_read_openable_node_metadata_v3_asks_the_document_about_a_declaration_that_is_not_json(
+    document: dict[str, Any],
+    at: tuple[str | int, ...],
+    context: ZarrV3Context,
+    found: list[tuple[tuple[str | int, ...], str, str]],
+    unread: object,
+) -> None:
+    """A declaration that holds a value a reader cannot read as JSON is refused and holds no `json`, so it cannot say whether a reader may ignore it. The document says it. So a codec nothing claims inside a member or a shard that says `"must_understand": false` is not one a reader must understand, as it is not when the value is left out, and the shard is ignored like any other. Inside a shard that does not say it, the codec is reported."""
+    whole = read_openable_node_metadata_v3(document, context=context)
+    assert [(problem.loc, problem.kind, problem.message) for problem in whole.problems] == found
+    spoiled = _holding(document, at, unread)
+    plain = read_node_metadata_v3(spoiled, context=context)
+    assert len(plain.problems) != 0
+    assert dict(plain.declarations())[at].json is UNSET
+    reading = read_openable_node_metadata_v3(spoiled, context=context)
+    assert reading.problems[: len(plain.problems)] == plain.problems
+    assert [
+        (problem.loc, problem.kind, problem.message)
+        for problem in reading.problems[len(plain.problems) :]
+    ] == found
+    assert reading.metadata is None
 
 
 class _PipeConfiguration(TypedDict, closed=True):

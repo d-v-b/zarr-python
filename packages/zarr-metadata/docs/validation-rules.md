@@ -225,7 +225,13 @@ A data type, a chunk grid and a chunk key encoding may not.**
   understand and the context does not claim. A codec the context claims
   is not ignored otherwise. Nothing is taken from inside a declaration
   that is itself ignored. Each problem only that reading has is reported.
-  Its message ends with the names of what was left out.
+  Its message names what was left out, as in `..., with 'acme.x' ignored`.
+  The second reading follows the rules of the first. So it does not
+  compare the members of a document in which a member is missing or has
+  the wrong type, or read its codecs as a pipeline
+  ([Checks across the document](#checks-across-the-document)). Such a
+  problem of the codecs that are left shows only once that member is
+  fixed.
 - On an unknown top-level member, the same member lets a reader skip
   that member.
 

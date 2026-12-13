@@ -608,7 +608,12 @@ class ExtraFieldDefinition(Definition[C]):
     def _must_understand(cls, json: JSONValue | UNSET) -> bool:
         # An extra field has no envelope: the member's value says it.
         configuration = cls._named_configuration(json)[1]
-        return configuration is None or configuration.get("must_understand") is not False
+        return configuration is None or cls._must_understand_written(configuration)
+
+    @classmethod
+    def _must_understand_written(cls, written: object) -> bool:
+        # A document writes the member's value at the member's location.
+        return not (is_object(written) and written.get("must_understand") is False)
 
     @classmethod
     def _refined(

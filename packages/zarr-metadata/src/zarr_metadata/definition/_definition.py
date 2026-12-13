@@ -360,8 +360,13 @@ class Definition(Generic[C]):
     @classmethod
     def _must_understand(cls, json: JSONValue | UNSET) -> bool:
         """Whether a reader must understand `json`, a declaration of this kind as written. False when the envelope of the kind may say `"must_understand": false` and does. A kind without an envelope, as an extra field is, overrides this."""
+        return cls._must_understand_written(json)
+
+    @classmethod
+    def _must_understand_written(cls, written: object) -> bool:
+        """Whether a reader must understand a declaration of this kind that a document writes as `written`: the value at the declaration's location, which need not be JSON. False when the kind may say `"must_understand": false` there and `written` does."""
         return not (
-            cls._may_be_ignored and is_object(json) and json.get("must_understand") is False
+            cls._may_be_ignored and is_object(written) and written.get("must_understand") is False
         )
 
     @classmethod
@@ -1627,6 +1632,18 @@ Nested: TypeAlias = Mapping[Loc, ResolvedDeclaration[Any]]
 def is_declaration(value: object) -> TypeGuard[ResolvedDeclaration[Any]]:
     """Whether `value` is a declaration that a scope read: `AcceptedDeclaration`, `UnclaimedDeclaration` or `RefusedDeclaration`."""
     return isinstance(value, _DECLARATIONS)
+
+
+def must_understand_as_written(kind: type[Definition[Any]], written: object) -> bool:
+    """Whether a reader must understand a declaration of `kind` that a document writes as `written`, the value at the declaration's location.
+
+    A declaration answers this itself, as `must_understand`, from its
+    `json`. One that is not JSON holds no `json` and answers True. A
+    reader that has the document asks this instead, so that a declaration
+    that says `"must_understand": false` beside a value that is not JSON
+    is still one a reader may ignore.
+    """
+    return kind._must_understand_written(written)
 
 
 def held(
