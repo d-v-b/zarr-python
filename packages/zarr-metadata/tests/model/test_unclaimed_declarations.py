@@ -663,6 +663,12 @@ def _must_understand(
             [],
         ),
         (
+            {**ARRAY, "fill_value": "x", "storage_transformers": ({**WRAP, **IGNORED},)},
+            ("storage_transformers", 0),
+            WRAPPING,
+            [],
+        ),
+        (
             {**GROUP, "acme.mirror": MIRROR},
             ("acme.mirror",),
             GROUP_MIRRORING,
@@ -693,6 +699,7 @@ def _must_understand(
         "an-ignorable-shard",
         "an-ignorable-shard-beside-a-fill-value-of-the-wrong-type",
         "an-ignorable-storage-transformer",
+        "an-ignorable-storage-transformer-beside-a-fill-value-of-the-wrong-type",
         "a-group-member-a-reader-must-understand",
         "a-group-member-whose-must-understand-is-zero",
         "a-shard-a-reader-must-understand",
@@ -820,14 +827,14 @@ UNREAD_SHARD = {**IGNORABLE_SHARD, "junk": NOT_JSON}
                         "configuration": {
                             **SHARD["configuration"],
                             "codecs": (ACME_X,),
-                            "index_codecs": ("bytes", ZSTD),
+                            "index_codecs": (*SHARD["configuration"]["index_codecs"], ZSTD),
                         },
                     },
                 ),
             },
             [],
         ),
-        ({**ARRAY, "fill_value": "x", "acme.pipe": {"codecs": (UNREAD_SHARD,)}}, []),
+        ({**ARRAY, "acme.pipe": {"codecs": (UNREAD_SHARD,)}}, []),
         (
             {
                 **INT16,

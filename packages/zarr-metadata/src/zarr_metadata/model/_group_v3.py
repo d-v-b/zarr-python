@@ -862,8 +862,9 @@ def read_openable_node_metadata_v3(
     # An item inside an ignored declaration goes or stays with it. One that
     # is not JSON stays. The first reading stops at it: it does not run
     # the rules of what holds it, or, when a member of the document holds
-    # it directly, compare the members. A second reading without it would
-    # go on, and report as new what has nothing to do with ignoring it.
+    # it directly, compare the members. A second reading without it can
+    # go on, and then reports as new what has nothing to do with ignoring
+    # it.
     left_out = {
         loc: declaration
         for loc, declaration in declarations.items()
