@@ -22,7 +22,9 @@ from zarr.core.buffer import default_buffer_prototype
 from zarr.core.chunk_grids import ChunkGrid
 from zarr.core.common import ceildiv_int, product
 from zarr.core.indexing import (
+    BasicIndexer,
     BasicSelection,
+    BlockIndexer,
     CoordinateIndexer,
     CoordinateSelection,
     IntArrayDimIndexer,
@@ -42,6 +44,7 @@ from zarr.core.indexing import (
 from zarr.core.sync import sync
 from zarr.registry import get_ndbuffer_class
 from zarr.storage import MemoryStore, StorePath
+from zarr.testing.strategies import basic_indices, block_indices
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
@@ -2906,3 +2909,72 @@ def test_sparse_indexer_projection_reconstructs_coordinates(
         assert_array_equal(reconstructed, coords)
         assert_array_equal(covered, np.ones_like(coords))
         assert len(indexer.chunk_run_ends) == len(expected_chunks)
+
+
+@st.composite
+def runtime_chunk_grids(draw: st.DrawFn, *, min_extent: int) -> ChunkGrid:
+    """A 0- to 3-D chunk grid whose dimensions are each regular or rectilinear."""
+    shape = tuple(draw(st.lists(st.integers(min_extent, 12), max_size=3)))
+    chunk_sizes: list[int | list[int]] = []
+    for extent in shape:
+        if draw(st.booleans()):
+            chunk_sizes.append(draw(st.integers(1, 5)))
+        else:
+            edges = draw(st.lists(st.integers(1, 5), min_size=1, max_size=6))
+            if sum(edges) < extent:
+                edges.append(extent - sum(edges))
+            chunk_sizes.append(edges)
+    return ChunkGrid.from_sizes(shape, chunk_sizes)
+
+
+@pytest.mark.parametrize("indexer_cls", [BasicIndexer, BlockIndexer])
+@given(data=st.data())
+def test_basic_and_block_projections_rebuild_selection(
+    indexer_cls: type[BasicIndexer | BlockIndexer], data: st.DataObject
+) -> None:
+    """Applying each `ChunkProjection` to its chunk rebuilds the selection exactly once.
+
+    Every projection selects at least one element and matches the shape of its output
+    region, chunks are visited in C order, and a chunk is flagged complete exactly when
+    every dimension selects all of its data with an integer or a unit-step slice.
+    """
+    # `block_indices` needs at least one chunk per dimension, so only `BasicIndexer`
+    # sees zero-length dimensions.
+    grid = data.draw(runtime_chunk_grids(min_extent=1 if indexer_cls is BlockIndexer else 0))
+    dims = grid.dimensions
+    shape = tuple(d.extent for d in dims)
+    source = np.arange(product(shape)).reshape(shape)
+    indexer: BasicIndexer | BlockIndexer
+    if indexer_cls is BasicIndexer:
+        selection = data.draw(basic_indices(shape=shape))
+        indexer = BasicIndexer(selection, shape, grid)
+        expected = source[selection]
+    else:
+        block_selection, array_selection = data.draw(block_indices(chunk_sizes=grid.chunk_sizes))
+        indexer = BlockIndexer(block_selection, shape, grid)
+        expected = source[array_selection]
+
+    out = np.full(indexer.shape, -1)
+    hits = np.zeros(indexer.shape, dtype=int)
+    visited = []
+    for projection in indexer:
+        visited.append(projection.chunk_coords)
+        region = tuple(
+            slice(d.chunk_offset(i), d.chunk_offset(i) + d.data_size(i))
+            for d, i in zip(dims, projection.chunk_coords, strict=True)
+        )
+        chunk = source[region]
+        selected = chunk[projection.chunk_selection]
+        assert selected.size > 0
+        assert np.shape(selected) == out[projection.out_selection].shape
+        out[projection.out_selection] = selected
+        hits[projection.out_selection] += 1
+        complete = all(
+            np.array_equal(np.atleast_1d(np.arange(n)[sel]), np.arange(n))
+            and not (isinstance(sel, slice) and sel.step != 1)
+            for n, sel in zip(chunk.shape, projection.chunk_selection, strict=True)
+        )
+        assert projection.is_complete_chunk == complete
+    assert visited == sorted(set(visited))
+    assert_array_equal(out, expected, strict=True)
+    assert (hits == 1).all()
