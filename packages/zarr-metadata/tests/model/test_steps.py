@@ -171,7 +171,7 @@ LABEL = Check(_LabelOverWidth, _label)
 def _names(planned: Plan[Any]) -> list[str]:
     """Each step of `planned`, in order, by a name: a member that holds declarations by its key, a product by what it gives, and a check by its rule."""
     names: list[str] = []
-    for step, _ in planned.steps:
+    for step, _, _ in planned.steps:
         if isinstance(step, str):
             names.append(step)
         elif isinstance(step, Product):
@@ -269,7 +269,7 @@ def test_read_members_runs_each_step_once_what_it_reads_was_read(
 
 
 def test_a_step_runs_without_a_member_its_view_does_not_require() -> None:
-    """A key that a step's view marks `NotRequired` is read when it is there, and does not stop the step when it is not: the step runs either way, and sees whether the member is there."""
+    """A key that a step's view marks `NotRequired` is read when it is there, and does not stop the step when the document does not have it: the step runs either way, and sees whether the member is there."""
     planned = plan(_Box, _Nothing, (Check(_LabelMaybe, _width_under_label),))
     without = typed_document({"width": 0, "height": 1, "depth": 1}, _Box)
     with_label = typed_document({"width": 0, "height": 1, "depth": 1, "label": "a"}, _Box)
@@ -329,18 +329,74 @@ def _size_under_codec_maybe(read: _CodecMaybe) -> Problems:
         ({"size": 1, "codec": "bytes"}, []),
         ({"size": 1, "codec": "acme.codec"}, ["unsized"]),
         ({"size": 1}, ["no codec"]),
-        ({"size": 1, "codec": {"configuration": {}}}, ["no codec"]),
     ],
-    ids=["a-codec-in-scope", "a-codec-nothing-claims", "no-codec", "a-codec-that-is-not-one"],
+    ids=["a-codec-in-scope", "a-codec-nothing-claims", "no-codec"],
 )
 def test_a_step_reads_a_declaration_its_view_does_not_require_once_the_scope_read_it(
     doc: dict[object, object], expected: list[str]
 ) -> None:
-    """A step whose view names a declaration without requiring it still runs after the scope read that member, and reads it as the scope read it, never as the document wrote it. It runs without the member when the member is missing or is not a declaration."""
+    """A step whose view names a declaration without requiring it still runs after the scope read that member, and reads it as the scope read it, never as the document wrote it. It runs without the member when the document does not have it."""
     planned = plan(_Coded, _CodedRead, (Check(_CodecMaybe, _size_under_codec_maybe),))
     assert _names(planned) == ["codec", "_size_under_codec_maybe"]
     _, found = read_members(typed_document(doc, _Coded), planned, CORE_CONTEXT)
     assert [problem.message for problem in found if problem.loc == ("size",)] == expected
+
+
+class _AreaMaybe(TypedDict):
+    depth: int
+    area: NotRequired[int]
+
+
+def _depth_under_area_maybe(read: _AreaMaybe) -> Problems:
+    return _problem("depth", "no area") if "area" not in read else ()
+
+
+@pytest.mark.parametrize(
+    ("shape", "read", "steps", "doc", "wrong"),
+    [
+        (
+            _Box,
+            _Nothing,
+            (Check(_LabelMaybe, _width_under_label),),
+            {"width": 0, "height": 1, "depth": 1, "label": 5},
+            "label",
+        ),
+        (
+            _Coded,
+            _CodedRead,
+            (Check(_CodecMaybe, _size_under_codec_maybe),),
+            {"size": 1, "codec": 5},
+            "codec",
+        ),
+        (
+            _Coded,
+            _CodedRead,
+            (Check(_CodecMaybe, _size_under_codec_maybe),),
+            {"size": 1, "codec": {"configuration": {}}},
+            "codec",
+        ),
+        (
+            _Box,
+            _Area,
+            (AREA, Check(_AreaMaybe, _depth_under_area_maybe)),
+            {"width": 1, "height": "tall", "depth": 1},
+            "height",
+        ),
+    ],
+    ids=[
+        "a-member-that-has-not-its-type",
+        "a-declaration-that-has-not-its-type",
+        "a-declaration-that-is-not-one",
+        "a-product-that-was-not-given",
+    ],
+)
+def test_error_a_step_does_not_run_when_a_name_its_view_does_not_require_could_not_be_read(
+    shape: type, read: type, steps: tuple[Step, ...], doc: dict[object, object], wrong: str
+) -> None:
+    """A document that writes a member wrongly does not mean what a document without it means. So a step does not read as missing a name that was written and could not be read: it does not run, and the only problems are those of the member that is wrong. Each step here reports a problem when it runs without the name."""
+    _, found = read_members(typed_document(doc, shape), plan(shape, read, steps), CORE_CONTEXT)
+    assert len(found) + len(typed_document(doc, shape).problems) != 0
+    assert {problem.loc[0] for problem in found} <= {wrong}
 
 
 class _Compressed(TypedDict):

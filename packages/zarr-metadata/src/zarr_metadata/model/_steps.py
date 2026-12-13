@@ -58,8 +58,8 @@ Step: TypeAlias = "Check[Any] | Product[Any]"
 class Plan(Generic[R]):
     """The steps that read the members of a document of one TypedDict, in the order they run. `R` is the TypedDict of what they give: each member that holds a declaration, as a scope read it, and each product, by its name."""
 
-    steps: tuple[tuple[str | Step, frozenset[str]], ...]
-    """Each step with the names it needs before it runs. A step that is a string is a member that holds declarations, which the scope reads."""
+    steps: tuple[tuple[str | Step, frozenset[str], frozenset[str]], ...]
+    """Each step with the names its view requires, and the names its view does not require. A step that is a string is a member that holds declarations, which the scope reads."""
 
 
 def _plain(annotation: object) -> object:
@@ -105,7 +105,7 @@ def plan(shape: type, read: type[R], steps: Sequence[Step]) -> Plan[R]:
     # Where each name is read: a member at its index in `shape`, and a
     # product where its step runs.
     places = {key: index for index, key in enumerate(members)}
-    placed: list[tuple[int, Step, frozenset[str]]] = []
+    placed: list[tuple[int, Step, frozenset[str], frozenset[str]]] = []
     for step in steps:
         name = step.view.__name__
         view = typeddict_keys(step.view)
@@ -129,12 +129,15 @@ def plan(shape: type, read: type[R], steps: Sequence[Step]) -> Plan[R]:
                 msg = f"{name} gives {step.gives!r}, which is a member of {shape.__name__} or already given"
                 raise TypeError(msg)
             places[step.gives] = place
-        placed.append((place, step, view.required))
-    ordered: list[tuple[str | Step, frozenset[str]]] = []
+        optional = frozenset(view.members.keys() - view.required)
+        placed.append((place, step, view.required, optional))
+    ordered: list[tuple[str | Step, frozenset[str], frozenset[str]]] = []
     for index, key in enumerate(members):
         if key in declaring:
-            ordered.append((key, frozenset({key})))
-        ordered.extend((step, needs) for place, step, needs in placed if place == index)
+            ordered.append((key, frozenset({key}), frozenset()))
+        ordered.extend(
+            (step, needs, optional) for place, step, needs, optional in placed if place == index
+        )
     return Plan[R](tuple(ordered))
 
 
@@ -143,9 +146,13 @@ def read_members(
 ) -> tuple[R, list[ValidationProblem]]:
     """Read the members of `typed` (a document at `at`, as `typed_document` typed it) in `context`, by the steps of `plan`. Return what the steps gave, and every problem, located in the document.
 
-    A step runs when everything it needs was read: each member has no
-    problem of its type, each declaration it holds is one
-    (`read_member`), and each product was given. So a member that is
+    A step runs when everything its view requires was read: each member
+    has no problem of its type, each declaration it holds is one
+    (`read_member`), and each product was given. A name its view does
+    not require stops it in the same way, with one exception: a member
+    the document does not have, which the step then reads as missing.
+    A document that writes a member wrongly does not mean what a
+    document without it means. So a member that is
     missing, or is not what its annotation says, is reported on its own,
     and never blamed on, or for, another member; and a problem in one
     member does not hide a problem between two others. A declaration
@@ -159,8 +166,12 @@ def read_members(
     values: dict[str, object] = dict(typed.members)
     given: dict[str, object] = {}
     problems: list[ValidationProblem] = []
-    for step, needs in plan.steps:
-        if not needs <= values.keys():
+    # Each name that was written, or would have been given, and was not read.
+    unread = set(typed.mistyped)
+    for step, needs, optional in plan.steps:
+        if not (needs <= values.keys() and unread.isdisjoint(optional)):
+            if isinstance(step, Product):
+                unread.add(step.gives)
             continue
         if isinstance(step, str):
             given[step], found, sound = read_member(typed, step, context, at)
@@ -170,6 +181,7 @@ def read_members(
                 # A declaration that is not one is read for the reading,
                 # and no step compares it with another member.
                 del values[step]
+                unread.add(step)
         elif isinstance(step, Check):
             found = step.rule(cast("Mapping[str, object]", values))
         else:
