@@ -596,6 +596,17 @@ SHARD_OF_TWO = {
 """A shard with two inner chunk lengths, which `_array()`'s one axis does not have, and an inner transpose of one axis, which the shard's two lengths do not have."""
 
 
+SHARD_OUT_OF_ORDER = {
+    "name": "sharding_indexed",
+    "configuration": {
+        "chunk_shape": [2],
+        "codecs": [{"name": "gzip", "configuration": {"level": 1}}, "bytes"],
+        "index_codecs": ["bytes"],
+    },
+}
+"""A shard whose inner codecs are out of order."""
+
+
 def _piped(reading: ZarrV3ArrayMetadataReading) -> bool:
     """Whether the codecs of `reading` were read as a pipeline: the first codec receives a chunk."""
     return reading.pipeline[0].incoming is not None
@@ -614,6 +625,9 @@ def _piped(reading: ZarrV3ArrayMetadataReading) -> bool:
         # against the chunk lengths it writes.
         (_array(shape="x", codecs=[TRANSPOSE_TWO, "bytes"]), [(("shape",), "invalid_type")]),
         (_array(shape=[-1], codecs=[SHARD_OF_TWO]), [(("shape", 0), "invalid_value")]),
+        # A pipeline a codec holds is read from the chunk the codec
+        # receives, so its order is not checked either.
+        (_array(shape="x", codecs=[SHARD_OUT_OF_ORDER]), [(("shape",), "invalid_type")]),
         (
             _array(chunk_grid=5, codecs=[TRANSPOSE_TWO, "bytes"]),
             [(("chunk_grid",), "invalid_type")],
@@ -640,6 +654,7 @@ def _piped(reading: ZarrV3ArrayMetadataReading) -> bool:
         "a-shape-that-is-not-an-array-under-two-names",
         "a-shape-that-is-not-an-array-and-a-transpose-of-two-axes",
         "a-negative-length-and-a-shard-of-two-axes",
+        "a-shape-that-is-not-an-array-and-a-shard-with-inner-codecs-out-of-order",
         "a-grid-that-is-a-number-and-a-transpose-of-two-axes",
         "a-data-type-that-is-a-number-and-a-fill-value-of-no-type",
         "a-data-type-that-is-not-json-and-a-transpose-of-two-axes",
@@ -754,6 +769,16 @@ GRID_OF_TWO = (("chunk_grid", "configuration", "chunk_shape"), "invalid_value")
             [(("data_type",), "invalid_type"), (("codecs", 1), "invalid_value")],
             False,
         ),
+        # A codec that the scope refuses keeps its definition's kind, so
+        # it still has a place in the order.
+        (
+            _array(codecs=["bytes", GZIP_99, "bytes"]),
+            [
+                (("codecs", 1, "configuration", "level"), "invalid_value"),
+                (("codecs", 2), "invalid_value"),
+            ],
+            True,
+        ),
         # A declaration's own problem is a fact about that declaration, so
         # it is reported whatever else is wrong.
         (
@@ -781,6 +806,7 @@ GRID_OF_TWO = (("chunk_grid", "configuration", "chunk_shape"), "invalid_value")
         "a-shape-that-is-not-an-array-and-codecs-out-of-order",
         "a-grid-that-is-a-number-and-codecs-out-of-order",
         "a-data-type-that-is-not-json-and-codecs-out-of-order",
+        "a-codec-the-scope-refuses-and-codecs-out-of-order",
         "a-shape-that-is-not-an-array-beside-a-codec-with-a-problem",
     ],
 )

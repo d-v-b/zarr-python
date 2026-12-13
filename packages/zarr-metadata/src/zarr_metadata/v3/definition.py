@@ -85,15 +85,16 @@ array -> array codec declares what it passes to the next codec with
 `transition`, whatever its chunk rules found. For example, `transpose`
 permutes the axes. A reading checks the order of the codec declarations
 (array -> array codecs, one array -> bytes codec, bytes -> bytes codecs)
-once each codec was read. Once the shape, the chunk grid and the data
+once each entry is a declaration. Once the shape, the chunk grid and the data
 type were read too, it reads the codecs as a pipeline: it checks each
 codec against the chunk it receives, and records a `Stage` for each
 codec with that chunk. A codec
 that contains its own pipelines declares what each one receives with
 `pipelines`, keyed by the configuration member that holds each
 pipeline. For example, a shard's inner codecs receive its inner chunks,
-and its index codecs receive the shard index. Each pipeline is read the
-same way, and its stages are stored as the codec's `Stage.inner`.
+and its index codecs receive the shard index. Each pipeline is read
+then, its order checked with it, and its stages are stored as the
+codec's `Stage.inner`.
 Two spellings of a codec can mean the same thing for one chunk and not
 for another, which `canonical` cannot tell, since it receives the
 configuration alone. Such a codec declares its simplest spelling for a

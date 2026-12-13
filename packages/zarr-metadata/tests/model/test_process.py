@@ -89,7 +89,7 @@ class Fault:
     unread: bool
     """Whether the member was not read: it is missing, does not have its type, or should hold a declaration and does not. No check that reads it runs."""
     silent: bool = False
-    """Whether the member holds a declaration the context refused. It was read, and it says nothing about the members it is compared with: a check that reads it finds no problem."""
+    """Whether the member holds a declaration the context refused. It was read, and it says nothing about the members it is compared with: a check that compares it (`compares`) finds no problem."""
     reads: frozenset[str] = frozenset()
     """For a problem that a check between members finds: the members the check reads, this one included. Empty for a problem of the member alone."""
     compares: frozenset[str] = frozenset()
@@ -107,12 +107,12 @@ def not_a_declaration(member: str, value: object) -> Fault:
 
 
 def flawed(member: str, value: object) -> Fault:
-    """A member that holds a declaration with a problem of its own that the context reads all the same. A check that reads the member still runs."""
+    """A member that holds a declaration with a problem of its own that leaves it something to compare: a check that reads the member still runs, and still finds what it finds. A codec the context refuses is one, since it keeps the kind of its definition, and so its place in the order."""
     return Fault(member, value, "read", unread=False)
 
 
 def refused(member: str, value: object) -> Fault:
-    """A member that holds a declaration the context refuses. A check that reads the member finds nothing."""
+    """A member that holds a declaration the context refuses, which leaves a check that compares the member nothing to find."""
     return Fault(member, value, "read", unread=False, silent=True)
 
 
@@ -176,8 +176,7 @@ V3_ARRAY: Final = Kind(
         mistyped("codecs", MISSING),
         mistyped("codecs", 5),
         not_a_declaration("codecs", ["bytes", 5]),
-        not_a_declaration("codecs", [5, {"name": "gzip", "configuration": {"level": 1}}, "bytes"]),
-        refused("codecs", ["bytes", {"name": "gzip", "configuration": {"level": 99}}]),
+        flawed("codecs", ["bytes", {"name": "gzip", "configuration": {"level": 99}}]),
         # The order of the codecs, which is read from the codecs alone.
         unchecked(
             "codecs", [{"name": "gzip", "configuration": {"level": 1}}, "bytes"], ("codecs",)
@@ -554,7 +553,7 @@ def test_a_problem_of_one_member_is_reported_whatever_else_is_wrong(route: Route
 
 @pytest.mark.parametrize("route", CHECKED, ids=route_id)
 def test_a_check_runs_exactly_when_the_members_it_reads_were_read(route: Route) -> None:
-    """A check between members finds its problem when each member it reads was read, whatever is wrong with the members it does not read and whatever problem a declaration it reads has of its own. It does not run when a member it reads was not read, and finds nothing when a declaration it reads was refused."""
+    """A check between members finds its problem when each member it reads was read, whatever is wrong with the members it does not read and whatever problem a declaration it reads has of its own. It does not run when a member it reads was not read, and finds nothing when a declaration it compares was refused."""
     for faults in combinations(route):
         reported = members(route.read(faulted(route.kind, faults)))
         read = seen(route, faults)
