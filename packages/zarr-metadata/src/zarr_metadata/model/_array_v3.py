@@ -108,7 +108,7 @@ class ZarrV3ArrayMetadataReading:
     chunk_key_encoding: ResolvedDeclaration[ChunkKeyEncodingDefinition[Any]] | UNSET = UNSET
     """The chunk key encoding, as the scope read it."""
     pipeline: tuple[Stage, ...] = ()
-    """The codecs, read as a pipeline: each as the scope read it, with the chunk it receives. The first codec receives the grid's chunks, of the array's data type: the length of the chunks along each axis of the shape, and the data type as the scope read it. A first codec that is a bytes -> bytes codec is held with no chunk, as every such codec is. When the shape, the chunk grid, the data type or the codecs were not read (a member is missing or has not its type, or holds something that is not a declaration), the codecs are not read as a pipeline: each is held with no chunk (`unread_pipeline`)."""
+    """The codecs, read as a pipeline: each as the scope read it, with the chunk it receives. The first codec receives the grid's chunks, of the array's data type: the length of the chunks along each axis of the shape, and the data type as the scope read it. A first codec that is a bytes -> bytes codec is held with no chunk, as every such codec is. When the shape, the chunk grid, the data type or the codecs were not read (a member is missing or does not have its type, or holds something that is not a declaration), the codecs are not read as a pipeline: each is held with no chunk."""
     storage_transformers: tuple[ResolvedDeclaration[StorageTransformerDefinition[Any]], ...] = ()
     """The storage transformers, each as the scope read it."""
     extra_fields: Mapping[str, ResolvedDeclaration[ArrayExtraFieldDefinition[Any]]] = (
@@ -116,7 +116,7 @@ class ZarrV3ArrayMetadataReading:
     )
     """Each member the spec does not define, as the scope read it, by key: an `UnclaimedDeclaration` when no definition in scope claims the key."""
     problems: tuple[ValidationProblem, ...] = ()
-    """Every reason the read found that the document is not valid. A member is checked against another only once both were read (`read_members`), so fixing a problem here can show another."""
+    """Every reason the read found that the document is not valid. A member is checked against another only once both were read, so fixing a problem here can show another."""
     metadata: ZarrV3ArrayMetadata | None = None
     """The document's model, which holds these declarations, when there is no problem; None otherwise."""
 
@@ -318,15 +318,15 @@ def _dimension_names(read: _NamesOverShape) -> Problems:
 
 
 ARRAY_STEPS_V3: Final[tuple[Step, ...]] = (
-    Product("chunk_lengths", "chunk_grid", _chunk_lengths),
-    Check("fill_value", _fill_value),
-    Product("pipeline", "codecs", _pipeline),
-    Check("dimension_names", _dimension_names),
+    Product("chunk_lengths", _chunk_lengths),
+    Check(_fill_value),
+    Product("pipeline", _pipeline),
+    Check(_dimension_names),
 )
 """What the members of a v3 array document depend on: each check of one member against others, and each value read from them. What a step reads is the keys of the TypedDict its function takes."""
 
 ARRAY_PLAN_V3: Final = plan(ZarrV3ArrayMetadataJSON, ArrayReadV3, ARRAY_STEPS_V3)
-"""How the members of a v3 array document are read: `ARRAY_STEPS_V3`, in the order `plan` derives."""
+"""How the members of a v3 array document are read: `ARRAY_STEPS_V3`, each where `plan` places it."""
 
 
 def read_extra_fields_v3(
@@ -927,7 +927,7 @@ def read_array_metadata_v3(
     type. Each check of one member against another (the fill value
     against the data type, the chunk grid and the dimension names
     against the shape, and the codecs as a pipeline) runs once the
-    members it reads were read (`ARRAY_STEPS_V3`): each is present, has
+    members it reads were read: each is present, has
     its type, and holds a declaration where it should. A member that
     was not read is reported on its own, and the codecs are not read as
     a pipeline without the shape, the chunk grid, the data type and each

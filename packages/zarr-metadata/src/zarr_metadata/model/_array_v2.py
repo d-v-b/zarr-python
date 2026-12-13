@@ -144,7 +144,7 @@ class ZarrV2ArrayMetadataReading:
     filters: tuple[ResolvedDeclaration[ZarrV2CodecDefinition[Any]], ...] | UNSET | None = UNSET
     """The filters, each as the scope read it; None when written as `null`."""
     problems: tuple[ValidationProblem, ...] = ()
-    """Every reason the read found that the document is not valid. A member is checked against another only once both were read (`read_members`), so fixing a problem here can show another."""
+    """Every reason the read found that the document is not valid. A member is checked against another only once both were read, so fixing a problem here can show another."""
     metadata: ZarrV2ArrayMetadata | None = None
     """The document's model, which holds these declarations, when there is no problem; None otherwise."""
     at: Loc = ()
@@ -269,13 +269,13 @@ def _fill_value(read: _FillValueOfDtype) -> Problems:
 
 
 ARRAY_STEPS_V2: Final[tuple[Step, ...]] = (
-    Check("chunks", _chunks),
-    Check("fill_value", _fill_value),
+    Check(_chunks),
+    Check(_fill_value),
 )
 """What the members of a v2 array document depend on: each check of one member against others. What a step reads is the keys of the TypedDict its function takes."""
 
 ARRAY_PLAN_V2: Final = plan(ZarrV2ArrayMetadataJSON, ArrayReadV2, ARRAY_STEPS_V2)
-"""How the members of a v2 array document are read: `ARRAY_STEPS_V2`, in the order `plan` derives."""
+"""How the members of a v2 array document are read: `ARRAY_STEPS_V2`, each where `plan` places it."""
 
 
 def read_extra_fields_v2(
@@ -411,8 +411,7 @@ def read_array_metadata_v2(
     the document's model. A dtype or codec that the scope refuses is a
     problem. One that the scope does not claim is not a problem.
     `fill_value` is checked against the dtype the scope read, and
-    `chunks` against `shape`, each once the two members were read
-    (`ARRAY_STEPS_V2`).
+    `chunks` against `shape`, each once the two members were read.
     """
     context = scoped(context, CORE_V2_CONTEXT)
     reading, members = read_array_v2(value, context)
