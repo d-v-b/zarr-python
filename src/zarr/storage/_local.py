@@ -18,14 +18,14 @@ from zarr.abc.store import (
     Store,
     SuffixByteRequest,
 )
-from zarr.core.buffer import Buffer
 from zarr.core.buffer.core import default_buffer_prototype
 from zarr.core.common import AccessModeLiteral, concurrent_map
+from zarr.storage._utils import _check_buffer_value
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Iterable, Iterator
 
-    from zarr.core.buffer import BufferPrototype
+    from zarr.core.buffer import Buffer, BufferPrototype
 
 
 def _get(path: Path, prototype: BufferPrototype, byte_range: ByteRequest | None) -> Buffer:
@@ -328,11 +328,7 @@ class LocalStore(Store):
     def set_sync(self, key: str, value: Buffer) -> None:
         self._ensure_open_sync()
         self._check_writable()
-        if not isinstance(value, Buffer):
-            raise TypeError(
-                f"LocalStore.set(): `value` must be a Buffer instance. "
-                f"Got an instance of {type(value)} instead."
-            )
+        _check_buffer_value(value, store_name="LocalStore")
         path = self.root / key
         _put(path, value)
 
@@ -384,10 +380,7 @@ class LocalStore(Store):
     async def _set(self, key: str, value: Buffer, exclusive: bool = False) -> None:
         await self._ensure_open()
         self._check_writable()
-        if not isinstance(value, Buffer):
-            raise TypeError(
-                f"LocalStore.set(): `value` must be a Buffer instance. Got an instance of {type(value)} instead."
-            )
+        _check_buffer_value(value, store_name="LocalStore")
         path = self.root / key
         await asyncio.to_thread(_put, path, value, exclusive=exclusive)
 
