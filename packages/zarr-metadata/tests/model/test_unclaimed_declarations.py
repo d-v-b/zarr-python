@@ -379,7 +379,7 @@ TO_OPEN = "which a reader must understand to open the node"
 """The two parts of the message for a codec nothing claims, around its name."""
 NO_ENDIAN = "expected an endian, since each 'int16' value takes several bytes"
 NO_CODECS = "expected an array of strings or objects with at least 1 element, got []"
-"""Two messages of the array reader, for a `bytes` codec of two-byte values that says no `endian` and for a shard with no inner codec."""
+"""Two messages of the array reader, for a `bytes` codec of two-byte values that says no `endian` and for an array or a shard with no codec."""
 
 
 def _shard_of(*codecs: object) -> dict[str, Any]:
@@ -392,13 +392,7 @@ def _shard_of(*codecs: object) -> dict[str, Any]:
     [
         (
             {**ARRAY, "codecs": (ACME_X,)},
-            [
-                (
-                    ("codecs",),
-                    "invalid_value",
-                    "expected an array -> bytes codec, got none, with 'acme.x' ignored",
-                )
-            ],
+            [(("codecs",), "invalid_value", f"{NO_CODECS}, with 'acme.x' ignored")],
         ),
         (
             {**ARRAY, "codecs": ({"name": "gzip", "configuration": {"level": 1}}, ACME_X)},
@@ -436,7 +430,7 @@ def _shard_of(*codecs: object) -> dict[str, Any]:
                 (
                     ("codecs",),
                     "invalid_value",
-                    "expected an array -> bytes codec, got none, with 'sharding_indexed' ignored",
+                    f"{NO_CODECS}, with 'sharding_indexed' ignored",
                 )
             ],
         ),

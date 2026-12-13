@@ -100,10 +100,11 @@ consumer that tolerates unknown keys can filter problems by kind and use
 the result. A problem with the envelope (an extra member, or a
 `must_understand` that is not a boolean) is reported and does not
 refuse the declaration. Its `json` keeps the envelope as written, and
-`to_json()` and `==` leave that member out. At a v3 extension point, a
-`must_understand` of `false` is reported the same way. On a codec or a
-storage transformer the v3 spec allows it, so there the package refuses
-a document the spec allows. The declaration is valid only
+`to_json()` and `==` leave that member out. On a v3 data type, chunk
+grid or chunk key encoding, a `must_understand` of `false` is reported
+the same way, because the v3 spec does not support it there. On a codec
+or a storage transformer it is not a problem, and `to_json()` and `==`
+keep it. The declaration is valid only
 when there are no problems at all. Each problem stores the content of
 its message as data, as pydantic's errors and zod's issues do: `input`
 is the value found at `loc` (the `12` above), and `ctx` is what was
