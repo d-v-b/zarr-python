@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import itertools
+import re
 import warnings
 from collections import Counter
 from dataclasses import asdict
@@ -33,6 +34,7 @@ from zarr.core.indexing import (
     _iter_grid,
     _iter_regions,
     argsort_chunk_indices,
+    get_indexer,
     make_slice_selection,
     normalize_integer_selection,
     oindex,
@@ -40,11 +42,12 @@ from zarr.core.indexing import (
     replace_ellipsis,
 )
 from zarr.core.sync import sync
+from zarr.errors import VindexInvalidSelectionError
 from zarr.registry import get_ndbuffer_class
 from zarr.storage import MemoryStore, StorePath
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator
+    from collections.abc import AsyncGenerator, Callable
 
     from zarr.abc.store import ByteRequest
     from zarr.core.buffer import BufferPrototype
@@ -2906,3 +2909,33 @@ def test_sparse_indexer_projection_reconstructs_coordinates(
         assert_array_equal(reconstructed, coords)
         assert_array_equal(covered, np.ones_like(coords))
         assert len(indexer.chunk_run_ends) == len(expected_chunks)
+
+
+_VINDEX_INVALID_SELECTION_MSG = (
+    "unsupported selection type for vectorized indexing; only coordinate selection (tuple of "
+    "integer arrays) and mask selection (single Boolean array) are supported; got "
+)
+
+
+@pytest.mark.parametrize(
+    "index",
+    [
+        lambda arr, sel: arr.vindex[sel],
+        lambda arr, sel: arr.vindex.__setitem__(sel, 0),
+        lambda arr, sel: sync(arr._async_array.vindex.getitem(sel)),
+        lambda arr, sel: get_indexer(sel, arr.shape, ChunkGrid.from_sizes(arr.shape, arr.chunks)),
+    ],
+    ids=["vindex-get", "vindex-set", "async-vindex-get", "get_indexer"],
+)
+def test_vindex_invalid_selection_raises(index: Callable[[Array, Any], object]) -> None:
+    """Every vectorized-indexing entry point rejects a selection that is neither coordinate nor mask.
+
+    A 2-D Boolean mask inside a tuple is fancy indexing but is neither a coordinate selection nor
+    a mask selection for a 2-D array.
+    """
+    arr = zarr.zeros((3, 3), chunks=(2, 2), store=MemoryStore())
+    selection = (np.array([[True, False, True]]),)
+    with pytest.raises(
+        VindexInvalidSelectionError, match=f"^{re.escape(_VINDEX_INVALID_SELECTION_MSG)}"
+    ):
+        index(arr, selection)
