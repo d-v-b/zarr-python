@@ -22,11 +22,12 @@ import numpy as np
 import pytest
 from hypothesis import settings
 
-from zarr_indexing import LazyArray, ReadContext
+from zarr_indexing import IndexTransform, LazyArray, ReadContext
 from zarr_indexing.reader import basic_reader, numpy_reader
 from zarr_indexing.testing import (
     DEFAULT_SETTINGS,
     ChainedIndexingStateMachine,
+    ProjectionReader,
     state_machine_test,
     stateful,
 )
@@ -56,9 +57,45 @@ def test_reader_set_deduplicates_by_identity_without_hashing() -> None:
     readers = stateful._reader_set(LazyArray(np.arange(3)), (first, first, second))
 
     assert readers[0] is basic_reader
-    assert readers[1] is first
-    assert readers[2] is second
-    assert len(readers) == 3
+    assert isinstance(readers[1], ProjectionReader)
+    assert readers[2] is first
+    assert readers[3] is second
+    assert len(readers) == 4
+
+
+def test_reader_set_keeps_a_declared_projection_reader() -> None:
+    """The universal pair is added, not duplicated over a subclass's own."""
+    declared = ProjectionReader()
+
+    readers = stateful._reader_set(LazyArray(np.arange(3)), (declared,))
+
+    assert readers == (basic_reader, declared)
+
+
+def test_projection_reader_reads_like_the_basic_reader() -> None:
+    """Gathering from the cell matches the transform's read, a rank-0 cell included."""
+    data = np.arange(24).reshape(4, 6)
+    views = (
+        LazyArray(data).with_parts((3, 4))[1:, ::-2],
+        LazyArray(data).with_parts((3, 4)).oindex[[3, 0, 0], 1:5],
+        LazyArray(data).with_parts((3, 4))[None, 2],
+        # Every point of a rank-0 cell repeats its one value.
+        LazyArray(np.array(7))[None].oindex[[0, 0, 0]],
+    )
+    for view in views:
+        np.testing.assert_array_equal(
+            np.asarray(view.with_reader(ProjectionReader()).result()),
+            np.asarray(view.with_reader(basic_reader).result()),
+        )
+
+
+def test_projection_reader_rejects_an_unplanned_read() -> None:
+    """Without a projection there is no cell to gather from."""
+    out = np.empty(3, dtype=np.int64)
+    with pytest.raises(ValueError, match="has none"):
+        ProjectionReader().read_into(
+            np.arange(3), ReadContext(IndexTransform.from_shape((3,))), out
+        )
 
 
 class OneDimensionalIndexing(ChainedIndexingStateMachine):
