@@ -224,7 +224,9 @@ A data type, a chunk grid and a chunk key encoding may not.**
   may be ignored and most closely holds a declaration the reader must
   understand and the context does not claim. A codec the context claims
   is not ignored otherwise. Nothing is taken from inside a declaration
-  that is itself ignored. Each problem only that reading has is reported.
+  that is itself ignored, and a declaration that holds a value that is
+  not JSON, or is nested deeper than the limit below, stays where it is.
+  Each problem only that reading has is reported.
   Its message names what was left out, as in `..., with 'acme.x' ignored`.
   The second reading follows the rules of the first. So it does not
   compare the members of a document in which a member is missing or has

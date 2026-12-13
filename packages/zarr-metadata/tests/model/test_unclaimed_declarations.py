@@ -37,6 +37,7 @@ from zarr_metadata.v3.definition import (
     ArrayExtraFieldDefinition,
     CodecDefinition,
     GroupExtraFieldDefinition,
+    StorageTransformerDefinition,
     ZarrV3CodecDeclaration,
     ZarrV3Context,
 )
@@ -138,6 +139,14 @@ INT16: dict[str, Any] = {**ARRAY, "data_type": "int16"}
             set(),
         ),
         (ZarrV3GroupMetadata({**GROUP, "acme": 1}, context=CORE_CONTEXT), {("acme",)}),
+        (
+            ZarrV3GroupMetadata({**GROUP, "acme": {"must_understand": 0}}, context=CORE_CONTEXT),
+            {("acme",)},
+        ),
+        (
+            ZarrV3GroupMetadata({**GROUP, "acme": {"must_understand": None}}, context=CORE_CONTEXT),
+            {("acme",)},
+        ),
         (ZarrV2ArrayMetadata({**V2_ARRAY, "compressor": {"id": "acme"}}), {("compressor",)}),
         (ZarrV2GroupMetadata.create_default(), set()),
         (
@@ -196,6 +205,8 @@ INT16: dict[str, Any] = {**ARRAY, "data_type": "int16"}
         "an-extra-member",
         "a-waived-extra-member",
         "a-group-member",
+        "a-group-member-whose-must-understand-is-zero",
+        "a-group-member-whose-must-understand-is-null",
         "a-v2-codec",
         "a-v2-group",
         "a-codec-inside-a-claimed-member",
@@ -596,59 +607,106 @@ UNCLAIMED_IN_SHARD = ("codecs", 0, "configuration", "codecs", 1)
 """Where `SHARD`, as the first codec, holds `zstd`, which `CORE_CONTEXT` does not claim."""
 
 
+class _WrapConfiguration(TypedDict, closed=True):
+    """The configuration of an `acme.wrap` storage transformer: a codec."""
+
+    codec: ZarrV3CodecDeclaration
+
+
+WRAPPING = CORE_CONTEXT.union(
+    ZarrV3Context(
+        storage_transformers=[
+            StorageTransformerDefinition(name="acme.wrap", configuration=_WrapConfiguration)
+        ]
+    )
+)
+"""`CORE_CONTEXT`, with a definition of an `acme.wrap` storage transformer that holds a codec."""
+MIRROR = {"codec": {"name": "acme.zip"}}
+WRAP = {"name": "acme.wrap", "configuration": {"codec": {"name": "acme.zip"}}}
+"""An `acme.mirror` member and an `acme.wrap` storage transformer, each holding a codec nothing claims."""
+
+
 def _holding(document: dict[str, Any], at: tuple[str | int, ...], value: object) -> dict[str, Any]:
-    """`document` with `value` as the `junk` member of the declaration at `at`, a top-level member or its first item."""
+    """`document` with `value` as the `junk` member of the declaration at `at`, a top-level member or one of its items."""
     member = document[str(at[0])]
-    spoiled = {**(member if len(at) == 1 else member[0]), "junk": value}
-    return {**document, str(at[0]): spoiled if len(at) == 1 else (spoiled, *member[1:])}
+    if len(at) == 1:
+        return {**document, str(at[0]): {**member, "junk": value}}
+    index = int(at[1])
+    spoiled = {**member[index], "junk": value}
+    return {**document, str(at[0]): (*member[:index], spoiled, *member[index + 1 :])}
+
+
+def _must_understand(
+    loc: tuple[str | int, ...], name: str
+) -> tuple[tuple[str | int, ...], str, str]:
+    """The problem `read_openable_node_metadata_v3` reports for the codec `name` at `loc`, which nothing claims."""
+    return (loc, "unclaimed_declaration", f"{NOTHING_CLAIMS} {name!r}, {TO_OPEN}")
 
 
 @pytest.mark.parametrize("unread", [NOT_JSON, TOO_DEEP], ids=["not-json", "too-deep"])
 @pytest.mark.parametrize(
-    ("document", "at", "context", "found"),
+    ("document", "at", "context", "added"),
     [
+        ({**GROUP, "acme.mirror": {**MIRROR, **IGNORED}}, ("acme.mirror",), GROUP_MIRRORING, []),
+        ({**ARRAY, "acme.mirror": {**MIRROR, **IGNORED}}, ("acme.mirror",), MIRRORING, []),
+        ({**ARRAY, "codecs": (IGNORABLE_SHARD,)}, ("codecs", 0), CORE_CONTEXT, []),
         (
-            {**GROUP, "acme.mirror": {**IGNORED, "codec": {"name": "acme.zip"}}},
+            {**ARRAY, "fill_value": "x", "codecs": ("bytes", IGNORABLE_SHARD)},
+            ("codecs", 1),
+            CORE_CONTEXT,
+            [],
+        ),
+        (
+            {**ARRAY, "storage_transformers": ({**WRAP, **IGNORED},)},
+            ("storage_transformers", 0),
+            WRAPPING,
+            [],
+        ),
+        (
+            {**GROUP, "acme.mirror": MIRROR},
             ("acme.mirror",),
             GROUP_MIRRORING,
-            [],
+            [_must_understand(("acme.mirror", "codec"), "acme.zip")],
         ),
         (
-            {**ARRAY, "acme.mirror": {**IGNORED, "codec": {"name": "acme.zip"}}},
+            {**GROUP, "acme.mirror": {**MIRROR, "must_understand": 0}},
             ("acme.mirror",),
-            MIRRORING,
-            [],
-        ),
-        (
-            {**ARRAY, "codecs": (IGNORABLE_SHARD,)},
-            ("codecs", 0),
-            CORE_CONTEXT,
-            [(("codecs",), "invalid_value", f"{NO_CODECS}, with 'sharding_indexed' ignored")],
+            GROUP_MIRRORING,
+            [_must_understand(("acme.mirror", "codec"), "acme.zip")],
         ),
         (
             {**ARRAY, "codecs": (SHARD,)},
             ("codecs", 0),
             CORE_CONTEXT,
-            [(UNCLAIMED_IN_SHARD, "unclaimed_declaration", f"{NOTHING_CLAIMS} 'zstd', {TO_OPEN}")],
+            [_must_understand(UNCLAIMED_IN_SHARD, "zstd")],
+        ),
+        (
+            {**ARRAY, "storage_transformers": (WRAP,)},
+            ("storage_transformers", 0),
+            WRAPPING,
+            [_must_understand(("storage_transformers", 0, "configuration", "codec"), "acme.zip")],
         ),
     ],
     ids=[
         "an-ignorable-group-member",
         "an-ignorable-array-member",
         "an-ignorable-shard",
+        "an-ignorable-shard-beside-a-fill-value-of-the-wrong-type",
+        "an-ignorable-storage-transformer",
+        "a-group-member-a-reader-must-understand",
+        "a-group-member-whose-must-understand-is-zero",
         "a-shard-a-reader-must-understand",
+        "a-storage-transformer-a-reader-must-understand",
     ],
 )
 def test_error_read_openable_node_metadata_v3_asks_the_document_about_a_declaration_that_is_not_json(
     document: dict[str, Any],
     at: tuple[str | int, ...],
     context: ZarrV3Context,
-    found: list[tuple[tuple[str | int, ...], str, str]],
+    added: list[tuple[tuple[str | int, ...], str, str]],
     unread: object,
 ) -> None:
-    """A declaration that holds a value a reader cannot read as JSON is refused and holds no `json`, so it cannot say whether a reader may ignore it. The document says it. So a codec nothing claims inside a member or a shard that says `"must_understand": false` is not one a reader must understand, as it is not when the value is left out, and the shard is ignored like any other. Inside a shard that does not say it, the codec is reported."""
-    whole = read_openable_node_metadata_v3(document, context=context)
-    assert [(problem.loc, problem.kind, problem.message) for problem in whole.problems] == found
+    """A declaration that holds a value a reader cannot read as JSON is refused and holds no `json`, so it cannot say whether a reader may ignore it. The document says it. So a codec nothing claims inside a member, a shard or a storage transformer that says `"must_understand": false` is not one a reader must understand, as it is not when the value is left out. The declaration is not left out for a second reading: the first reading did not compare the members of the document, so a problem between two of them, like a fill value of the wrong type, is not reported as a result of ignoring it. Inside a declaration that does not say `false`, the codec is reported."""
     spoiled = _holding(document, at, unread)
     plain = read_node_metadata_v3(spoiled, context=context)
     assert len(plain.problems) != 0
@@ -658,7 +716,7 @@ def test_error_read_openable_node_metadata_v3_asks_the_document_about_a_declarat
     assert [
         (problem.loc, problem.kind, problem.message)
         for problem in reading.problems[len(plain.problems) :]
-    ] == found
+    ] == added
     assert reading.metadata is None
 
 
