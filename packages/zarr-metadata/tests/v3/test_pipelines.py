@@ -29,7 +29,9 @@ from zarr_metadata.model import (
 )
 from zarr_metadata.v3._definition import unchanged_for_chunk
 from zarr_metadata.v3._pipeline import (
+    order_problems,
     read_pipeline,
+    read_stages,
 )
 from zarr_metadata.v3.codec.bytes import BYTES_CODEC, BytesCodecConfiguration
 from zarr_metadata.v3.codec.sharding_indexed import (
@@ -262,6 +264,21 @@ def test_error_a_codec_out_of_order_whose_configuration_is_not_an_object() -> No
         ((0, "configuration"), "invalid_type"),
         ((1,), "invalid_value"),
     ]
+
+
+def test_error_a_pipeline_gives_the_problems_of_its_order_then_of_each_codec() -> None:
+    """The problems of a pipeline are those of the order of its codecs, then those of each codec against the chunk it receives, and the two can be asked for apart. Each holds what the document writes where it is."""
+    codecs: list[JSONValue] = [_transpose(0, 1, 2), "bytes", "bytes"]
+    read = [
+        resolve(codec, CodecDefinition, CONTEXT, (index,))[0] for index, codec in enumerate(codecs)
+    ]
+    order = order_problems(read)
+    stages, found = read_stages(read, CHUNK)
+    assert [(problem.loc, problem.input) for problem in order] == [((2,), "bytes")]
+    assert [(problem.loc, problem.input) for problem in found] == [
+        ((0, "configuration", "order"), (0, 1, 2))
+    ]
+    assert read_pipeline(read, CHUNK) == (stages, (*order, *found))
 
 
 def test_error_a_second_array_to_bytes_codec() -> None:

@@ -130,7 +130,8 @@ SHARDING_INDEXED_CODEC: Final = ArrayBytesCodecDefinition(
 """The `sharding_indexed` codec.
 
 Its two pipelines are nested declarations. Each codec in them is read in the
-same scope as the shard, and each pipeline is read as a pipeline: the
+same scope as the shard, and each pipeline of a shard the scope accepts
+is read as a pipeline: the
 inner codecs receive the inner chunks, and the index codecs receive the
 shard index.
 

@@ -69,10 +69,11 @@ length, or chunks that do not cover the dimension), located in the
 configuration. A grid that does not declare shape rules fits every
 shape. It also declares the lengths of its chunks along each axis of an
 array it fits, with `chunk_lengths`: a set per axis, because a
-rectilinear grid's chunks differ in length. A reading that compared the
-document's members stores both results for the grid it read: an entry
-for each dimension of the shape, with None where the lengths are
-unknown.
+rectilinear grid's chunks differ in length. A reading that read the
+shape and the chunk grid reports the first result as problems. Once it
+also read the data type and the codecs, the second is the chunk it
+reads the codecs from: an entry for each dimension of the shape, with
+None where the lengths are unknown.
 
 A codec is checked against its input. The array passes its first codec
 a `Chunk`: the lengths of the grid's chunks along each of the array's
@@ -82,17 +83,18 @@ declares the spec violations for a given chunk with `chunk_rules`, located in it
 example, a `transpose` whose `order` has the wrong number of axes). An
 array -> array codec declares what it passes to the next codec with
 `transition`, whatever its chunk rules found. For example, `transpose`
-permutes the axes. A reading reads the codec declarations as a pipeline,
-once each member of the document has its type, so that the members can
-be compared. It
-checks their order (array -> array codecs, one array -> bytes codec,
-bytes -> bytes codecs), then checks each codec against the chunk it
-receives, and records a `Stage` for each codec with that chunk. A codec
+permutes the axes. A reading checks the order of the codec declarations
+(array -> array codecs, one array -> bytes codec, bytes -> bytes codecs)
+once each entry is a declaration. Once the shape, the chunk grid and the data
+type were read too, it reads the codecs as a pipeline: it checks each
+codec against the chunk it receives, and records a `Stage` for each
+codec with that chunk. A codec
 that contains its own pipelines declares what each one receives with
 `pipelines`, keyed by the configuration member that holds each
 pipeline. For example, a shard's inner codecs receive its inner chunks,
-and its index codecs receive the shard index. Each pipeline is read the
-same way, and its stages are stored as the codec's `Stage.inner`.
+and its index codecs receive the shard index. Each pipeline of a codec
+the scope accepts is read then, its order checked with it, and its
+stages are stored as the codec's `Stage.inner`.
 Two spellings of a codec can mean the same thing for one chunk and not
 for another, which `canonical` cannot tell, since it receives the
 configuration alone. Such a codec declares its simplest spelling for a

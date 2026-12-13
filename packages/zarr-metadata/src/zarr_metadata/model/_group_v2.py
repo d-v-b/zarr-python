@@ -24,13 +24,13 @@ from zarr_metadata._json import (
     object_at,
     prefixed,
     refine_json,
-    refined_object,
     said,
     shown,
     with_input,
 )
 from zarr_metadata._sentinel import UNSET
 from zarr_metadata.definition._context import disagreements, scoped
+from zarr_metadata.definition._definition import typed_document
 from zarr_metadata.definition._scope import Conflict, ScopeConflictError, claims_of
 from zarr_metadata.model._array_v2 import (
     ARRAY_FILE_ATTRIBUTES,
@@ -52,10 +52,9 @@ from zarr_metadata.model._shared import (
     load_store_json,
     located_conflicts,
     member_changes,
-    missing_keys,
     reading_of,
+    refined_document,
     unexpected_keys,
-    validate_attributes,
 )
 
 # A runtime import: `get_type_hints` resolves the public signatures.
@@ -77,32 +76,40 @@ if TYPE_CHECKING:
     from zarr_metadata.v2.group import ZarrV2GroupMetadataStoreKey
 
 
-_GROUP_METADATA_REQUIRED_KEYS_V2: Final[frozenset[str]] = frozenset(
-    ZarrV2GroupMetadataJSON.__required_keys__
-)
+@dataclass(frozen=True, slots=True)
+class GroupMembersV2:
+    """The members of a v2 group document that a read found no problems with, refined as the model holds them."""
+
+    attributes: Mapping[str, JSONValue] | UNSET
+    """The attributes; `UNSET` when the document has none, which means no `.zattrs`."""
+    document: dict[str, JSONValue]
+    """The refined document that the model holds: each member as the read refined it, in the order the document writes them."""
 
 
-_GROUP_METADATA_OPTIONAL_KEYS_V2: Final[frozenset[str]] = frozenset(
-    ZarrV2GroupMetadataJSON.__optional_keys__
-)
+def read_group_v2(
+    value: object,
+) -> tuple[tuple[ValidationProblem, ...], GroupMembersV2 | None]:
+    """Read `value`, a v2 group document in the merged form: the `.zgroup` members, plus an optional `attributes` object from `.zattrs`. Return every problem, and the members, refined; the members are None when the document has a problem.
 
-
-_GROUP_METADATA_STANDARD_KEYS_V2: Final[frozenset[str]] = (
-    _GROUP_METADATA_REQUIRED_KEYS_V2 | _GROUP_METADATA_OPTIONAL_KEYS_V2
-)
-
-
-def _group_problems_v2(value: object) -> tuple[ValidationProblem, ...]:
-    """Every reason `value` is not a v2 group document in the merged form: the `.zgroup` members, plus an optional `attributes` object from `.zattrs`. A group has no declarations for a scope to read, so no scope is needed."""
+    The document is typed by its TypedDict, as an array document is. A
+    group has no declarations for a scope to read, and no member that
+    depends on another, so typing it is the whole read, and no scope is
+    needed. The TypedDict is closed ("Other keys MUST NOT be present",
+    https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v2/v2.0.rst#L313),
+    so a member it does not declare is a problem. The problems are
+    located in the document.
+    """
     if not is_object(value):
-        return not_an_object(value)
-    doc = value
-    problems: list[ValidationProblem] = list(missing_keys(_GROUP_METADATA_REQUIRED_KEYS_V2, doc))
-    problems.extend(unexpected_keys(_GROUP_METADATA_STANDARD_KEYS_V2, doc))
-    problems.extend(check_literal(doc, "zarr_format", 2))
-    if "attributes" in doc:
-        problems.extend(validate_attributes(doc["attributes"]))
-    return with_input(problems, doc)
+        return not_an_object(value), None
+    typed = typed_document(value, ZarrV2GroupMetadataJSON, ())
+    problems = with_input(typed.problems, value)
+    document = typed.document
+    if document is None:
+        return problems, None
+    return problems, GroupMembersV2(
+        attributes=document.get("attributes", UNSET),
+        document=refined_document(value, document, {}),
+    )
 
 
 _GROUP_FILE_ATTRIBUTES: Final = ValidationProblem(
@@ -139,12 +146,12 @@ def read_group_metadata_v2(
 ) -> ZarrV2GroupMetadataReading:
     """Read `value`, a v2 group document in the merged form (`.zgroup` plus `attributes` from `.zattrs`), in `context` (`CORE_V2_CONTEXT` when none is given), whatever it holds: every problem, and the model when there are none. A group has no declarations for a scope to read; `context` is taken for consistency with every other v2 reader."""
     context = scoped(context, CORE_V2_CONTEXT)
-    problems = _group_problems_v2(value)
-    if len(problems) != 0:
+    problems, members = read_group_v2(value)
+    if members is None:
         return ZarrV2GroupMetadataReading(problems=problems)
-    # The document was checked above, so the model is built without
-    # checking it again, as for a group in a `.zmetadata`.
-    return ZarrV2GroupMetadata._of(value, context).reading  # pyright: ignore[reportPrivateUsage]
+    # The document was read above, so the model is built without reading
+    # it again, as for a group in a `.zmetadata`.
+    return ZarrV2GroupMetadata._of(members, context).reading  # pyright: ignore[reportPrivateUsage]
 
 
 @dataclass(frozen=True, slots=True)
@@ -272,10 +279,10 @@ class ZarrV2GroupMetadata(Keyed):
     as `_key_of` defines; no `.zattrs` and an empty one are equal.
     """
 
-    __slots__ = ("_attributes", "_context", "_document", "_shown")
+    __slots__ = ("_context", "_document", "_members", "_shown")
 
-    _attributes: dict[str, JSONValue] | UNSET
     _context: ZarrV2Context
+    _members: GroupMembersV2
     _document: dict[str, JSONValue]
     _shown: Mapping[str, JSONValue]
 
@@ -289,28 +296,25 @@ class ZarrV2GroupMetadata(Keyed):
 
     def __init__(self, document: object, context: ZarrV2Context | None = None) -> None:
         context = scoped(context, CORE_V2_CONTEXT)
-        problems = _group_problems_v2(document)
-        if len(problems) != 0:
+        problems, members = read_group_v2(document)
+        if members is None:
             raise MetadataValidationError(problems)
-        self._adopt(document, context)
+        self._adopt(members, context)
 
     @classmethod
-    def _of(cls, document: object, context: ZarrV2Context) -> ZarrV2GroupMetadata:
-        """Build a model of a document that a read found no problems with, without reading it again. The readers in this package build models through this method; pyright reports these calls as private use."""
+    def _of(cls, members: GroupMembersV2, context: ZarrV2Context) -> ZarrV2GroupMetadata:
+        """Build a model of a document that a read found no problems with, from the members that read refined (`read_group_v2`), without reading it again. The readers in this package build models through this method; pyright reports these calls as private use."""
         model = object.__new__(cls)
-        model._adopt(document, context)
+        model._adopt(members, context)
         return model
 
-    def _adopt(self, document: object, context: ZarrV2Context) -> None:
-        """Hold `document`, which a read found no problems with, refined once. The attributes the model holds are taken from the refined document, which shares no objects with the input."""
-        refined = refined_object(document)
-        attributes: dict[str, JSONValue] | UNSET = (
-            object_at(refined, "attributes") if "attributes" in refined else UNSET
-        )
-        self._document = refined
+    def _adopt(self, members: GroupMembersV2, context: ZarrV2Context) -> None:
+        """Hold the members of a document that a read found no problems with. The refined document shares no objects with the input."""
+        self._document = members.document
         self._context = context
-        self._attributes = attributes
-        self._shown = frozen({} if attributes is UNSET else attributes)
+        self._members = members
+        # The attributes the model exposes, read-only at every level.
+        self._shown = frozen({} if members.attributes is UNSET else members.attributes)
 
     @property
     def reading(self) -> ZarrV2GroupMetadataReading:
@@ -389,7 +393,7 @@ class ZarrV2GroupMetadata(Keyed):
     def with_context(self, context: ZarrV2Context | None = None) -> ZarrV2GroupMetadata:
         """Return this document read in `context`: the same group, holding that scope."""
         context = scoped(context, CORE_V2_CONTEXT)
-        return self._carried_to(self._of(self._document, context))
+        return self._carried_to(self._of(self._members, context))
 
     def refined_in(self, context: ZarrV2Context | None = None) -> ZarrV2GroupMetadata:
         """Return this document read in `context`. A group has no declarations, so no scope conflicts with its reading, and this is the same as `with_context`."""
@@ -857,7 +861,7 @@ def _read_node_v2(
         if members is None or len(beside) != 0:
             return None, [*beside, *prefixed("metadata", in_files(reading.problems, key, entries))]
         return ZarrV2ArrayMetadata._of(members.document, context, reading, members), []  # pyright: ignore[reportPrivateUsage]
-    found = _group_problems_v2(merged)
-    if len(found) != 0 or len(beside) != 0:
+    found, members = read_group_v2(merged)
+    if members is None or len(beside) != 0:
         return None, [*beside, *prefixed("metadata", in_files(found, key, entries))]
-    return ZarrV2GroupMetadata._of(merged, context), []  # pyright: ignore[reportPrivateUsage]
+    return ZarrV2GroupMetadata._of(members, context), []  # pyright: ignore[reportPrivateUsage]
