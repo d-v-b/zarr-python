@@ -706,7 +706,7 @@ def test_error_read_openable_node_metadata_v3_asks_the_document_about_a_declarat
     added: list[tuple[tuple[str | int, ...], str, str]],
     unread: object,
 ) -> None:
-    """A declaration that holds a value a reader cannot read as JSON is refused and holds no `json`, so it cannot say whether a reader may ignore it. The document says it. So a codec nothing claims inside a member, a shard or a storage transformer that says `"must_understand": false` is not one a reader must understand, as it is not when the value is left out. The declaration is not left out for a second reading: the first reading did not compare the members of the document, so a problem between two of them, like a fill value of the wrong type, is not reported as a result of ignoring it. Inside a declaration that does not say `false`, the codec is reported."""
+    """A declaration that holds a value a reader cannot read as JSON is refused and holds no `json`, so it cannot say whether a reader may ignore it. The document says it. So a codec nothing claims inside a member, a shard or a storage transformer that says `"must_understand": false` is not one a reader must understand, as it is not when the value is left out. The declaration is not left out for a second reading. Where the first reading did not compare the members of the document, a problem between two of them, like a fill value of the wrong type, is then not reported as a result of ignoring it. Inside a declaration that does not say `false`, the codec is reported."""
     spoiled = _holding(document, at, unread)
     plain = read_node_metadata_v3(spoiled, context=context)
     assert len(plain.problems) != 0
@@ -802,6 +802,66 @@ def test_error_read_openable_node_metadata_v3_reads_a_member_without_the_items_a
     assert [(problem.loc, problem.input) for problem in reading.problems] == [
         (("acme.pipe", "codecs"), UNSET)
     ]
+
+
+UNREAD_SHARD = {**IGNORABLE_SHARD, "junk": NOT_JSON}
+"""A shard a reader may ignore, which holds a codec nothing claims and a value that is not JSON, so that it has no `json`."""
+
+
+@pytest.mark.parametrize(
+    ("document", "added"),
+    [
+        (
+            {
+                **ARRAY,
+                "codecs": (
+                    {
+                        **UNREAD_SHARD,
+                        "configuration": {
+                            **SHARD["configuration"],
+                            "codecs": (ACME_X,),
+                            "index_codecs": ("bytes", ZSTD),
+                        },
+                    },
+                ),
+            },
+            [],
+        ),
+        ({**ARRAY, "fill_value": "x", "acme.pipe": {"codecs": (UNREAD_SHARD,)}}, []),
+        (
+            {
+                **INT16,
+                "codecs": (ACME_X, {"name": "bytes"}),
+                "acme.pipe": {"codecs": (UNREAD_SHARD,)},
+            },
+            [
+                (
+                    ("codecs", 1, "configuration"),
+                    "missing_key",
+                    f"{NO_ENDIAN}, with 'acme.x' ignored",
+                )
+            ],
+        ),
+    ],
+    ids=[
+        "an-ignorable-codec-inside-it",
+        "it-is-an-item-of-a-member",
+        "an-ignorable-codec-beside-it",
+    ],
+)
+def test_error_read_openable_node_metadata_v3_leaves_a_declaration_that_is_not_json_where_it_is(
+    document: dict[str, Any], added: list[tuple[tuple[str | int, ...], str, str]]
+) -> None:
+    """A declaration a reader ignores that is not JSON is not left out for the second reading, wherever it is an item: in `codecs` or in a list a member holds. It is still ignored whole, so nothing is taken from inside it. An item that is JSON is still left out beside it."""
+    plain = read_node_metadata_v3(document, context=PIPING)
+    assert len(plain.problems) != 0
+    reading = read_openable_node_metadata_v3(document, context=PIPING)
+    assert reading.problems[: len(plain.problems)] == plain.problems
+    assert [
+        (problem.loc, problem.kind, problem.message)
+        for problem in reading.problems[len(plain.problems) :]
+    ] == added
+    assert reading.metadata is None
 
 
 _JSON = st.recursive(

@@ -825,9 +825,9 @@ def read_openable_node_metadata_v3(
     The codecs and storage transformers that are left must still be ones
     the reader can use. So the document is read a second time without
     each ignored declaration that is an item of a list, as a codec in
-    `codecs` is. An item inside another ignored declaration stays in it,
-    and so does an item that is not JSON, which the first reading already
-    reports.
+    `codecs` is. An item inside another ignored declaration stays in it.
+    An item that is not JSON stays where it is too: the first reading
+    already reports it.
     Each problem only the second reading has is reported, at its location
     in `value`, after the others. Its message names the declarations
     that were left out, as in `..., with 'acme.x' ignored`, and its
@@ -860,9 +860,10 @@ def read_openable_node_metadata_v3(
     ]
     ignored = frozenset(ignored_declarations_of(declarations.items(), value))
     # An item inside an ignored declaration goes or stays with it. One that
-    # is not JSON stays: the first reading did not compare the members of
-    # a document that holds it, so a second reading without it would, and
-    # would report as new what has nothing to do with ignoring it.
+    # is not JSON stays. The first reading stops at it: it does not run
+    # the rules of what holds it, or, when a member of the document holds
+    # it directly, compare the members. A second reading without it would
+    # go on, and report as new what has nothing to do with ignoring it.
     left_out = {
         loc: declaration
         for loc, declaration in declarations.items()
