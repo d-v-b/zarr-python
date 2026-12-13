@@ -13,8 +13,8 @@ they share is the process, which `docs/validation-rules.md` gives:
    says nothing about the members it is compared with.
 
 A reader of a v3 node of either kind reads `node_type` to tell which
-TypedDict the document has, as `docs/models.md` says, and reads no
-other member when it cannot tell (`Route.tagged`).
+TypedDict the document has, as `docs/models.md` says, and reads only
+`zarr_format` besides when it cannot tell (`Route.tagged`).
 
 This module holds that process as a model (`expected`), and a table for
 each kind of document: a valid document, and the faults that give one
@@ -92,6 +92,8 @@ class Fault:
     """Whether the member holds a declaration the context refused. It was read, and it says nothing about the members it is compared with: a check that reads it finds no problem."""
     reads: frozenset[str] = frozenset()
     """For a problem that a check between members finds: the members the check reads, this one included. Empty for a problem of the member alone."""
+    compares: frozenset[str] = frozenset()
+    """The members of `reads` whose value decides what the check finds. A declaration among them that the context refused leaves the check nothing to find."""
 
 
 def mistyped(member: str, value: object) -> Fault:
@@ -114,9 +116,12 @@ def refused(member: str, value: object) -> Fault:
     return Fault(member, value, "read", unread=False, silent=True)
 
 
-def unchecked(member: str, value: object, reads: Sequence[str]) -> Fault:
-    """A member that was read and fails the check that reads `reads`."""
-    return Fault(member, value, "read", unread=False, reads=frozenset(reads))
+def unchecked(
+    member: str, value: object, reads: Sequence[str], compares: Sequence[str] | None = None
+) -> Fault:
+    """A member that was read and fails the check that reads `reads`. The check compares the members `compares`: all it reads, unless given."""
+    compared = frozenset(reads if compares is None else compares)
+    return Fault(member, value, "read", unread=False, reads=frozenset(reads), compares=compared)
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,10 +154,15 @@ V3_ARRAY: Final = Kind(
         mistyped("data_type", MISSING),
         not_a_declaration("data_type", 5),
         flawed("data_type", {"name": "uint8", "configuration": {"x": 1}}),
+        refused(
+            "data_type",
+            {"name": "numpy.datetime64", "configuration": {"unit": "zz", "scale_factor": 1}},
+        ),
         mistyped("shape", MISSING),
         mistyped("shape", "x"),
         mistyped("chunk_grid", MISSING),
         not_a_declaration("chunk_grid", 5),
+        refused("chunk_grid", {"name": "regular", "configuration": {"chunk_shape": [0]}}),
         unchecked(
             "chunk_grid",
             {"name": "regular", "configuration": {"chunk_shape": [2, 2]}},
@@ -166,12 +176,21 @@ V3_ARRAY: Final = Kind(
         mistyped("codecs", MISSING),
         mistyped("codecs", 5),
         not_a_declaration("codecs", ["bytes", 5]),
-        # The codecs are out of order too: a check does not run on a
-        # member that holds something that is not a declaration.
         not_a_declaration("codecs", [5, {"name": "gzip", "configuration": {"level": 1}}, "bytes"]),
-        flawed("codecs", ["bytes", {"name": "gzip", "configuration": {"level": 99}}]),
+        refused("codecs", ["bytes", {"name": "gzip", "configuration": {"level": 99}}]),
+        # The order of the codecs, which is read from the codecs alone.
         unchecked(
             "codecs", [{"name": "gzip", "configuration": {"level": 1}}, "bytes"], ("codecs",)
+        ),
+        # A transpose of two axes for a chunk of one: the codecs as a
+        # pipeline, which is read from the grid's chunks over the shape
+        # and the data type. What decides this problem is the number of
+        # dimensions of the shape.
+        unchecked(
+            "codecs",
+            [{"name": "transpose", "configuration": {"order": [1, 0]}}, "bytes"],
+            ("codecs", "data_type", "chunk_grid", "shape"),
+            ("codecs", "shape"),
         ),
         mistyped("attributes", 5),
         mistyped("storage_transformers", 5),
@@ -298,8 +317,18 @@ def v3_array_in_a_broken_listing(document: Document) -> list[Found]:
     return v3_listing(document, broken=True)
 
 
+def v3_to_open(document: Document) -> list[Found]:
+    """The problems of `document` read as a node to open, without what that reader adds once the document was read: each declaration that a reader must understand and nothing claims."""
+    problems = read_openable_node_metadata_v3(document).problems
+    return found([problem for problem in problems if problem.kind != "unclaimed_declaration"])
+
+
 def v3_array_to_open(document: Document) -> list[Found]:
-    return found(read_openable_node_metadata_v3(document).problems)
+    return v3_to_open(document)
+
+
+def v3_group_to_open(document: Document) -> list[Found]:
+    return v3_to_open(document)
 
 
 def v3_group(document: Document) -> list[Found]:
@@ -390,8 +419,10 @@ ROUTES: Final[tuple[Route, ...]] = (
     Route(V3_ARRAY, v3_array_as_a_node, V3_TAGGED),
     Route(V3_ARRAY, v3_array_in_a_listing, V3_TAGGED),
     Route(V3_ARRAY, v3_array_in_a_broken_listing, V3_TAGGED),
+    Route(V3_ARRAY, v3_array_to_open, V3_TAGGED),
     Route(V3_GROUP, v3_group),
     Route(V3_GROUP, v3_group_as_a_node, V3_TAGGED),
+    Route(V3_GROUP, v3_group_to_open, V3_TAGGED),
     Route(V2_ARRAY, v2_array),
     Route(V2_ARRAY, v2_array_as_a_node),
     Route(V2_ARRAY, v2_array_in_a_listing),
@@ -428,15 +459,6 @@ NOT_YET: Final = (
             strict=True,
             raises=AssertionError,
             reason="a v2 .zmetadata with a problem of its own is not read",
-        ),
-    ),
-    pytest.param(
-        Route(V3_ARRAY, v3_array_to_open, V3_TAGGED),
-        id="v3_array_to_open",
-        marks=pytest.mark.xfail(
-            strict=True,
-            raises=AssertionError,
-            reason="what a reader must understand to open a node is reported after every other problem",
         ),
     ),
 )
@@ -479,10 +501,10 @@ def faulted(kind: Kind, faults: Sequence[Fault]) -> Document:
 
 
 def runs(fault: Fault, faults: Sequence[Fault]) -> bool:
-    """Whether the step that finds `fault` finds it beside `faults`: a check runs when each member it reads was read, and finds nothing when a declaration it reads was refused."""
+    """Whether the step that finds `fault` finds it beside `faults`: a check runs when each member it reads was read, and finds nothing when a declaration it compares was refused."""
     stopped = {other.member for other in faults if other.unread}
     silent = {other.member for other in faults if other.silent and other is not fault}
-    return fault.reads.isdisjoint(stopped | silent)
+    return fault.reads.isdisjoint(stopped) and fault.compares.isdisjoint(silent)
 
 
 def expected(kind: Kind, faults: Sequence[Fault]) -> list[str]:

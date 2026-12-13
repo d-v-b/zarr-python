@@ -83,11 +83,12 @@ declares the spec violations for a given chunk with `chunk_rules`, located in it
 example, a `transpose` whose `order` has the wrong number of axes). An
 array -> array codec declares what it passes to the next codec with
 `transition`, whatever its chunk rules found. For example, `transpose`
-permutes the axes. A reading reads the codec declarations as a pipeline,
-once the shape, the chunk grid, the data type and each codec were read. It
-checks their order (array -> array codecs, one array -> bytes codec,
-bytes -> bytes codecs), then checks each codec against the chunk it
-receives, and records a `Stage` for each codec with that chunk. A codec
+permutes the axes. A reading checks the order of the codec declarations
+(array -> array codecs, one array -> bytes codec, bytes -> bytes codecs)
+once each codec was read. Once the shape, the chunk grid and the data
+type were read too, it reads the codecs as a pipeline: it checks each
+codec against the chunk it receives, and records a `Stage` for each
+codec with that chunk. A codec
 that contains its own pipelines declares what each one receives with
 `pipelines`, keyed by the configuration member that holds each
 pipeline. For example, a shard's inner codecs receive its inner chunks,

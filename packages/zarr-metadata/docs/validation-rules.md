@@ -104,12 +104,15 @@ that reads the member fixed.
 | v2 chunks | `chunks`, `shape` |
 | v2 fill value | `fill_value`, `dtype` |
 
-The order of a v3 document's codecs is read from the codecs alone, so
-it is checked whatever is wrong with another member. The codecs are
-read as a pipeline, each checked against the chunk it receives, from
-the chunks the grid gives over the shape. When the shape, the chunk
-grid or the data type was not read, they are not read as a pipeline.
-One entry of `codecs` that is not a declaration stops both checks.
+The order of the codecs in a v3 document's `codecs` member is read from
+those codecs alone, so it is checked whatever is wrong with another
+member. The codecs are read as a pipeline, each checked against the
+chunk it receives, from the chunks the grid gives over the shape. When
+the shape, the chunk grid or the data type was not read, they are not
+read as a pipeline. A pipeline that a codec holds, as a shard holds its
+inner codecs and index codecs, is read from the chunk the codec
+receives, so neither its codecs nor their order are checked then. One
+entry of `codecs` that is not a declaration stops both checks.
 
 Any other problem inside a declaration does not stop a check that reads
 it: a `level` out of range, a key the configuration does not declare, a

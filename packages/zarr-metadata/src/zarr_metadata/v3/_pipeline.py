@@ -126,8 +126,9 @@ def read_pipeline(
 ) -> tuple[tuple[Stage, ...], Problems]:
     """Read `codecs` (codec declarations read by a context) as a pipeline that receives `chunk`. Return each codec with the chunk it receives, and the problems found.
 
-    First the order is checked (`order_problems`). Then each codec is
-    read in turn (`read_stages`).
+    The problems are those of the order of the codecs
+    (`order_problems`), then those of each codec in turn
+    (`read_stages`).
     """
     stages, found = read_stages(codecs, chunk, loc)
     return stages, (*order_problems(codecs, loc), *found)
@@ -150,7 +151,7 @@ def order_problems(
 def read_stages(
     codecs: Sequence[ResolvedDeclaration[CodecDefinition[Any]]], chunk: Chunk, loc: Loc = ()
 ) -> tuple[tuple[Stage, ...], Problems]:
-    """Pair each of `codecs` (codec declarations read by a context) with the chunk it receives in a pipeline that receives `chunk`, and check each against that chunk. Their order is not checked here (`order_problems`).
+    """Pair each of `codecs` (codec declarations read by a context) with the chunk it receives in a pipeline that receives `chunk`, and check each against that chunk. The order of `codecs` is not checked here (`order_problems`); a pipeline that one of them contains is read whole, order included (`read_pipeline`).
 
     Each codec is
     processed in turn, with the chunk the previous codec passed on. Its

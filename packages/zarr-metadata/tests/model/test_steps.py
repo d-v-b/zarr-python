@@ -685,13 +685,31 @@ class _DepthGiven(TypedDict, closed=True, total=False):
     depth: int
 
 
+class _DepthGivenAsText(TypedDict, closed=True, total=False):
+    """`_DepthGiven`, with the name given another type than the member has."""
+
+    depth: str
+
+
+class _DepthAlone(TypedDict):
+    depth: int
+
+
+def _depth_alone(read: _DepthAlone) -> Problems:
+    return () if read["depth"] > 0 else _problem("depth", "flat")
+
+
 @pytest.mark.parametrize(
     ("read", "steps"),
     [
         (_DepthGiven, (Product(_HeightOverWidth, "depth", _area),)),
+        (
+            _DepthGivenAsText,
+            (Check(_DepthAlone, _depth_alone), Product(_HeightOverWidth, "depth", _area)),
+        ),
         (_Area, (AREA, Product(_HeightOverWidth, "area", _area))),
     ],
-    ids=["the-name-of-a-member", "a-name-given-twice"],
+    ids=["the-name-of-a-member", "the-name-of-a-member-a-step-reads", "a-name-given-twice"],
 )
 def test_error_a_product_that_gives_a_name_that_is_taken_is_refused(
     read: type, steps: tuple[Step, ...]
