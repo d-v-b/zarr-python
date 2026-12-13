@@ -125,8 +125,45 @@ def _warn_ignored_kwargs(kwargs: dict[str, Any]) -> None:
             )
 
 
-def _get_shape_chunks(a: ArrayLike | Any) -> tuple[tuple[int, ...] | None, tuple[int, ...] | None]:
-    """Helper function to get the shape and chunks from an array-like object"""
+def _chunks_from_dask_chunks(
+    dask_chunks: tuple[tuple[object, ...], ...],
+) -> tuple[int | tuple[int, ...], ...] | None:
+    """
+    Zarr chunks for an array chunked like `dask_chunks`, the per-axis chunk sizes of a dask
+    array (its `.chunks`).
+
+    An axis whose chunks all have one size, except a last chunk that may be smaller, gets
+    that size as a regular chunk size. When every axis is like that, the result declares a
+    regular chunk grid, as dask's `to_zarr` and xarray do. Any other axis keeps its chunk
+    sizes, which declares a rectilinear chunk grid. Zero-length chunks are dropped, and an
+    empty axis gets a chunk size of 1.
+
+    Returns `None` when a chunk size is not an integer, such as the NaN that dask uses for an
+    unknown chunk size: no chunking can be copied from such an array.
+    """
+    chunks: list[int | tuple[int, ...]] = []
+    for axis_chunks in dask_chunks:
+        known = tuple(int(c) for c in axis_chunks if isinstance(c, int | np.integer))
+        if len(known) != len(axis_chunks):
+            return None
+        sizes = tuple(c for c in known if c != 0)
+        if len(sizes) == 0:
+            chunks.append(1)
+        elif len(set(sizes[:-1])) <= 1 and sizes[-1] <= sizes[0]:
+            chunks.append(sizes[0])
+        else:
+            chunks.append(sizes)
+    return tuple(chunks)
+
+
+def _get_shape_chunks(
+    a: ArrayLike | Any,
+) -> tuple[tuple[int, ...] | None, tuple[int | tuple[int, ...], ...] | None]:
+    """
+    The shape and chunks of an array-like object.
+
+    Nested chunk sizes, as dask arrays have, are converted by `_chunks_from_dask_chunks`.
+    """
     shape = None
     chunks = None
 
@@ -134,7 +171,11 @@ def _get_shape_chunks(a: ArrayLike | Any) -> tuple[tuple[int, ...] | None, tuple
         shape = a.shape
 
         if hasattr(a, "chunks") and isinstance(a.chunks, tuple) and (len(a.chunks) == len(a.shape)):
-            chunks = a.chunks
+            nested = tuple(c for c in a.chunks if isinstance(c, tuple))
+            if len(nested) == len(a.chunks):
+                chunks = _chunks_from_dask_chunks(nested)
+            else:
+                chunks = a.chunks
 
         elif hasattr(a, "chunklen"):
             # bcolz carray
@@ -145,7 +186,7 @@ def _get_shape_chunks(a: ArrayLike | Any) -> tuple[tuple[int, ...] | None, tuple
 
 class _LikeArgs(TypedDict):
     shape: NotRequired[tuple[int, ...]]
-    chunks: NotRequired[tuple[int, ...]]
+    chunks: NotRequired[tuple[int | tuple[int, ...], ...]]
     dtype: NotRequired[np.dtype[np.generic]]
     order: NotRequired[Literal["C", "F"]]
     filters: NotRequired[tuple[Numcodec, ...] | None]
