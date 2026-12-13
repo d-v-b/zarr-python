@@ -68,8 +68,8 @@ In a v2 document:
   is checked against the `dtype` the document names. The dtype's
   definition does this check.
 
-A document is read in two steps, whatever its format. First each member
-is checked against the type the document's TypedDict gives it. Then each
+An array or group document is read in two steps, in v2 and in v3. First
+each member is checked against the type the document's TypedDict gives it. Then each
 member is read: a member that holds a declaration is read by the
 context, and a member that depends on another is checked against it, as
 listed above.
@@ -134,9 +134,9 @@ TypedDict does not declare:
    members: the declarations it holds, including a value that should be
    a declaration and is not one (a `data_type`, a `dtype` or an entry of
    `codecs` that is a number, a `compressor` with no `id`), then
-   its check against the members it depends on. A check runs after
-   everything it reads was read; in both formats the declared order
-   already puts it there.
+   each check that reads it and no member declared after it. So a
+   check comes with the last of the members it reads, which in both
+   formats is the member the check is named for above.
 
 The readers do no arithmetic on element values. For example, they do not
 check whether a fill value survives a `cast_value` round trip.

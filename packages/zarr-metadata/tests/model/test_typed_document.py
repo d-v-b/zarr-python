@@ -643,7 +643,7 @@ def _piped(reading: ZarrV3ArrayMetadataReading) -> bool:
 def test_error_a_check_does_not_run_when_a_member_it_reads_was_not_read(
     doc: dict[Any, Any], expected: list[tuple[Loc, str]]
 ) -> None:
-    """A check that reads a member that has not its type, or holds something that is not a declaration, does not run: the reader reports that member, and does not blame another for it. Nothing is known about the chunk, so the codecs are not read as a pipeline, and each declaration is still in the reading."""
+    """A check that reads a member that does not have its type, or holds something that is not a declaration, does not run: the reader reports that member, and does not blame another for it. Nothing is known about the chunk, so the codecs are not read as a pipeline, and each declaration is still in the reading."""
     reading = read_array_metadata_v3(doc)
     assert [(problem.loc, problem.kind) for problem in reading.problems] == expected
     assert [stage.codec for stage in reading.pipeline] == [

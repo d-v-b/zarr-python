@@ -173,6 +173,10 @@ def test_error_typed_document_holds_no_v2_array_when_a_member_has_not_its_type(
         ({**GROUP, "attributes": [1]}, [(("attributes",), "invalid_type")]),
         ({**GROUP, "attributes": {1: 2}}, [(("attributes",), "invalid_type")]),
         ({**GROUP, "shape": [4]}, [(("shape",), "unknown_key")]),
+        (
+            {**GROUP, "shape": b"x"},
+            [(("shape",), "unknown_key"), (("shape",), "invalid_type")],
+        ),
         ({**GROUP, 1: 2}, [((), "invalid_type")]),
     ],
     ids=[
@@ -181,6 +185,7 @@ def test_error_typed_document_holds_no_v2_array_when_a_member_has_not_its_type(
         "attributes-that-are-an-array",
         "an-attribute-key-that-is-not-a-string",
         "a-member-the-spec-forbids",
+        "a-member-the-spec-forbids-that-is-not-json",
         "a-key-that-is-not-a-string",
     ],
 )
@@ -318,7 +323,7 @@ def test_error_a_fill_value_is_not_checked_against_a_dtype_the_scope_refuses() -
 def test_error_a_check_does_not_run_when_a_v2_member_it_reads_was_not_read(
     doc: dict[Any, Any], expected: list[tuple[Loc, str]]
 ) -> None:
-    """A check that reads a member that is missing, has not its type, or holds something that is not a declaration does not run: the reader reports that member, and does not blame another for it. Each declaration is still in the reading."""
+    """A check that reads a member that is missing, does not have its type, or holds something that is not a declaration does not run: the reader reports that member, and does not blame another for it. Each declaration is still in the reading."""
     reading = read_array_metadata_v2(doc)
     assert reading.metadata is None
     assert [(problem.loc, problem.kind) for problem in reading.problems] == expected
@@ -447,7 +452,7 @@ _OUT_OF_ORDER: dict[Any, Any] = {
     "zarr_format": 2,
     1: 2,
 }
-"""A v2 array document that writes its members in another order than its TypedDict declares them. It has a key that is not a string and no `fill_value`, and each other member has a problem."""
+"""A v2 array document that writes its members in another order than its TypedDict declares them. It has a key that is not a string and no `fill_value`, and each other member but `zarr_format` has a problem."""
 
 
 @pytest.mark.parametrize(

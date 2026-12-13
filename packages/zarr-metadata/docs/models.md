@@ -86,7 +86,7 @@ The other v3 readers work the same way:
   the model of either kind. They work like the models' own `from_json` and
   `from_key_value`.
 
-The v2 readers read a document the same way: each member by its
+The v2 array and group readers read a document the same way: each member by its
 TypedDict first, then each member in the order the TypedDict declares
 them, its declarations in the context and its check against the members
 it depends on.
