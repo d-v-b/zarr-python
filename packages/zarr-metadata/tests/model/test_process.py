@@ -89,7 +89,7 @@ class Fault:
     unread: bool
     """Whether the member was not read: it is missing, does not have its type, or should hold a declaration and does not. No check that reads it runs."""
     silent: bool = False
-    """Whether the member holds a declaration the context refused. It was read, and it says nothing about the members it is compared with: a check that compares it (`compares`) finds no problem."""
+    """Whether the member holds a declaration the context refused that a check compares with another member (`compares`). It was read, and it says nothing about that member: the check finds no problem."""
     reads: frozenset[str] = frozenset()
     """For a problem that a check between members finds: the members the check reads, this one included. Empty for a problem of the member alone."""
     compares: frozenset[str] = frozenset()
@@ -107,12 +107,12 @@ def not_a_declaration(member: str, value: object) -> Fault:
 
 
 def flawed(member: str, value: object) -> Fault:
-    """A member that holds a declaration with a problem of its own that takes nothing from what a check compares: a check that reads the member still runs, and finds what it would without that problem."""
+    """A member that holds a declaration with a problem of its own that takes nothing from what a check compares: a check that reads the member still runs, and finds what it would without that problem. The context may have refused the declaration, when no check compares it with another member."""
     return Fault(member, value, "read", unread=False)
 
 
 def refused(member: str, value: object) -> Fault:
-    """A member that holds a declaration the context refuses, which leaves a check that compares the member nothing to find."""
+    """A member that holds a declaration the context refuses and a check compares with another member. The check has nothing to find."""
     return Fault(member, value, "read", unread=False, silent=True)
 
 
@@ -154,15 +154,14 @@ V3_ARRAY: Final = Kind(
         mistyped("data_type", MISSING),
         not_a_declaration("data_type", 5),
         flawed("data_type", {"name": "uint8", "configuration": {"x": 1}}),
-        refused(
-            "data_type",
-            {"name": "numpy.datetime64", "configuration": {"unit": "zz", "scale_factor": 1}},
-        ),
+        # The fill value below is not one of this data type either, so a
+        # reader that compared it with the refused declaration would say so.
+        refused("data_type", {"name": "fixed_length_utf32", "configuration": {"length_bytes": -4}}),
         mistyped("shape", MISSING),
         mistyped("shape", "x"),
         mistyped("chunk_grid", MISSING),
         not_a_declaration("chunk_grid", 5),
-        refused("chunk_grid", {"name": "regular", "configuration": {"chunk_shape": [0]}}),
+        flawed("chunk_grid", {"name": "regular", "configuration": {"chunk_shape": [0]}}),
         unchecked(
             "chunk_grid",
             {"name": "regular", "configuration": {"chunk_shape": [2, 2]}},
@@ -170,7 +169,7 @@ V3_ARRAY: Final = Kind(
         ),
         mistyped("chunk_key_encoding", MISSING),
         not_a_declaration("chunk_key_encoding", 5),
-        refused("chunk_key_encoding", {"name": "default", "configuration": {"separator": "x"}}),
+        flawed("chunk_key_encoding", {"name": "default", "configuration": {"separator": "x"}}),
         mistyped("fill_value", MISSING),
         unchecked("fill_value", 300, ("fill_value", "data_type")),
         mistyped("codecs", MISSING),
@@ -222,18 +221,20 @@ V2_ARRAY: Final = Kind(
         unchecked("chunks", [2, 2], ("chunks", "shape")),
         mistyped("dtype", MISSING),
         not_a_declaration("dtype", 5),
-        refused("dtype", "<f3"),
+        # The fill value below is not a boolean either, so a reader that
+        # compared it with the refused declaration would say so.
+        refused("dtype", "|b2"),
         mistyped("compressor", MISSING),
         mistyped("compressor", 5),
         not_a_declaration("compressor", {}),
-        refused("compressor", {"id": "zlib", "level": 99}),
+        flawed("compressor", {"id": "zlib", "level": 99}),
         mistyped("fill_value", MISSING),
         unchecked("fill_value", 300, ("fill_value", "dtype")),
         mistyped("order", "X"),
         mistyped("filters", MISSING),
         mistyped("filters", 5),
         not_a_declaration("filters", [5]),
-        refused("filters", [{"id": "zlib", "level": 99}]),
+        flawed("filters", [{"id": "zlib", "level": 99}]),
         mistyped("dimension_separator", "x"),
         mistyped("attributes", 5),
     ),

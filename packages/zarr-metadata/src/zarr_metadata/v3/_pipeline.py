@@ -159,8 +159,8 @@ def read_stages(
     writes it: a member of its configuration in the configuration (or at
     the configuration itself, missing, for a codec that writes none), and
     a problem with the codec as a whole at the codec, as `_codec_problems`
-    says. Each pipeline it contains is read the same way, at its location
-    in the configuration. An array -> array codec is also asked what chunk it
+    says. Each pipeline it contains is read with `read_pipeline`, at its
+    location in the configuration. An array -> array codec is also asked what chunk it
     passes on. Problems are located under `loc`, the location of the
     codecs, with each codec at its index.
     """

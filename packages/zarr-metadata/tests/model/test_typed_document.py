@@ -586,6 +586,8 @@ def test_error_typed_document_holds_no_document_when_a_declaration_is_not_one(
 TRANSPOSE_ONE = {"name": "transpose", "configuration": {"order": [0]}}
 """A transpose of one axis, as `_array()` has."""
 TRANSPOSE_TWO = {"name": "transpose", "configuration": {"order": [1, 0]}}
+TRANSPOSE_TWICE = {"name": "transpose", "configuration": {"order": [0, 0]}}
+"""A transpose the scope refuses: its `order` is not a permutation."""
 """A transpose of two axes: `_array()` has one."""
 SHARD_OF_TWO = {
     "name": "sharding_indexed",
@@ -606,7 +608,7 @@ SHARD_OUT_OF_ORDER = {
         "index_codecs": [{"name": "bytes", "configuration": {"endian": "little"}}],
     },
 }
-"""A shard whose inner codecs are out of order, and nothing else is wrong with."""
+"""A shard whose only problem is the order of its inner codecs."""
 
 
 def _piped(reading: ZarrV3ArrayMetadataReading) -> bool:
@@ -782,6 +784,15 @@ GRID_OF_TWO = (("chunk_grid", "configuration", "chunk_shape"), "invalid_value")
             ],
             True,
         ),
+        # So does a refused codec of another kind.
+        (
+            _array(codecs=["bytes", TRANSPOSE_TWICE]),
+            [
+                (("codecs", 1, "configuration", "order"), "invalid_value"),
+                (("codecs", 1), "invalid_value"),
+            ],
+            True,
+        ),
         # A declaration's own problem is a fact about that declaration, so
         # it is reported whatever else is wrong.
         (
@@ -810,6 +821,7 @@ GRID_OF_TWO = (("chunk_grid", "configuration", "chunk_shape"), "invalid_value")
         "a-grid-that-is-a-number-and-codecs-out-of-order",
         "a-data-type-that-is-not-json-and-codecs-out-of-order",
         "a-codec-the-scope-refuses-and-codecs-out-of-order",
+        "an-array-codec-the-scope-refuses-after-the-array-to-bytes-codec",
         "a-shape-that-is-not-an-array-beside-a-codec-with-a-problem",
     ],
 )

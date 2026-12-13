@@ -112,8 +112,9 @@ the shape, the chunk grid or the data type was not read, they are not
 read as a pipeline. A pipeline that a codec holds, as a shard holds its
 inner codecs and index codecs, is read from the chunk the codec
 receives, so then its codecs are not checked against a chunk, and
-their order is not checked. One entry of `codecs` that is not a
-declaration stops both checks.
+their order is not checked. The same holds for a pipeline held by a
+codec the context refused. One entry of `codecs` that is not a
+declaration stops both checks on the codecs of the document.
 
 Any other problem inside a declaration does not stop a check that reads
 it: a `level` out of range, a key the configuration does not declare, a
