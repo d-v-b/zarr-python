@@ -103,7 +103,7 @@ For each declaration, we do two steps:
 1. **Resolve** the name. We look up the name of the declaration in the registry.
 2. **Validate** the configuration. If we found a match, we must then ensure that the configuration of the JSON value works for the type we resolved.
 
-What if a name isn't in the registry? This is **not** a problem with the document. The document might be perfectly valid, and written by a program with a bigger registry than ours. An unknown name tells us something about our registry, not about the document. So we don't report it as a problem. Instead we mark the declaration as **unknown** and skip the second step. The program that reads the document decides what to do with it. A program that only needs to list the arrays in a hierarchy might be fine with an unknown codec. A program that decodes chunks is not, and it can try again with a more comprehensive registry. There is one exception. The spec has a [naming rule](https://github.com/zarr-developers/zarr-specs/blob/v3.1.0/docs/v3/core/index.rst#L1571-L1607) for registered names. A name that breaks that rule and is not a URI, such as `"MyCodec"`, is reported as a problem, whatever the registry holds.
+What if a name isn't in the registry? This is **not** a problem with the document. The document might be perfectly valid, and written by a program with a bigger registry than ours. An unknown name tells us something about our registry, not about the document. So we don't report it as a problem. Instead we mark the declaration as **unknown** and skip the second step. The program that reads the document decides what to do with it. A program that only needs to list the arrays in a hierarchy might be fine with an unknown codec. A program that decodes chunks is not, unless it may ignore the codec, which the last section of this page describes. It can try again with a more comprehensive registry. There is one exception to an unknown name not being a problem. The spec has a [naming rule](https://github.com/zarr-developers/zarr-specs/blob/v3.1.0/docs/v3/core/index.rst#L1571-L1607) for registered names. A name that breaks that rule and is not a URI, such as `"MyCodec"`, is reported as a problem, whatever the registry holds.
 
 If the name is in the registry, we validate the configuration. Suppose our metadata JSON had the following `chunk_grid` member: `"chunk_grid": {"name": "regular", "configuration": "error"}`. Say we resolved the name `"regular"` to the [regular chunk grid](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/chunk-grids/regular-grid/index.html) defined in the core spec. Before we can interpret this chunk grid, we must check the structure of the `configuration` member. The spec requires `configuration` to be a JSON object with a `chunk_shape` member. `chunk_shape` must be a JSON array of integers. Our `"configuration": "error"` member has the wrong type, so this is a problem localized to `/chunk_grid/configuration`.
 
@@ -175,7 +175,7 @@ A codec is unknown when the current context has no definition for it. If the pip
 
 This procedure yields one of two values:
 
-1. A Zarr metadata object where every known declaration is valid on its own and consistent with every other known declaration. If no declaration is unknown, this is the metadata that a program can use to decode chunks. If some declaration is unknown, the program needs a registry that knows it before it can decode chunks.
+1. A Zarr metadata object where every known declaration is valid on its own and consistent with every other known declaration. If no declaration is unknown, this is the metadata that a program can use to decode chunks. If some declaration is unknown, the program needs a registry that knows it before it can decode chunks, unless it may ignore the declaration, which the next section describes.
 2. An enumeration of localized consistency problems, e.g. "`/chunk_grid/configuration/chunk_shape`: expected one chunk length per dimension of `shape`".
 
 ## How `zarr-metadata` implements these stages
@@ -226,16 +226,11 @@ for problem in problems:
 # ('configuration', 'level') invalid_value
 ```
 
-A declaration with an unknown name is called **unclaimed**, because no definition in the context claims that name. It is not reported as a problem: it is read as an `UnclaimedDeclaration`, and the checks that depend on it are skipped, as described above. So an empty `reading.problems` does not mean that every declaration is known. A program that decodes chunks should also check that no declaration is unclaimed. A model's `unclaimed_declarations` lists each one, at any depth, by its location. It leaves out an extra field that says `"must_understand": false`, with everything in it, since a reader may ignore it.
+An **unclaimed declaration** has a name the current context does not recognize. The ordinary metadata reader preserves the declaration and skips checks that depend on its definition. A model's `unclaimed_declarations` lists the unknown declarations a reader must understand. It leaves out any unknown declaration that is optional or enclosed by one marked `"must_understand": false`.
 
-The metadata reader accepts `"must_understand": false` on v3 codecs and storage transformers. It preserves the flag when writing metadata back.
+`read_openable_node_metadata_v3` checks the metadata a reader plans to use. It keeps the ordinary validation problems and adds an `unclaimed_declaration` problem for each required unknown declaration and each unknown declaration that requires a choice about an optional codec or storage transformer. The latter includes `ctx["optional_at"]`, the paths the caller could consider omitting. An optional top-level extra field still waives the requirement to understand the field and its contents.
 
-To report each unclaimed declaration that a reader must understand as a problem too, read the document with `read_openable_node_metadata_v3`. Its problems are:
-
-1. the problems of `read_node_metadata_v3`,
-2. then one problem of kind `unclaimed_declaration` for each declaration that a reader must understand and that nothing in the context claims.
-
-So its reading has no problems exactly when a reader that understands the context can open the node:
+If the caller chooses to omit an optional declaration, it passes the revised document to the same reader. The checks apply to that document, including the requirements of every declaration that remains. For example, removing the only possible array → bytes codec leaves an invalid pipeline. These checks use metadata and the given context. Decoding also depends on the reader's implementation and the stored chunks.
 
 ```python test="true" session="parsing-validation"
 from zarr_metadata.model import read_openable_node_metadata_v3

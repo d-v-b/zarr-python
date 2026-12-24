@@ -187,7 +187,41 @@ are the package's own choice. Each entry says which.
   and one or more URI characters. So the package accepts `"foo:bar"`,
   which the spec lists as an invalid name.
 
-The v3 [core spec](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/core/index.html#must-understand) permits `"must_understand": false` on codecs, storage transformers, and extra fields. A data type, chunk grid, or chunk key encoding cannot set it to `false`.
+**A codec or a storage transformer may say `must_understand: false`.
+A data type, a chunk grid and a chunk key encoding may not.**
+
+- The
+  [core spec](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/core/index.html#must-understand)
+  says so: "An extension object MAY explicitly set `must_understand=False`
+  if implementations can ignore its presence", and this "is not supported
+  for the following extension points: data type, chunk grid, and chunk key
+  encoding". It does not say what a reader that understands the
+  declaration does with it, or how a writer writes it back. The rest of
+  this entry is what the package does.
+- A codec or a storage transformer that says it is read like any other.
+  If a definition in the context claims its name, its configuration is
+  checked, and a problem in it is reported. A codec the context claims is
+  read as part of the `codecs` list, and the checks across the list
+  apply to it.
+- The declaration's `must_understand` is then `False`.
+  `unclaimed_declarations` leaves the declaration out when nothing in the
+  context claims it, and leaves out every declaration inside one that
+  says it.
+- The member is kept wherever the declaration is written, also by
+  `canonicalize`. A reader that does not understand the declaration may
+  ignore it only when the member is there. So a declaration that says it
+  does not equal the same declaration without it. A Zarr v3.0 reader does
+  not accept the member in `codecs`.
+- The package does not check that ignoring the declaration is safe. That
+  is the writer's statement.
+- `read_openable_node_metadata_v3` checks the supplied document. An unknown
+  codec or storage transformer in a part of the document that can be omitted
+  still needs a decision from the caller. The diagnostic asks the caller to
+  resolve the declaration or supply revised metadata. Reading the revised
+  document checks its structure, codec ordering, and required declarations
+  in their new locations.
+- On an unknown top-level member, the same member lets a reader skip
+  that member.
 
 **A v3 `regular` chunk grid's chunk lengths must be at least 1**, even
 along a dimension of length 0.

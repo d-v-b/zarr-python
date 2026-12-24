@@ -33,9 +33,10 @@ They undo each bug with `repair_node_metadata_v3` or
 `repair_node_metadata_v2` before the strict read, and report what they
 changed. A reader accepts a declaration that nothing in its scope claims
 (an unknown codec, or an unknown top-level member), and a model lists each
-one a reader must understand in `unclaimed_declarations`. To also report
-each one as a problem, so that a reading has no problems exactly when a
-reader can open the node, use `read_openable_node_metadata_v3`.
+one a reader must understand in `unclaimed_declarations`.
+`read_openable_node_metadata_v3` also reports any unknown codecs or
+storage transformers that the caller needs to resolve or omit. The caller
+can pass revised metadata to the same function after choosing an omission.
 `zarr_metadata.json_schema` writes a JSON Schema of what the v3
 readers read, except for the rules. One declaration on its own is read with
 `zarr_metadata.definition.resolve`.

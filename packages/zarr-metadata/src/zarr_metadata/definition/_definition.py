@@ -1330,7 +1330,7 @@ class UnclaimedDeclaration:
 
     @property
     def must_understand(self) -> bool:
-        """Whether a reader must understand the declaration. False when a codec, a storage transformer or an extra field says `"must_understand": false`."""
+        """Whether a reader must understand the declaration. False when a codec, a storage transformer or an extra field says `"must_understand": false`: a reader that does not understand it may ignore it, and a model's `unclaimed_declarations` leaves it out."""
         return self.read_as._must_understand(self.json)
 
     def __eq__(self, other: object) -> bool:
@@ -1632,6 +1632,18 @@ Nested: TypeAlias = Mapping[Loc, ResolvedDeclaration[Any]]
 def is_declaration(value: object) -> TypeGuard[ResolvedDeclaration[Any]]:
     """Whether `value` is a declaration that a scope read: `AcceptedDeclaration`, `UnclaimedDeclaration` or `RefusedDeclaration`."""
     return isinstance(value, _DECLARATIONS)
+
+
+def must_understand_as_written(kind: type[Definition[Any]], written: object) -> bool:
+    """Whether a reader must understand a declaration of `kind` that a document writes as `written`, the value at the declaration's location.
+
+    A declaration answers this itself, as `must_understand`, from its
+    `json`. One that is not JSON holds no `json` and answers True. A
+    reader that has the document asks this instead, so that a declaration
+    that says `"must_understand": false` beside a value that is not JSON
+    is still one a reader may ignore.
+    """
+    return kind._must_understand_written(written)
 
 
 def held(

@@ -16,6 +16,7 @@ from zarr_metadata._json import (
     non_string_key,
     outside_of,
     refine_json,
+    value_at,
     with_input,
     within,
 )
@@ -27,6 +28,7 @@ from zarr_metadata.definition._definition import (
     canonical_of,
     held,
     is_declaration,
+    must_understand_as_written,
 )
 from zarr_metadata.definition._scope import Conflict, claim_key
 from zarr_metadata.v3._definition import ExtraFieldDefinition
@@ -238,16 +240,61 @@ def canonical_members(
     return canonical
 
 
-def unclaimed_declarations_of(
-    declarations: Iterable[tuple[Loc, ResolvedDeclaration[Any]]], waived: Iterable[str]
-) -> dict[Loc, UnclaimedDeclaration]:
-    """Each of `declarations` (a reading's declarations, at every depth) that nothing in scope claims, by its location, except one inside an extra field whose key is in `waived`: a member that says `"must_understand": false`, which a reader may ignore whole, whether or not a definition claims it."""
-    ignored = frozenset(waived)
-    return {
-        loc: declaration
-        for loc, declaration in declarations
+@dataclass(frozen=True, slots=True)
+class UnresolvedDeclaration:
+    """An unclaimed declaration and the optional declarations that could cover it."""
+
+    loc: Loc
+    declaration: UnclaimedDeclaration
+    optional_at: tuple[Loc, ...]
+    """Locations marked optional, from the outermost declaration to this one if it is optional."""
+
+
+@dataclass(frozen=True, slots=True)
+class MetadataAssessment:
+    """Validation problems and unresolved declarations in the supplied document."""
+
+    problems: tuple[ValidationProblem, ...]
+    unresolved: tuple[UnresolvedDeclaration, ...]
+
+
+def assess_metadata(
+    declarations: Iterable[tuple[Loc, ResolvedDeclaration[Any]]],
+    problems: tuple[ValidationProblem, ...],
+    document: object = UNSET,
+) -> MetadataAssessment:
+    """Collect what the reading establishes. An optional location is a candidate for omission whose effect the caller can check by reading the revised document."""
+    found = tuple(declarations)
+    optional = {
+        loc for loc, declaration in found if not _must_be_understood(declaration, loc, document)
+    }
+    unresolved = tuple(
+        UnresolvedDeclaration(
+            loc,
+            declaration,
+            tuple(loc[:depth] for depth in range(len(loc) + 1) if loc[:depth] in optional),
+        )
+        for loc, declaration in found
         if isinstance(declaration, UnclaimedDeclaration)
-        and not (len(loc) != 0 and loc[0] in ignored)
+    )
+    return MetadataAssessment(problems, unresolved)
+
+
+def _must_be_understood(declaration: ResolvedDeclaration[Any], loc: Loc, document: object) -> bool:
+    """Read the flag from the original document when the declaration contains a value that is not JSON."""
+    if declaration.json is UNSET and document is not UNSET:
+        return must_understand_as_written(declaration.read_as, value_at(document, loc))
+    return declaration.must_understand
+
+
+def unclaimed_declarations_of(
+    declarations: Iterable[tuple[Loc, ResolvedDeclaration[Any]]],
+) -> dict[Loc, UnclaimedDeclaration]:
+    """Return unclaimed declarations that have no optional declaration at or above their location."""
+    return {
+        item.loc: item.declaration
+        for item in assess_metadata(declarations, ()).unresolved
+        if not item.optional_at
     }
 
 

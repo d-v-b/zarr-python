@@ -353,11 +353,6 @@ def must_understand_subset(
     }
 
 
-def waived_members(values: Mapping[str, object]) -> list[str]:
-    """The keys of the extra fields in `values` (by key, as written) that say `"must_understand": false`, which a reader may ignore."""
-    return [key for key, value in values.items() if _waived(value)]
-
-
 def _waived(value: object) -> bool:
     """Whether `value`, an extra field as written, is an object that says `"must_understand": false`."""
     return is_object(value) and value.get("must_understand") is False
@@ -552,17 +547,16 @@ class ZarrV3ArrayMetadata(Keyed):
 
     @property
     def unclaimed_declarations(self) -> dict[Loc, UnclaimedDeclaration]:
-        """Every declaration nothing in scope claims, at any depth, by its location in the document, except an extra field that says `"must_understand": false` and every declaration inside it, claimed or not, since a reader may ignore such a member whole.
+        """Every declaration nothing in scope claims and a reader must understand, at any depth, by its location in the document. A codec, a storage transformer or an extra field that says `"must_understand": false` is left out, with every declaration inside it, claimed or not, since a reader may ignore it whole.
 
-        This answers whether a reader can open the array: the spec requires
-        a reader to refuse a node with a declaration it does not understand, and
-        the scope is what the reader understands. A codec inside a shard is
-        located inside the shard's configuration. The model only reports
-        these declarations; refusing to open is up to the reader.
+        The spec requires a reader to refuse a node with a declaration it
+        does not understand, and the scope is what the reader understands.
+        A codec inside a shard is located inside the shard's configuration.
+        The model only reports these declarations; refusing to open is up to
+        the reader. After choosing any omissions, pass the revised metadata
+        to `read_openable_node_metadata_v3` to check it.
         """
-        return unclaimed_declarations_of(
-            self._reading.declarations(), waived_members(self._shown[2])
-        )
+        return unclaimed_declarations_of(self._reading.declarations())
 
     @property
     def must_understand_fields(self) -> dict[str, ZarrV3ExtensionField]:
