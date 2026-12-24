@@ -3,7 +3,7 @@
 from collections.abc import Mapping
 from typing import Annotated, Final, Literal, NotRequired
 
-from annotated_types import Ge
+from annotated_types import Ge, MinLen
 from typing_extensions import TypedDict
 
 from zarr_metadata._common import JSONValue
@@ -47,7 +47,7 @@ class ZarrV3ArrayMetadataJSON(TypedDict, extra_items=ZarrV3ExtensionField):
 
     Which JSON values it may take depends on `data_type`.
     """
-    codecs: tuple[ZarrV3CodecDeclaration, ...]
+    codecs: Annotated[tuple[ZarrV3CodecDeclaration, ...], MinLen(1)]
     """The codecs that encode each chunk, in encoding order.
 
     Zero or more array -> array codecs, then exactly one array -> bytes codec,
@@ -55,7 +55,7 @@ class ZarrV3ArrayMetadataJSON(TypedDict, extra_items=ZarrV3ExtensionField):
     (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L974-L983).
     """
     attributes: NotRequired[Mapping[str, JSONValue]]
-    """User attributes: arbitrary JSON values by string key."""
+    """User attributes: arbitrary JSON values by string key. A float here may also be NaN or an infinity, which is not JSON, and which Python's `json` module writes by default as the bare token `NaN`, `Infinity` or `-Infinity`."""
     storage_transformers: NotRequired[tuple[ZarrV3StorageTransformerDeclaration, ...]]
     """The storage transformers between the array and its store.
 

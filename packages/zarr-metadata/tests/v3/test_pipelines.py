@@ -8,23 +8,33 @@ type, pass through.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+import dataclasses
+from typing import TYPE_CHECKING, Any, NotRequired, cast
 
 import pytest
 from typing_extensions import TypedDict
 
+from zarr_metadata._json import json_text
 from zarr_metadata.definition import (
+    AcceptedDeclaration,
     EmptyConfiguration,
     Nested,
     ResolvedDeclaration,
+    canonical_of,
     resolve,
 )
 from zarr_metadata.model import (
     ZarrV3ArrayMetadata,
     read_array_metadata_v3,
 )
+from zarr_metadata.v3._definition import unchanged_for_chunk
 from zarr_metadata.v3._pipeline import (
     read_pipeline,
+)
+from zarr_metadata.v3.codec.bytes import BYTES_CODEC, BytesCodecConfiguration
+from zarr_metadata.v3.codec.sharding_indexed import (
+    SHARDING_INDEXED_CODEC,
+    ShardingIndexedCodecConfiguration,
 )
 from zarr_metadata.v3.definition import (
     CORE_AND_EXTENSIONS_CONTEXT,
@@ -37,6 +47,7 @@ from zarr_metadata.v3.definition import (
     ZarrV3CodecDeclaration,
     ZarrV3Context,
     ZarrV3DataTypeDeclaration,
+    codec_for_chunk,
 )
 
 if TYPE_CHECKING:
@@ -67,7 +78,39 @@ ACME_SHUFFLE = ArrayArrayCodecDefinition(
 )
 """An array -> array codec that does not declare its output chunk."""
 
-CONTEXT = CORE_AND_EXTENSIONS_CONTEXT.union(ZarrV3Context(codecs=[ACME_TILE, ACME_SHUFFLE]))
+
+class AcmePackConfiguration(TypedDict, closed=True):
+    mode: NotRequired[str]
+
+
+def _lower_mode(configuration: AcmePackConfiguration) -> AcmePackConfiguration:
+    """`mode` in lower case, since `acme.pack` reads it whatever its case."""
+    if "mode" not in configuration:
+        return configuration
+    return {"mode": configuration["mode"].lower()}
+
+
+def _mode_for_chunk(
+    configuration: AcmePackConfiguration, nested: Nested, chunk: Chunk
+) -> AcmePackConfiguration:
+    """Without a `mode` of `"auto"`, which is what `acme.pack` does without a `mode` for a data type the scope read."""
+    if isinstance(chunk.data_type, AcceptedDeclaration) and configuration.get("mode") == "auto":
+        return {}
+    return configuration
+
+
+ACME_PACK = ArrayBytesCodecDefinition(
+    name="acme.pack",
+    configuration=AcmePackConfiguration,
+    size="static",
+    canonical=_lower_mode,
+    chunk_canonical=_mode_for_chunk,
+)
+"""An array -> bytes codec with both a `canonical` and a `chunk_canonical`: the second simplifies what the first writes."""
+
+CONTEXT = CORE_AND_EXTENSIONS_CONTEXT.union(
+    ZarrV3Context(codecs=[ACME_TILE, ACME_SHUFFLE, ACME_PACK])
+)
 
 UINT8 = resolve("uint8", DataTypeDefinition, CONTEXT)[0]
 
@@ -147,10 +190,36 @@ def _lengths(*axes: set[int]) -> tuple[frozenset[int], ...]:
         # chunk with unknown shape and data type.
         (["acme.shuffle", "bytes"], CHUNK, [CHUNK, Chunk()]),
         # So does a codec that nothing in scope claims, which might be of any
-        # kind. A pipeline that holds one may have it as its array -> bytes codec.
+        # kind.
         (["zfpy", "bytes"], CHUNK, [CHUNK, Chunk()]),
-        (["zfpy"], CHUNK, [CHUNK]),
         (["bytes", "zfpy"], CHUNK, [CHUNK, None]),
+        (["zfpy", "bytes", "acme.vlen"], CHUNK, [CHUNK, Chunk(), None]),
+        # A pipeline with no claimed array -> bytes codec may have an unclaimed
+        # codec as its array -> bytes codec: one with only array -> array
+        # codecs claimed before it, and only bytes -> bytes codecs claimed
+        # after it.
+        (["zfpy"], CHUNK, [CHUNK]),
+        (["zfpy", GZIP], CHUNK, [CHUNK, None]),
+        ([_transpose(1, 0), "zfpy"], CHUNK, [CHUNK, Chunk(_lengths({2}, {4}), UINT8)]),
+        (
+            [_transpose(1, 0), "zfpy", GZIP, "crc32c"],
+            CHUNK,
+            [CHUNK, Chunk(_lengths({2}, {4}), UINT8), None, None],
+        ),
+        # Either of two unclaimed codecs may be it.
+        (["zfpy", "acme.vlen"], CHUNK, [CHUNK, None]),
+        (
+            [_transpose(1, 0), "zfpy", "acme.vlen", GZIP],
+            CHUNK,
+            [CHUNK, Chunk(_lengths({2}, {4}), UINT8), None, None],
+        ),
+        # One unclaimed codec that may be it is enough, whatever the others
+        # must be.
+        (
+            ["zfpy", _transpose(1, 0), "acme.vlen", GZIP, "acme.sum"],
+            CHUNK,
+            [CHUNK, Chunk(), Chunk(), None, None],
+        ),
         # A chunk with unknown properties stays unknown, and no codec rejects it.
         ([_transpose(1, 0, 2), "bytes"], Chunk(), [Chunk(), Chunk()]),
         # `bytes` requires an `endian` for values of several bytes, and accepts
@@ -228,6 +297,55 @@ def test_error_a_second_array_to_bytes_codec() -> None:
 @pytest.mark.parametrize("codecs", [[], [GZIP], [_transpose(0, 1)]])
 def test_error_a_pipeline_without_an_array_to_bytes_codec(codecs: list[JSONValue]) -> None:
     assert _problems(codecs) == [((), "invalid_value")]
+
+
+@pytest.mark.parametrize(
+    "codecs",
+    [
+        # After gzip, the unclaimed codec would have to take bytes.
+        [GZIP, "zfpy"],
+        [GZIP, "zfpy", "crc32c"],
+        [_transpose(0, 1), GZIP, "zfpy"],
+        # Before transpose, the unclaimed codec would have to return an array.
+        ["zfpy", _transpose(0, 1)],
+        ["zfpy", _transpose(0, 1), GZIP],
+        [_transpose(0, 1), "zfpy", _transpose(0, 1)],
+        # Neither of two unclaimed codecs can be it, whether or not the claimed
+        # codec that rules one out is next to it.
+        ["zfpy", _transpose(0, 1), GZIP, "acme.vlen"],
+        [GZIP, "zfpy", "acme.vlen"],
+        ["zfpy", "acme.vlen", _transpose(0, 1)],
+    ],
+)
+def test_error_a_pipeline_whose_unclaimed_codecs_cannot_be_its_array_to_bytes_codec(
+    codecs: list[JSONValue],
+) -> None:
+    # Report the missing encoder at the pipeline location.
+    assert [(p.loc, p.kind, p.message) for p in _read(codecs, CHUNK)[1]] == [
+        ((), "invalid_value", "expected an array -> bytes codec, got none")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("codecs", "other"),
+    [
+        # A codec whose configuration has a problem is still claimed, so its
+        # kind is known.
+        (
+            [{"name": "gzip", "configuration": {"level": 99}}, "zfpy"],
+            ((0, "configuration", "level"), "invalid_value"),
+        ),
+        # A codec out of order is reported too.
+        ([GZIP, _transpose(0, 1), "zfpy"], ((1,), "invalid_value")),
+        ([GZIP, "zfpy", _transpose(0, 1)], ((2,), "invalid_value")),
+    ],
+)
+def test_error_an_unclaimed_codec_that_cannot_be_the_array_to_bytes_codec_beside_another_problem(
+    codecs: list[JSONValue], other: tuple[tuple[str | int, ...], str]
+) -> None:
+    # The pipeline is reported for having no array -> bytes codec, after the
+    # other problem.
+    assert _problems(codecs) == [other, ((), "invalid_value")]
 
 
 def test_error_a_transpose_order_with_another_number_of_axes_than_its_chunk() -> None:
@@ -422,6 +540,7 @@ def test_error_a_transition_that_builds_a_chunk_of_something_else(
     ("kind", "attribute"),
     [
         (BytesBytesCodecDefinition, "chunk_rules"),
+        (BytesBytesCodecDefinition, "chunk_canonical"),
         (BytesBytesCodecDefinition, "transition"),
         (BytesBytesCodecDefinition, "pipelines"),
         (ArrayBytesCodecDefinition, "transition"),
@@ -468,6 +587,18 @@ def test_error_an_array_document_s_codecs_out_of_order_or_not_fitting_its_chunks
         (("codecs", 0, "configuration", "order"), "invalid_value"),
         (("codecs", 1, "configuration"), "missing_key"),
     ]
+
+
+def test_error_an_array_document_s_unclaimed_codec_that_cannot_be_its_array_to_bytes_codec() -> (
+    None
+):
+    # The problem is located at the document's codecs, and the document
+    # has no model.
+    document = dict(ZarrV3ArrayMetadata.create_default(shape=(4, 4)).to_json())
+    document["codecs"] = [GZIP, "acme.codec"]
+    reading = read_array_metadata_v3(document)
+    assert [(p.loc, p.kind) for p in reading.problems] == [(("codecs",), "invalid_value")]
+    assert reading.metadata is None
 
 
 class AcmeHolderConfiguration(TypedDict, closed=True):
@@ -545,3 +676,306 @@ def test_error_a_stage_s_inner_pipelines_are_read_only() -> None:
         stage.inner["codecs"] = ()  # pyright: ignore[reportIndexIssue]
     for again in (pickle.loads(pickle.dumps(stages)), copy.deepcopy(stages)):
         assert again == stages
+
+
+BIG: JSONValue = {"name": "bytes", "configuration": {"endian": "big"}}
+
+BARE: JSONValue = {"name": "bytes"}
+
+CRC32C: JSONValue = {"name": "crc32c"}
+
+
+def _shard(*codecs: JSONValue, index_codecs: tuple[JSONValue, ...] = (LITTLE, CRC32C)) -> JSONValue:
+    """A shard of inner chunks of 2 by 1 that encodes them with `codecs`, and its index with `index_codecs`."""
+    return {
+        "name": "sharding_indexed",
+        "configuration": {
+            "chunk_shape": [2, 1],
+            "codecs": list(codecs),
+            "index_codecs": list(index_codecs),
+        },
+    }
+
+
+def _pack(mode: str) -> JSONValue:
+    return {"name": "acme.pack", "configuration": {"mode": mode}}
+
+
+def _simplest(codecs: list[JSONValue], chunk: Chunk) -> list[JSONValue]:
+    """Each codec of a pipeline that receives `chunk`, in its simplest spelling for the chunk it receives."""
+    stages, problems = _read(codecs, chunk)
+    assert problems == ()
+    return [codec_for_chunk(stage) for stage in stages]
+
+
+@pytest.mark.parametrize(
+    ("data_type", "codecs", "simplest"),
+    [
+        # Each value takes one byte, so `endian` means nothing.
+        ("uint8", [LITTLE], [BARE]),
+        ("int8", [BIG], [BARE]),
+        ("bool", [LITTLE], [BARE]),
+        ("r8", [LITTLE], [BARE]),
+        ("uint8", [BARE], [BARE]),
+        ("uint8", [_transpose(1, 0), LITTLE, GZIP], [_transpose(1, 0), BARE, GZIP]),
+        # Each value takes several bytes, so `endian` says how they are ordered.
+        ("uint16", [LITTLE], [LITTLE]),
+        ("float32", [BIG], [BIG]),
+        ("r16", [LITTLE], [LITTLE]),
+        # The codec is simplified for the chunk it receives, not for the array's data type.
+        ("uint8", [_cast("float32"), LITTLE], [_cast("float32"), LITTLE]),
+        ("uint16", [_cast("uint8"), BIG], [_cast("uint8"), BARE]),
+        # A shard's inner codecs receive the shard's data type, and its index codecs `uint64`.
+        ("uint8", [_shard(LITTLE)], [_shard(BARE)]),
+        ("uint16", [_shard(LITTLE)], [_shard(LITTLE)]),
+        ("uint8", [_shard(_shard(BIG))], [_shard(_shard(BARE))]),
+        ("uint8", [_cast("uint16"), _shard(LITTLE)], [_cast("uint16"), _shard(LITTLE)]),
+        ("uint16", [_shard(_cast("uint8"), LITTLE)], [_shard(_cast("uint8"), BARE)]),
+        # Nothing is known of the values, so nothing is simplified.
+        ("acme.t", [LITTLE], [LITTLE]),
+        ("uint8", ["acme.shuffle", LITTLE], [{"name": "acme.shuffle"}, LITTLE]),
+        ("uint8", ["acme.unclaimed", LITTLE], [{"name": "acme.unclaimed"}, LITTLE]),
+        # A codec is simplified for its chunk in the spelling its `canonical` gives it.
+        ("uint8", [_pack("auto")], [{"name": "acme.pack"}]),
+        ("uint8", [_pack("AUTO")], [{"name": "acme.pack"}]),
+        ("uint8", [_pack("FAST")], [_pack("fast")]),
+        ("acme.t", [_pack("AUTO")], [_pack("auto")]),
+    ],
+)
+def test_a_codec_is_written_in_the_simplest_spelling_for_the_chunk_it_receives(
+    data_type: JSONValue, codecs: list[JSONValue], simplest: list[JSONValue]
+) -> None:
+    """`codec_for_chunk` writes each codec as its `chunk_canonical` simplifies it for the chunk it receives, and each codec of a pipeline it contains for the chunk that one receives. A codec with nothing to simplify is written as `canonical_of` writes it."""
+    found = _simplest(codecs, _of(data_type))
+    assert json_text(found) == json_text(simplest)
+    # The simplest spelling reads without a problem, and has nothing left to simplify.
+    assert json_text(_simplest(found, _of(data_type))) == json_text(simplest)
+    stages, _ = _read(simplest, _of(data_type))
+    assert [codec_for_chunk(stage) for stage in stages] == [
+        canonical_of(stage.codec, ()) for stage in stages
+    ]
+
+
+def test_a_codec_with_a_problem_for_its_chunk_is_not_simplified() -> None:
+    """A codec the chunk rules find a problem with keeps its own configuration, and its `chunk_canonical` is not asked. A codec the scope refused has no simplest spelling."""
+    # `bytes` does not encode values that vary in size, and `gzip` requires a level.
+    stages, problems = _read([LITTLE, {"name": "gzip", "configuration": {}}], _of("string"))
+    assert [problem.loc for problem in problems] == [(1, "configuration", "level"), (0,)]
+    assert [codec_for_chunk(stage) for stage in stages] == [LITTLE, None]
+    # A `chunk_canonical` that would drop the `endian` whatever the chunk is not asked either.
+    eager = _bytes_with(lambda configuration, nested, chunk: {})
+    stages, problems = read_pipeline([eager], _of("string"))
+    assert [problem.loc for problem in problems] == [(0,)]
+    assert codec_for_chunk(stages[0]) == {
+        "name": "acme.bytes",
+        "configuration": {"endian": "little"},
+    }
+
+
+class AcmeLeveledConfiguration(TypedDict, closed=True):
+    codecs: tuple[ZarrV3CodecDeclaration, ...]
+    level: NotRequired[int]
+
+
+def _leveled(chunk_canonical: object, *codecs: JSONValue) -> Stage:
+    """The stage, for `CHUNK`, of a codec `acme.leveled` that holds `codecs` and a `level` of 3, and whose `chunk_canonical` is `chunk_canonical`. It declares no pipelines, so the codecs it holds are left as they are."""
+    leveled = ArrayBytesCodecDefinition(
+        name="acme.leveled",
+        configuration=AcmeLeveledConfiguration,
+        size="dynamic",
+        chunk_canonical=chunk_canonical,  # pyright: ignore[reportArgumentType]
+    )
+    declaration = {"name": "acme.leveled", "configuration": {"codecs": list(codecs), "level": 3}}
+    codec = resolve(declaration, CodecDefinition, CONTEXT.union(ZarrV3Context(codecs=[leveled])))[0]
+    return read_pipeline([codec], CHUNK)[0][0]
+
+
+REFUSED_GZIP: JSONValue = {"name": "gzip", "configuration": {"level": 99}, "must_understand": False}
+"""A codec with problems of its own: no such level, and a codec may not waive `must_understand`. A codec that holds it has no simplest spelling."""
+
+
+def test_a_chunk_canonical_that_simplifies_its_own_members_is_taken_at_its_word() -> None:
+    """A result that drops the codec's own `level` and keeps each nested declaration as it was given passes every check, though it spells an array as a list."""
+    stage = _leveled(
+        lambda configuration, nested, chunk: {"codecs": list(configuration["codecs"])},
+        LITTLE,
+        GZIP,
+    )
+    assert codec_for_chunk(stage) == {
+        "name": "acme.leveled",
+        "configuration": {"codecs": (LITTLE, GZIP)},
+    }
+
+
+@pytest.mark.parametrize(
+    "held",
+    [
+        REFUSED_GZIP,
+        # A declaration refused inside one the codec holds.
+        {
+            "name": "sharding_indexed",
+            "configuration": {
+                "chunk_shape": [2, 1],
+                "codecs": [LITTLE, REFUSED_GZIP],
+                "index_codecs": [LITTLE],
+            },
+        },
+    ],
+    ids=["held", "held-inside"],
+)
+def test_a_codec_that_holds_a_refused_declaration_has_no_simplest_spelling(
+    held: JSONValue,
+) -> None:
+    """A codec that holds a declaration its definition refused, at any depth, has no simplest spelling, and its `chunk_canonical` is not asked."""
+    asked: list[object] = []
+    stage = _leveled(lambda configuration, nested, chunk: asked.append(configuration), LITTLE, held)
+    assert codec_for_chunk(stage) is None
+    assert asked == []
+
+
+def test_a_codec_with_the_default_chunk_canonical_is_written_as_canonical_of_writes_it() -> None:
+    """A codec whose definition keeps the default `chunk_canonical` is simplified for no chunk: it is written as `canonical_of` writes it, though a `bytes` codec drops its `endian` for the same chunk."""
+    plain = dataclasses.replace(BYTES_CODEC, name="acme.bytes", chunk_canonical=unchanged_for_chunk)
+    declaration = {"name": "acme.bytes", "configuration": {"endian": "little"}}
+    codec = resolve(declaration, CodecDefinition, CONTEXT.union(ZarrV3Context(codecs=[plain])))[0]
+    assert codec_for_chunk(_stage(codec, CHUNK)) == declaration == canonical_of(codec, ())
+
+
+def _bytes_with(chunk_canonical: object) -> ResolvedDeclaration[CodecDefinition[Any]]:
+    """A `bytes` codec with `endian`, read by a definition whose `chunk_canonical` is `chunk_canonical`."""
+    lying = dataclasses.replace(BYTES_CODEC, name="acme.bytes", chunk_canonical=chunk_canonical)
+    declaration = {"name": "acme.bytes", "configuration": {"endian": "little"}}
+    return resolve(declaration, CodecDefinition, CONTEXT.union(ZarrV3Context(codecs=[lying])))[0]
+
+
+def _stage(codec: ResolvedDeclaration[CodecDefinition[Any]], chunk: Chunk) -> Stage:
+    stages, problems = read_pipeline([codec], chunk)
+    assert problems == ()
+    return stages[0]
+
+
+def test_error_a_chunk_canonical_the_definition_does_not_allow() -> None:
+    stage = _stage(_bytes_with(lambda configuration, nested, chunk: {"endian": "middle"}), CHUNK)
+    with pytest.raises(ValueError, match="'acme.bytes': its chunk_canonical gave"):
+        codec_for_chunk(stage)
+
+
+def test_error_a_chunk_canonical_the_chunk_rules_do_not_allow() -> None:
+    # A value of `uint16` takes two bytes, so the chunk rules require `endian`.
+    stage = _stage(_bytes_with(lambda configuration, nested, chunk: {}), _of("uint16"))
+    with pytest.raises(ValueError, match="'acme.bytes': its chunk_canonical gave {}, which"):
+        codec_for_chunk(stage)
+
+
+def test_error_a_chunk_canonical_with_something_left_to_simplify() -> None:
+    # Asked about `little` it gives `big`, and asked about `big` it gives `little`.
+    def chunk_canonical(
+        configuration: BytesCodecConfiguration, nested: Nested, chunk: Chunk
+    ) -> BytesCodecConfiguration:
+        return {"endian": "big" if configuration.get("endian") == "little" else "little"}
+
+    stage = _stage(_bytes_with(chunk_canonical), CHUNK)
+    with pytest.raises(
+        ValueError, match="'acme.bytes': its chunk_canonical gave .* not the simplest"
+    ):
+        codec_for_chunk(stage)
+
+
+@pytest.mark.parametrize(
+    "given", ["little", {"endian": {"little"}}, {1: "little"}], ids=["a-string", "a-set", "a-key"]
+)
+def test_error_a_chunk_canonical_that_gives_something_else(given: object) -> None:
+    """A result that is not an object of JSON is refused by name, before anything reads it."""
+    stage = _stage(_bytes_with(lambda configuration, nested, chunk: given), CHUNK)
+    with pytest.raises(TypeError, match="'acme.bytes': its chunk_canonical gives a configuration"):
+        codec_for_chunk(stage)
+
+
+def test_error_a_chunk_canonical_that_adds_a_nested_declaration() -> None:
+    # The codec it adds is one no scope read, so the result would hold a
+    # declaration that its `nested` does not.
+    def chunk_canonical(
+        configuration: AcmeLeveledConfiguration, nested: Nested, chunk: Chunk
+    ) -> AcmeLeveledConfiguration:
+        added = cast("ZarrV3CodecDeclaration", {"name": "crc32c"})
+        return {"codecs": (*configuration["codecs"], added)}
+
+    with pytest.raises(ValueError, match="expected no declaration that the codec did not hold"):
+        codec_for_chunk(_leveled(chunk_canonical, LITTLE, GZIP))
+
+
+def test_error_a_chunk_canonical_that_raises_says_whose_it_is() -> None:
+    def chunk_canonical(
+        configuration: BytesCodecConfiguration, nested: Nested, chunk: Chunk
+    ) -> BytesCodecConfiguration:
+        raise KeyError("endian")
+
+    with pytest.raises(KeyError) as raised:
+        codec_for_chunk(_stage(_bytes_with(chunk_canonical), CHUNK))
+    assert raised.value.__notes__ == ["raised by the chunk_canonical of 'acme.bytes'"]
+
+
+def test_error_a_chunk_canonical_that_writes_to_the_configuration() -> None:
+    def chunk_canonical(
+        configuration: BytesCodecConfiguration, nested: Nested, chunk: Chunk
+    ) -> BytesCodecConfiguration:
+        del configuration["endian"]
+        return configuration
+
+    with pytest.raises(TypeError, match="does not support item deletion"):
+        codec_for_chunk(_stage(_bytes_with(chunk_canonical), CHUNK))
+
+
+def test_error_a_chunk_canonical_that_changes_a_nested_declaration() -> None:
+    # Each codec of a pipeline the codec contains is simplified for the
+    # chunk it receives, so the codec's own `chunk_canonical` leaves it alone.
+    def chunk_canonical(
+        configuration: AcmeHolderConfiguration, nested: Nested, chunk: Chunk
+    ) -> AcmeHolderConfiguration:
+        return {"codecs": (cast("ZarrV3CodecDeclaration", BARE),), "types": configuration["types"]}
+
+    holder = ArrayBytesCodecDefinition(
+        name="acme.holder",
+        configuration=AcmeHolderConfiguration,
+        size="dynamic",
+        chunk_canonical=chunk_canonical,
+    )
+    declaration = {"name": "acme.holder", "configuration": {"codecs": [LITTLE], "types": ["uint8"]}}
+    codec = resolve(declaration, CodecDefinition, CONTEXT.union(ZarrV3Context(codecs=[holder])))[0]
+    assert isinstance(codec, AcceptedDeclaration)
+    with pytest.raises(ValueError, match="expected the nested declaration to stay as it is"):
+        codec_for_chunk(_stage(codec, CHUNK))
+
+
+def test_a_chunk_canonical_receives_the_configuration_in_its_simplest_spelling() -> None:
+    """`chunk_canonical` is asked after everything else is simplified: the codec's own members are as `canonical` spells them, and each codec of a pipeline it contains is already written for the chunk that one receives."""
+    seen: list[str] = []
+
+    def chunk_canonical(
+        configuration: ShardingIndexedCodecConfiguration, nested: Nested, chunk: Chunk
+    ) -> ShardingIndexedCodecConfiguration:
+        seen.append(json_text(cast("JSONValue", configuration)))
+        return configuration
+
+    shard = dataclasses.replace(
+        SHARDING_INDEXED_CODEC, name="acme.shard", chunk_canonical=chunk_canonical
+    )
+    declaration = {
+        "name": "acme.shard",
+        "configuration": {
+            "chunk_shape": [2, 1],
+            "codecs": [LITTLE],
+            "index_codecs": [LITTLE, "crc32c"],
+            "index_location": "end",
+        },
+    }
+    codec = resolve(declaration, CodecDefinition, CONTEXT.union(ZarrV3Context(codecs=[shard])))[0]
+    written = codec_for_chunk(_stage(codec, _of("uint8")))
+    # Each inner value takes one byte, an index value eight, and `end` is the default location.
+    simplest: JSONValue = {
+        "chunk_shape": [2, 1],
+        "codecs": [BARE],
+        "index_codecs": [LITTLE, CRC32C],
+    }
+    assert seen == [json_text(simplest)]
+    assert json_text(written) == json_text({"name": "acme.shard", "configuration": simplest})
