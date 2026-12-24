@@ -16,10 +16,12 @@ from zarr.abc.store import (
     Store,
     SuffixByteRequest,
 )
-from zarr.core.buffer import Buffer, BufferPrototype
+from zarr.storage._utils import _check_buffer_value
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterable
+
+    from zarr.core.buffer import Buffer, BufferPrototype
 
 ZipStoreAccessModeLiteral = Literal["r", "w", "a", "x"]
 
@@ -398,10 +400,7 @@ class ZipStore(Store):
     async def set(self, key: str, value: Buffer) -> None:
         # docstring inherited
         self._check_writable()
-        if not isinstance(value, Buffer):
-            raise TypeError(
-                f"ZipStore.set(): `value` must be a Buffer instance. Got an instance of {type(value)} instead."
-            )
+        _check_buffer_value(value, store_name="ZipStore")
         with self._lock:
             self._set(key, value)
 
