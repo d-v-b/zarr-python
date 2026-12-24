@@ -785,7 +785,8 @@ def test_time_to_string_filter_refused(
         ("M8[s]", _numcodecs.AsType(encode_dtype="M8[D]", decode_dtype="M8[s]")),
         ("U3", _numcodecs.AsType(encode_dtype="S3", decode_dtype="U3")),
         ("M8[s]", _numcodecs.Delta(dtype="i8")),
-        ("m8[s]", _numcodecs.Delta(dtype="m8[s]")),
+        # Delta refuses to write with a timedelta64 dtype: test_delta_datetime_dtype_rejected_on_write
+        ("m8[s]", _numcodecs.Delta(dtype="i8")),
         ("f8", _numcodecs.FixedScaleOffset(offset=0, scale=1, dtype="f8", astype="u1")),
         ("f8", _numcodecs.Quantize(digits=3, dtype="f8")),
     ],
