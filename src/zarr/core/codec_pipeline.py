@@ -32,6 +32,7 @@ from zarr.core.chunk_utils import (
 )
 from zarr.core.common import concurrent_iter, concurrent_map
 from zarr.core.config import config
+from zarr.core.decode_limit import bytes_codec_limits, with_decode_limit
 from zarr.errors import ZarrUserWarning
 from zarr.registry import register_pipeline
 
@@ -570,9 +571,10 @@ class AsyncChunkTransform:
         aa_specs, ab_spec = resolve_aa_specs(self._aa_codecs, chunk_spec)
 
         data = chunk_bytes
-        for bb_codec in reversed(self._bb_codecs):
+        limits = bytes_codec_limits(self._ab_codec, self._bb_codecs, ab_spec)
+        for bb_codec, limit in zip(reversed(self._bb_codecs), reversed(limits), strict=True):
             data = await bb_codec._decode_single(
-                _as_prototype_buffer(data, ab_spec.prototype), ab_spec
+                _as_prototype_buffer(data, ab_spec.prototype), with_decode_limit(ab_spec, limit)
             )
 
         chunk_array = await self._ab_codec._decode_single(
@@ -742,16 +744,22 @@ class BatchedCodecPipeline(CodecPipeline):
             bb_codecs_with_spec,
         ) = self._codecs_with_resolved_metadata_batched(chunk_specs)
 
-        for bb_codec, chunk_spec_batch in bb_codecs_with_spec[::-1]:
+        ab_codec, chunk_spec_batch = ab_codec_with_spec
+        bb_codecs = [codec for codec, _ in bb_codecs_with_spec]
+        limits = [bytes_codec_limits(ab_codec, bb_codecs, spec) for spec in chunk_spec_batch]
+        for i, (bb_codec, bb_spec_batch) in reversed(list(enumerate(bb_codecs_with_spec))):
+            limited_spec_batch = [
+                with_decode_limit(spec, chunk_limits[i])
+                for spec, chunk_limits in zip(bb_spec_batch, limits, strict=True)
+            ]
             chunk_bytes_batch = await bb_codec.decode(
                 zip(
-                    _as_prototype_buffers(chunk_bytes_batch, chunk_spec_batch),
-                    chunk_spec_batch,
+                    _as_prototype_buffers(chunk_bytes_batch, limited_spec_batch),
+                    limited_spec_batch,
                     strict=False,
                 )
             )
 
-        ab_codec, chunk_spec_batch = ab_codec_with_spec
         chunk_array_batch = await ab_codec.decode(
             zip(
                 _as_prototype_buffers(chunk_bytes_batch, chunk_spec_batch),
