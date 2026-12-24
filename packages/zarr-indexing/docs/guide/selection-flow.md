@@ -47,6 +47,7 @@ The indexing boundary chooses the dialect before chunk planning begins:
   indices and slice clipping against the current view.
 - `IndexTransform` uses literal
   coordinates. Bounds are addresses; they do not wrap or clip like NumPy bounds.
+- A boolean mask lines up with the cells of the dimensions it covers in both.
 - Basic, orthogonal, and vectorized indexing specify different mappings.
   Orthogonal arrays form an outer product; vectorized arrays select paired,
   broadcast coordinates.

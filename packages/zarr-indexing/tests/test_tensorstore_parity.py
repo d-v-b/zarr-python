@@ -433,3 +433,16 @@ class TestFancyDims:
         for bad in ([0, 3], [-1, 3], [3, 10]):
             with pytest.raises(BoundsCheckError):
                 v.oindex[(np.array(bad, dtype=np.intp),)]
+
+
+@pytest.mark.parametrize("mode", ["oindex", "vindex"])
+def test_mask_alignment_differs_from_tensorstore(mode: str) -> None:
+    """TensorStore reads mask positions as coordinates and ignores the mask's length."""
+    ts = pytest.importorskip("tensorstore")
+    view = ts.array(np.arange(6))[2:]
+    mask = np.array([False, False, True, True])
+    longer = np.array([False] * 5 + [True])
+    assert np.asarray(getattr(view, mode)[mask]).tolist() == [2, 3]
+    assert np.asarray(getattr(view, mode)[longer]).tolist() == [5]
+    ours = getattr(IndexTransform.from_shape((6,))[2:], mode)[mask]
+    assert [ours.apply((0,)), ours.apply((1,))] == [(4,), (5,)]
