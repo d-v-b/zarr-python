@@ -414,9 +414,8 @@ def run_program(rec: Recorder, seed: int, tmp: Path) -> None:
         elif op == "async_read":
             if arr is not None:
                 rec.step(tag, lambda a=arr: zarr.core.sync.sync(a.async_array.getitem(...)))
-        elif op == "surface":
-            if arr is not None and handles[0] is not None:
-                observe_surface(rec, tag, arr, handles[0])
+        elif op == "surface" and arr is not None and handles[0] is not None:
+            observe_surface(rec, tag, arr, handles[0])
     for i, arr in enumerate(handles):
         if arr is not None:
             rec.step(f"end:h{i}:read", lambda a=arr: a[...])
