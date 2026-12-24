@@ -5,22 +5,18 @@ A read or write takes a `BufferPrototype`; `zarr.config` names another
 check that only the given prototype's kind appears: in the array a read
 returns, in the values the store receives, and in the arrays each codec sees.
 
-The second buffer kind is a fake device kind that, like CuPy, refuses to be
-mixed with host memory: host buffers refuse to hold its arrays, and its arrays
-refuse to be combined with host arrays. So a buffer of the wrong kind fails
-here as it would on a GPU, instead of passing silently on the CPU.
+The second buffer kind is the fake device kind in `tests.test_codecs.buffer_kinds`,
+which, like CuPy, refuses to be mixed with host memory.
 """
 
 from __future__ import annotations
 
 import asyncio
-import warnings
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Any, Literal, Self
+from typing import TYPE_CHECKING, Any, Literal
 
 import numcodecs
 import numpy as np
-import numpy.typing as npt
 import pytest
 
 import zarr
@@ -35,14 +31,24 @@ from zarr.codecs import (
 from zarr.codecs import numcodecs as zarr_numcodecs
 from zarr.codecs._v2 import V2Codec
 from zarr.core.array_spec import ArrayConfig, ArraySpec
-from zarr.core.buffer import Buffer, BufferPrototype, NDBuffer, core, cpu, default_buffer_prototype
+from zarr.core.buffer import Buffer, BufferPrototype, NDBuffer, cpu, default_buffer_prototype
 from zarr.core.chunk_utils import ChunkTransform, scatter_chunk
 from zarr.core.codec_pipeline import AsyncChunkTransform, BatchedCodecPipeline
 from zarr.core.config import config
 from zarr.core.dtype import get_data_type_from_native_dtype
-from zarr.errors import ZarrUserWarning
-from zarr.registry import fully_qualified_name, register_buffer, register_ndbuffer
 from zarr.storage import MemoryStore
+
+from .buffer_kinds import (
+    DEVICE_PROTOTYPE,
+    DIRECTIONS,
+    PIPELINES,
+    UNUSABLE_CONFIG_DIRECTIONS,
+    Direction,
+    RecordingStore,
+    host,
+    install_fake_device_kind,
+    round_trip,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -50,233 +56,12 @@ if TYPE_CHECKING:
     from zarr.abc.codec import Codec
 
 
-# --- a fake device buffer kind ----------------------------------------------------
-
-
-def _is_host_array(value: object) -> bool:
-    return isinstance(value, np.ndarray) and not isinstance(value, DeviceArray) and value.ndim > 0
-
-
-class DeviceArray(np.ndarray[Any, np.dtype[Any]]):
-    """An array in fake device memory: combining it with a host array raises, as in CuPy."""
-
-    def __array_ufunc__(self, ufunc: Any, method: str, *inputs: Any, **kwargs: Any) -> Any:
-        if any(_is_host_array(x) for x in inputs):
-            raise TypeError(f"{ufunc} mixes host and device arrays")
-        args = [x.view(np.ndarray) if isinstance(x, DeviceArray) else x for x in inputs]
-        if "out" in kwargs:
-            kwargs["out"] = tuple(
-                o.view(np.ndarray) if isinstance(o, DeviceArray) else o for o in kwargs["out"]
-            )
-        result = getattr(ufunc, method)(*args, **kwargs)
-        return result.view(DeviceArray) if isinstance(result, np.ndarray) else result
-
-    def __array_function__(self, func: Any, types: Any, args: Any, kwargs: Any) -> Any:
-        flat = [a for arg in args for a in (arg if isinstance(arg, list | tuple) else [arg])]
-        if any(_is_host_array(a) for a in flat):
-            raise TypeError(f"{func.__name__} mixes host and device arrays")
-        return super().__array_function__(func, types, args, kwargs)
-
-
-def _to_device(array: npt.ArrayLike) -> Any:
-    """Copy `array` to fake device memory, as `cupy.asarray` copies a host array."""
-    return np.array(array, copy=True).view(DeviceArray)
-
-
-def _to_host(array: Any) -> npt.NDArray[Any]:
-    """Copy a fake device array to host memory, as `cupy.asnumpy` does."""
-    return np.array(array.view(np.ndarray), copy=True)
-
-
-class DeviceBuffer(core.Buffer):
-    """A `Buffer` in fake device memory, modeled on `zarr.core.buffer.gpu.Buffer`."""
-
-    def __init__(self, array_like: Any) -> None:
-        data: Any = array_like if isinstance(array_like, DeviceArray) else _to_device(array_like)
-        super().__init__(data)
-
-    @classmethod
-    def create_zero_length(cls) -> Self:
-        return cls(_to_device(np.array([], dtype="B")))
-
-    @classmethod
-    def from_buffer(cls, buffer: core.Buffer) -> Self:
-        if not isinstance(buffer.as_array_like(), DeviceArray):
-            # As `zarr.core.buffer.gpu.Buffer.from_buffer` does, by way of its constructor.
-            warnings.warn(
-                "a buffer from host memory takes the slow path", ZarrUserWarning, stacklevel=2
-            )
-        return cls(buffer.as_array_like())
-
-    @classmethod
-    def from_bytes(cls, bytes_like: Any) -> Self:
-        return cls(_to_device(np.frombuffer(bytes_like, dtype="B")))
-
-    def as_numpy_array(self) -> npt.NDArray[Any]:
-        return _to_host(self._data)
-
-    def combine(self, others: Iterable[core.Buffer]) -> Self:
-        data: list[Any] = [self._data]
-        for other in others:
-            if not isinstance(other.as_array_like(), DeviceArray):
-                # As `zarr.core.buffer.gpu.Buffer.combine` does, by way of its constructor.
-                warnings.warn(
-                    "combining host memory takes the slow path", ZarrUserWarning, stacklevel=2
-                )
-            data.append(DeviceBuffer(other.as_array_like())._data)
-        return self.__class__(np.concatenate(data))
-
-
-class DeviceNDBuffer(core.NDBuffer):
-    """An `NDBuffer` in fake device memory, modeled on `zarr.core.buffer.gpu.NDBuffer`."""
-
-    def __init__(self, array: Any) -> None:
-        data: Any = array if isinstance(array, DeviceArray) else _to_device(array)
-        super().__init__(data)
-
-    @classmethod
-    def create(
-        cls,
-        *,
-        shape: Iterable[int],
-        dtype: npt.DTypeLike,
-        order: Literal["C", "F"] = "C",
-        fill_value: Any | None = None,
-    ) -> Self:
-        ret = cls(_to_device(np.empty(tuple(shape), dtype=dtype, order=order)))
-        if fill_value is not None:
-            ret.fill(fill_value)
-        return ret
-
-    @classmethod
-    def empty(
-        cls, shape: tuple[int, ...], dtype: npt.DTypeLike, order: Literal["C", "F"] = "C"
-    ) -> Self:
-        return cls(_to_device(np.empty(shape, dtype=dtype, order=order)))
-
-    @classmethod
-    def from_numpy_array(cls, array_like: npt.ArrayLike) -> Self:
-        return cls(_to_device(array_like))
-
-    def as_numpy_array(self) -> npt.NDArray[Any]:
-        return _to_host(self._data)
-
-    def __getitem__(self, key: Any) -> Self:
-        return self.__class__(self._data.__getitem__(key))
-
-    def __setitem__(self, key: Any, value: Any) -> None:
-        if isinstance(value, core.NDBuffer):
-            value = value.as_ndarray_like()
-        # Like CuPy, assigning a host array copies it to the device.
-        self._data.__setitem__(key, value.view(DeviceArray) if _is_host_array(value) else value)
-
-
-DEVICE_PROTOTYPE = BufferPrototype(buffer=DeviceBuffer, nd_buffer=DeviceNDBuffer)
-DEVICE_CONFIG = {
-    "buffer": fully_qualified_name(DeviceBuffer),
-    "ndbuffer": fully_qualified_name(DeviceNDBuffer),
-}
-
-
-class UnusableBuffer(cpu.Buffer):
-    """A buffer kind that cannot be built, so a buffer made from `zarr.config` fails."""
-
-    def __init__(self, array_like: Any) -> None:
-        raise RuntimeError("a buffer was built from zarr.config")
-
-
-class UnusableNDBuffer(cpu.NDBuffer):
-    """An array buffer kind that cannot be built, so a buffer made from `zarr.config` fails."""
-
-    def __init__(self, array: Any) -> None:
-        raise RuntimeError("an array buffer was built from zarr.config")
-
-
-UNUSABLE_CONFIG = {
-    "buffer": fully_qualified_name(UnusableBuffer),
-    "ndbuffer": fully_qualified_name(UnusableNDBuffer),
-}
-
-
 @pytest.fixture(autouse=True)
 def _host_refuses_device_arrays(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Make host buffers refuse device arrays, as NumPy refuses CuPy arrays.
-
-    Also registers this module's buffer kinds so `zarr.config` can name them.
-    """
-    register_buffer(DeviceBuffer)
-    register_ndbuffer(DeviceNDBuffer)
-    register_buffer(UnusableBuffer)
-    register_ndbuffer(UnusableNDBuffer)
-
-    def refuse(value: object) -> None:
-        if isinstance(value, DeviceArray | DeviceBuffer | DeviceNDBuffer):
-            raise TypeError("a host buffer was given device memory")
-
-    buffer_init = cpu.Buffer.__init__
-    nd_buffer_init = cpu.NDBuffer.__init__
-    nd_buffer_setitem = cpu.NDBuffer.__setitem__
-
-    def host_buffer_init(self: cpu.Buffer, array_like: Any) -> None:
-        refuse(array_like)
-        buffer_init(self, array_like)
-
-    def host_nd_buffer_init(self: cpu.NDBuffer, array: Any) -> None:
-        refuse(array)
-        nd_buffer_init(self, array)
-
-    def host_nd_buffer_setitem(self: cpu.NDBuffer, key: Any, value: Any) -> None:
-        refuse(value._data if isinstance(value, core.NDBuffer) else value)
-        nd_buffer_setitem(self, key, value)
-
-    monkeypatch.setattr(cpu.Buffer, "__init__", host_buffer_init)
-    monkeypatch.setattr(cpu.NDBuffer, "__init__", host_nd_buffer_init)
-    monkeypatch.setattr(cpu.NDBuffer, "__setitem__", host_nd_buffer_setitem)
-
-
-@dataclass(frozen=True)
-class Direction:
-    """A prototype to call with, and the buffer kind `zarr.config` names."""
-
-    name: str
-    prototype: BufferPrototype
-    buffer_config: dict[str, str]
-    array_type: type[np.ndarray[Any, Any]]
-
-
-DIRECTIONS = (
-    Direction("config-device-call-host", cpu.buffer_prototype, DEVICE_CONFIG, np.ndarray),
-    Direction("config-host-call-device", DEVICE_PROTOTYPE, {}, DeviceArray),
-    # The configured prototype, as in GPU mode before this change: nothing to convert.
-    Direction("config-device-call-device", DEVICE_PROTOTYPE, DEVICE_CONFIG, DeviceArray),
-)
-PIPELINES = (
-    "zarr.core.codec_pipeline.BatchedCodecPipeline",
-    "zarr.core.codec_pipeline.FusedCodecPipeline",
-)
+    install_fake_device_kind(monkeypatch)
 
 
 # --- codecs of the shapes codecs from other packages take --------------------------
-
-
-class RecordingStore(MemoryStore):
-    """A `MemoryStore` that records the type of every chunk value written to it."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.chunk_value_types: set[type[Buffer]] = set()
-
-    def _record(self, key: str, value: Buffer) -> None:
-        if not key.endswith((".json", ".zarray", ".zattrs", ".zgroup")):
-            self.chunk_value_types.add(type(value))
-
-    async def set(self, key: str, value: Buffer, byte_range: tuple[int, int] | None = None) -> None:
-        self._record(key, value)
-        await super().set(key, value, byte_range)
-
-    def set_sync(self, key: str, value: Buffer) -> None:
-        self._record(key, value)
-        super().set_sync(key, value)
 
 
 @dataclass(frozen=True)
@@ -538,31 +323,6 @@ def _create(store: MemoryStore, layout: Layout, chain: list[Codec]) -> zarr.Arra
     )
 
 
-async def _round_trip(
-    array: zarr.Array[Any], prototype: BufferPrototype
-) -> list[tuple[Any, npt.NDArray[Any]]]:
-    """Write part of the empty `array`, then all of it, then part again; read all and part back.
-
-    Returns each read result with its expected value. The partial writes and read
-    each cross inner-chunk and shard boundaries; the first lands in absent shards.
-    """
-    async_array = array._async_array
-    region = (slice(1, 5), slice(3, 6))
-    patch = np.full((4, 3), -7, dtype="int32")
-    expected = np.arange(64, dtype="int32").reshape(8, 8)
-    await async_array.setitem(region, patch, prototype=prototype)
-    await async_array.setitem((slice(None), slice(None)), expected, prototype=prototype)
-    await async_array.setitem(region, patch, prototype=prototype)
-    expected[1:5, 3:6] = -7
-    full = await async_array.getitem((slice(None), slice(None)), prototype=prototype)
-    part = await async_array.getitem((slice(1, 6), slice(2, 7)), prototype=prototype)
-    return [(full, expected), (part, expected[1:6, 2:7])]
-
-
-def _host(array: Any) -> npt.NDArray[Any]:
-    return _to_host(array) if isinstance(array, DeviceArray) else np.asarray(array)
-
-
 @pytest.mark.parametrize("pipeline", PIPELINES)
 @pytest.mark.parametrize(("direction", "layout", "chain"), _cases(DIRECTIONS, LAYOUT_CHAINS))
 def test_codecs_use_the_given_prototype(
@@ -578,10 +338,10 @@ def test_codecs_use_the_given_prototype(
     store = RecordingStore()
     with config.set({**direction.buffer_config, "codec_pipeline.path": pipeline}):
         array = _create(store, layout, codecs)
-        results = asyncio.run(_round_trip(array, direction.prototype))
+        results = asyncio.run(round_trip(array, direction.prototype))
     for got, expected in results:
         assert type(got) is direction.array_type
-        np.testing.assert_array_equal(_host(got), expected)
+        np.testing.assert_array_equal(host(got), expected)
     assert store.chunk_value_types == {direction.prototype.buffer}
     for codec in codecs:
         if isinstance(codec, RecordingCodec):
@@ -616,11 +376,6 @@ def test_v2_codec_decodes_into_the_given_prototype(direction: Direction) -> None
     np.testing.assert_array_equal(decoded.as_numpy_array(), data)
 
 
-# `zarr.config` names a buffer kind that cannot be built.
-UNUSABLE_CONFIG_DIRECTIONS = (
-    Direction("config-unusable-call-host", cpu.buffer_prototype, UNUSABLE_CONFIG, np.ndarray),
-    Direction("config-unusable-call-device", DEVICE_PROTOTYPE, UNUSABLE_CONFIG, DeviceArray),
-)
 # Chains whose codecs all follow the prototype; the others read `zarr.config` by design.
 PROTOTYPE_LAYOUT_CHAINS = [
     (layout, chain)
@@ -643,10 +398,10 @@ def test_codecs_read_no_buffer_config(
     with config.set({"codec_pipeline.path": pipeline}):
         array = _create(store, layout, codecs)
     with config.set({**direction.buffer_config, "codec_pipeline.path": pipeline}):
-        results = asyncio.run(_round_trip(array, direction.prototype))
+        results = asyncio.run(round_trip(array, direction.prototype))
     for got, expected in results:
         assert type(got) is direction.array_type
-        np.testing.assert_array_equal(_host(got), expected)
+        np.testing.assert_array_equal(host(got), expected)
     assert store.chunk_value_types == {direction.prototype.buffer}
 
 
