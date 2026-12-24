@@ -200,16 +200,14 @@ def read_array_v3(
     )
     problems.extend(found)
     # Each declaration is read by `resolve`. It first checks the envelope.
-    # Every extension *point* must be understood, so a `must_understand` of
-    # `false` is refused at each one: ignoring a codec gives wrong bytes
-    # just as ignoring a data type gives wrong values. The spec names only
-    # the first three
+    # The spec does not support a `must_understand` of `false` on a data
+    # type, a chunk grid or a chunk key encoding
     # (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1580-L1581),
-    # which this reader treats as an oversight, not as permission. Then
-    # `resolve` checks the configuration against the definition in
-    # `context` that claims the name. `must_understand: false` keeps its
-    # meaning where it has one: on an unknown top-level extension *field*,
-    # which a reader really can skip.
+    # so it is a problem there. It is accepted on a codec and on a storage
+    # transformer, which a reader that does not understand them may then
+    # ignore, as it may ignore an unknown top-level extension *field* that
+    # says the same. Then `resolve` checks the configuration against the
+    # definition in `context` that claims the name.
     read: dict[str, ResolvedDeclaration[Any]] = {}
     listed: dict[str, list[ResolvedDeclaration[Any]]] = {}
     for declaration in typed.declarations:
@@ -653,8 +651,10 @@ class ZarrV3ArrayMetadata(Keyed):
         a declaration in `data_type`, `chunk_grid`, `chunk_key_encoding`,
         `codecs` or `storage_transformers` is still written in the
         shortest form every reader accepts, without an empty
-        `configuration` or a `must_understand` of `true`; an extra field
-        keeps its `must_understand` as written. A document that is
+        `configuration` or a `must_understand` of `true`. A
+        `must_understand` of `false` on a codec or a storage transformer
+        is kept, though a Zarr v3.0 reader does not accept it, and an
+        extra field keeps its `must_understand` as written. A document that is
         already in this spelling is returned as it is, in a new model.
         """
         return type(self)(self._normal_form, context=self._context)

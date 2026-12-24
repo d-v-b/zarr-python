@@ -84,8 +84,8 @@ class BloscCodecObject(TypedDict, closed=True):
     """Whether a reader that does not recognize this codec must refuse the document.
 
     Absent means `true`. The spec permits `false` for a codec
-    (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1571-L1581),
-    though `resolve` reports a `false` as a problem at every extension point.
+    (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1571-L1581).
+    A reader that does not recognize the codec may then ignore it.
     """
 
 
@@ -159,8 +159,8 @@ class BytesCodecObject(TypedDict, closed=True):
     """Whether a reader that does not recognize this codec must refuse the document.
 
     Absent means `true`. The spec permits `false` for a codec
-    (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1571-L1581),
-    though `resolve` reports a `false` as a problem at every extension point.
+    (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1571-L1581).
+    A reader that does not recognize the codec may then ignore it.
     """
 
 
@@ -285,8 +285,8 @@ class CastValueCodecObject(TypedDict, closed=True):
     """Whether a reader that does not recognize this codec must refuse the document.
 
     Absent means `true`. The spec permits `false` for a codec
-    (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1571-L1581),
-    though `resolve` reports a `false` as a problem at every extension point.
+    (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1571-L1581).
+    A reader that does not recognize the codec may then ignore it.
     """
 
 
@@ -328,8 +328,8 @@ class Crc32cCodecObject(TypedDict, closed=True):
     """Whether a reader that does not recognize this codec must refuse the document.
 
     Absent means `true`. The spec permits `false` for a codec
-    (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1571-L1581),
-    though `resolve` reports a `false` as a problem at every extension point.
+    (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1571-L1581).
+    A reader that does not recognize the codec may then ignore it.
     """
 
 
@@ -385,8 +385,8 @@ class GzipCodecObject(TypedDict, closed=True):
     """Whether a reader that does not recognize this codec must refuse the document.
 
     Absent means `true`. The spec permits `false` for a codec
-    (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1571-L1581),
-    though `resolve` reports a `false` as a problem at every extension point.
+    (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1571-L1581).
+    A reader that does not recognize the codec may then ignore it.
     """
 
 
@@ -455,8 +455,8 @@ class ScaleOffsetCodecObject(TypedDict, closed=True):
     """Whether a reader that does not recognize this codec must refuse the document.
 
     Absent means `true`. The spec permits `false` for a codec
-    (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1571-L1581),
-    though `resolve` reports a `false` as a problem at every extension point.
+    (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1571-L1581).
+    A reader that does not recognize the codec may then ignore it.
     """
 
 
@@ -540,8 +540,8 @@ class ShardingIndexedCodecObject(TypedDict, closed=True):
     """Whether a reader that does not recognize this codec must refuse the document.
 
     Absent means `true`. The spec permits `false` for a codec
-    (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1571-L1581),
-    though `resolve` reports a `false` as a problem at every extension point.
+    (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1571-L1581).
+    A reader that does not recognize the codec may then ignore it.
     """
 
 
@@ -593,8 +593,8 @@ class TransposeCodecObject(TypedDict, closed=True):
     """Whether a reader that does not recognize this codec must refuse the document.
 
     Absent means `true`. The spec permits `false` for a codec
-    (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1571-L1581),
-    though `resolve` reports a `false` as a problem at every extension point.
+    (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1571-L1581).
+    A reader that does not recognize the codec may then ignore it.
     """
 
 
@@ -631,8 +631,8 @@ class VlenBytesCodecObject(TypedDict, closed=True):
     """Whether a reader that does not recognize this codec must refuse the document.
 
     Absent means `true`. The spec permits `false` for a codec
-    (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1571-L1581),
-    though `resolve` reports a `false` as a problem at every extension point.
+    (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1571-L1581).
+    A reader that does not recognize the codec may then ignore it.
     """
 
 
@@ -663,8 +663,8 @@ class VlenUtf8CodecObject(TypedDict, closed=True):
     """Whether a reader that does not recognize this codec must refuse the document.
 
     Absent means `true`. The spec permits `false` for a codec
-    (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1571-L1581),
-    though `resolve` reports a `false` as a problem at every extension point.
+    (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1571-L1581).
+    A reader that does not recognize the codec may then ignore it.
     """
 
 
@@ -721,8 +721,8 @@ class ZstdCodecObject(TypedDict, closed=True):
     """Whether a reader that does not recognize this codec must refuse the document.
 
     Absent means `true`. The spec permits `false` for a codec
-    (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1571-L1581),
-    though `resolve` reports a `false` as a problem at every extension point.
+    (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L1571-L1581).
+    A reader that does not recognize the codec may then ignore it.
     """
 
 
