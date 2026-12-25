@@ -81,6 +81,7 @@ from zarr_metadata.model._shared import (
     refined_document,
     simplest_members,
     unclaimed_declarations_of,
+    whole_document,
 )
 from zarr_metadata.v3._common import (
     ZARR_V3_NODE_TYPE,
@@ -516,6 +517,32 @@ def _default_document(
         defaults={},
         derived={},
         given=_written(given, context),
+    )
+
+
+def default_group_metadata_v3(
+    *, context: ZarrV3Context | None = None, **members: Unpack[ZarrV3GroupMetadataUpdate]
+) -> ZarrV3GroupMetadataJSON:
+    """
+    Create a default metadata document.
+
+    Parameters
+    ----------
+    context : ZarrV3Context | None, optional
+        The context in which a given `ZarrV3ConsolidatedMetadata` is read.
+        The default value of `None` uses the `CORE_AND_EXTENSIONS_CONTEXT`.
+    **members : Unpack[ZarrV3GroupMetadataUpdate]
+        Any deviations from the default metadata document, e.g. an `attributes` field.
+
+    Returns
+    -------
+    ZarrV3GroupMetadataJSON
+    """
+    context = scoped(context, CORE_AND_EXTENSIONS_CONTEXT)
+    document = _default_document(context, members)
+    return cast(
+        "ZarrV3GroupMetadataJSON",
+        whole_document(document, ZarrV3GroupMetadataJSON.__required_keys__),
     )
 
 

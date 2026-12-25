@@ -82,6 +82,12 @@ ENTRY_POINTS: dict[str, Callable[..., object]] = {
     "read_repaired_node_metadata_v3": lambda context: zm.read_repaired_node_metadata_v3(
         BAD, context=context
     ),
+    "default_group_metadata_v3": lambda context: zm.default_group_metadata_v3(
+        consolidated_metadata=zm.ZarrV3ConsolidatedMetadata(
+            GROUP["consolidated_metadata"], context=EMPTY
+        ),
+        context=context,
+    ),
 }
 """Each entry point that reads `BAD`, as a document or as an entry of consolidated metadata."""
 
@@ -131,8 +137,21 @@ def test_the_json_schema_is_written_in_the_scope_it_is_given() -> None:
 
 @pytest.mark.parametrize(
     "read",
-    [*ENTRY_POINTS.values(), *GROUP_ENTRY_POINTS.values()],
-    ids=[*ENTRY_POINTS.keys(), *GROUP_ENTRY_POINTS.keys()],
+    [
+        *ENTRY_POINTS.values(),
+        *GROUP_ENTRY_POINTS.values(),
+        # Given a fill value and codecs, nothing is looked up in the scope.
+        lambda context: zm.default_array_metadata_v3(
+            fill_value=0, codecs=("bytes",), context=context
+        ),
+        zm.default_group_metadata_v3,
+    ],
+    ids=[
+        *ENTRY_POINTS.keys(),
+        *GROUP_ENTRY_POINTS.keys(),
+        "default_array_metadata_v3",
+        "default_group_metadata_v3-no-members",
+    ],
 )
 def test_error_every_entry_point_refuses_a_scope_of_another_format(
     read: Callable[..., object],

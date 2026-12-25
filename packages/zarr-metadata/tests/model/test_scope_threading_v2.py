@@ -123,11 +123,22 @@ def test_every_v2_entry_point_reads_in_the_scope_it_is_given(name: str) -> None:
     assert accepted(None) is (name not in REFUSES_BAD)
 
 
-@pytest.mark.parametrize("name", ENTRY_POINTS.keys())
-def test_error_every_v2_entry_point_refuses_a_scope_of_another_format(name: str) -> None:
+@pytest.mark.parametrize(
+    "read",
+    [
+        *ENTRY_POINTS.values(),
+        # Given a fill value, nothing is looked up in the scope.
+        lambda context: zm.default_array_metadata_v2(fill_value=0, context=context),
+        zm.default_group_metadata_v2,
+    ],
+    ids=[*ENTRY_POINTS.keys(), "default_array_metadata_v2", "default_group_metadata_v2"],
+)
+def test_error_every_v2_entry_point_refuses_a_scope_of_another_format(
+    read: Callable[..., object],
+) -> None:
     """A v2 entry point given a v3 scope raises `TypeError`. A scope reads documents of one format, and a v3 scope claims nothing that a v2 document contains."""
     with pytest.raises(TypeError, match="format"):
-        ENTRY_POINTS[name](context=CORE_AND_EXTENSIONS_CONTEXT)
+        read(context=CORE_AND_EXTENSIONS_CONTEXT)
 
 
 NOT_JSON = b"{not json"

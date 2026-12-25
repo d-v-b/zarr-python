@@ -57,6 +57,7 @@ from zarr_metadata.model._shared import (
     reading_of,
     unexpected_keys,
     validate_attributes,
+    whole_document,
 )
 
 # A runtime import: `get_type_hints` resolves the public signatures.
@@ -463,6 +464,32 @@ def _default_document(
         defaults={},
         derived={},
         given=member_changes(members, ZarrV2GroupMetadataUpdate, frozenset()),
+    )
+
+
+def default_group_metadata_v2(
+    *, context: ZarrV2Context | None = None, **members: Unpack[ZarrV2GroupMetadataUpdate]
+) -> ZarrV2GroupMetadataJSON:
+    """
+    Create a default metadata document.
+
+    Parameters
+    ----------
+    context : ZarrV2Context | None, optional
+        Accepted so that every `default_*` function is called the same way. It does not change the document.
+        The default value of `None` uses the `CORE_V2_CONTEXT`.
+    **members : Unpack[ZarrV2GroupMetadataUpdate]
+        Any deviations from the default metadata document, e.g. an `attributes` field.
+
+    Returns
+    -------
+    ZarrV2GroupMetadataJSON
+    """
+    context = scoped(context, CORE_V2_CONTEXT)
+    document = _default_document(context, members)
+    return cast(
+        "ZarrV2GroupMetadataJSON",
+        whole_document(document, ZarrV2GroupMetadataJSON.__required_keys__),
     )
 
 

@@ -59,6 +59,7 @@ from zarr_metadata.model._shared import (
     reading_of,
     simplest,
     unclaimed_declarations_of,
+    whole_document,
 )
 
 # A runtime import: `get_type_hints` resolves the public signatures.
@@ -912,3 +913,36 @@ _DERIVED_MEMBERS: Final[Mapping[str, Callable[[Mapping[str, object], ZarrV2Conte
         }
     )
 )
+
+
+def default_array_metadata_v2(
+    *, context: ZarrV2Context | None = None, **members: Unpack[ZarrV2ArrayMetadataUpdate]
+) -> ZarrV2ArrayMetadataJSON:
+    """
+    Create a default metadata document.
+
+    Parameters
+    ----------
+    context : ZarrV2Context | None, optional
+        The context in which various extensions (data type, etc) will be defined.
+        The default value of `None` uses the `CORE_V2_CONTEXT`.
+    **members : Unpack[ZarrV2ArrayMetadataUpdate]
+        Any deviations from the default metadata document, e.g. an alternative `dtype` field.
+        Overriding a field that other fields depend on can change those fields too.
+
+    Returns
+    -------
+    ZarrV2ArrayMetadataJSON
+    """
+    context = scoped(context, CORE_V2_CONTEXT)
+    document = default_document(
+        context,
+        fixed=_FIXED_MEMBERS,
+        defaults=_DEFAULT_MEMBERS,
+        derived=_DERIVED_MEMBERS,
+        given=member_changes(members, ZarrV2ArrayMetadataUpdate, _ARRAY_METADATA_STANDARD_KEYS_V2),
+    )
+    return cast(
+        "ZarrV2ArrayMetadataJSON",
+        whole_document(document, ZarrV2ArrayMetadataJSON.__required_keys__),
+    )

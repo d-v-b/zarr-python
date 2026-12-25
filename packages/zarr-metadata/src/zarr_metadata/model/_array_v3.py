@@ -54,6 +54,7 @@ from zarr_metadata.model._shared import (
     simplest,
     simplest_members,
     unclaimed_declarations_of,
+    whole_document,
 )
 from zarr_metadata.v3._common import ZarrV3DeclarationJSON, ZarrV3ExtensionField
 
@@ -818,6 +819,41 @@ _DERIVED_MEMBERS: Final[Mapping[str, Callable[[Mapping[str, object], ZarrV3Conte
         }
     )
 )
+
+
+def default_array_metadata_v3(
+    *, context: ZarrV3Context | None = None, **members: Unpack[ZarrV3ArrayMetadataUpdate]
+) -> ZarrV3ArrayMetadataJSON:
+    """
+    Create a default metadata document.
+
+    Parameters
+    ----------
+    context : ZarrV3Context | None, optional
+        The context in which various extensions (data type, etc) will be defined.
+        The default value of `None` uses the `CORE_AND_EXTENSIONS_CONTEXT`.
+    **members : Unpack[ZarrV3ArrayMetadataUpdate]
+        Any deviations from the default metadata document, e.g. an alternative `data_type` field.
+        Overriding a field that other fields depend on can change those fields too.
+
+    Returns
+    -------
+    ZarrV3ArrayMetadataJSON
+    """
+    context = scoped(context, CORE_AND_EXTENSIONS_CONTEXT)
+    document = default_document(
+        context,
+        fixed=_FIXED_MEMBERS,
+        defaults=_DEFAULT_MEMBERS,
+        derived=_DERIVED_MEMBERS,
+        given=member_changes(
+            members, ZarrV3ArrayMetadataUpdate, ArrayExtraFieldDefinition.spec_members
+        ),
+    )
+    return cast(
+        "ZarrV3ArrayMetadataJSON",
+        whole_document(document, ZarrV3ArrayMetadataJSON.__required_keys__),
+    )
 
 
 def array_key_of(

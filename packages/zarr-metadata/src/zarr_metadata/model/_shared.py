@@ -39,7 +39,7 @@ if TYPE_CHECKING:
 
 
 def missing_keys(
-    required: frozenset[str], doc: Mapping[object, object]
+    required: frozenset[str], doc: Mapping[object, object] | Mapping[str, object]
 ) -> tuple[ValidationProblem, ...]:
     """One `missing_key` problem per required key absent from `doc`."""
     return tuple(missing_key((), key) for key in sorted(required - doc.keys()))
@@ -164,6 +164,17 @@ def default_document(
         if member not in given:
             document[member] = derive(document, context)
     return {**fixed, **{key: value for key, value in document.items() if value is not UNSET}}
+
+
+def whole_document(document: Mapping[str, object], required: frozenset[str]) -> dict[str, object]:
+    missing = missing_keys(required, document)
+    if len(missing) != 0:
+        raise MetadataValidationError(missing)
+    whole: dict[str, object] = {}
+    for key, value in document.items():
+        refined, found = refine_json(value, (key,))
+        whole[key] = refined if len(found) == 0 else value
+    return whole
 
 
 def created(
