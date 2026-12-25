@@ -50,6 +50,7 @@ from zarr_metadata.model._shared import (
     canonical_members,
     check_literal,
     created,
+    default_document,
     dimension_lengths,
     load_store_json,
     located_conflicts,
@@ -824,14 +825,14 @@ class ZarrV2ArrayMetadata(Keyed):
         given = member_changes(
             overrides, ZarrV2ArrayMetadataUpdate, _ARRAY_METADATA_STANDARD_KEYS_V2
         )
-        return created(
-            cls,
+        document = default_document(
             context,
-            fixed={"zarr_format": 2},
+            fixed=_FIXED_MEMBERS,
             defaults=_DEFAULT_MEMBERS,
             derived=_DERIVED_MEMBERS,
             given=given,
         )
+        return created(cls, context, document, fixed=_FIXED_MEMBERS, given=given)
 
     @classmethod
     def from_json(
@@ -869,6 +870,8 @@ class ZarrV2ArrayMetadata(Keyed):
             raise MetadataValidationError(reading.problems)
         return reading.metadata
 
+
+_FIXED_MEMBERS: Final[Mapping[str, object]] = MappingProxyType({"zarr_format": 2})
 
 _DEFAULT_MEMBERS: Final[Mapping[str, object]] = MappingProxyType(
     {

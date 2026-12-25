@@ -160,26 +160,39 @@ class Derived(Generic[X]):
     """Its value, given the document's other members and the scope the model is read in. `UNSET` leaves it out, and the read reports it missing. When the source has a problem, it returns the member as the document holds it, so the read reports only the source's problem."""
 
 
-def created(
-    model: Callable[..., M],
+def default_document(
     context: X,
     *,
     fixed: Mapping[str, object],
     defaults: Mapping[str, object],
     derived: Sequence[Derived[X]],
     given: Mapping[str, object],
-) -> M:
+) -> dict[str, object]:
+    """
+    Create a default metadata document, given a context, fixed fields, default fields,
+    derived fields, and user-provided fields.
+    """
     document: dict[str, object] = {**defaults, **given}
     for derivation in derived:
         if derivation.member not in given and given.get(derivation.source, UNSET) is not UNSET:
             document[derivation.member] = derivation.derive(document, context)
-    written = {key: value for key, value in document.items() if value is not UNSET}
+    return {**fixed, **{key: value for key, value in document.items() if value is not UNSET}}
+
+
+def created(
+    model: Callable[..., M],
+    context: object,
+    document: Mapping[str, object],
+    *,
+    fixed: Mapping[str, object],
+    given: Mapping[str, object],
+) -> M:
     try:
-        return model({**fixed, **written}, context=context)
+        return model(document, context=context)
     except MetadataValidationError as error:
-        filled = [key for key in written if key not in given]
+        filled = [key for key in document if key not in given and key not in fixed]
         if len(filled) != 0:
-            values = ", ".join(f"{key} = {json.dumps(written[key])}" for key in filled)
+            values = ", ".join(f"{key} = {json.dumps(document[key])}" for key in filled)
             error.add_note(f"create_default filled in the members not given: {values}")
         raise
 
