@@ -79,6 +79,7 @@ from zarr_metadata.model._array_v3 import (
     ZarrV3ArrayMetadataUpdate,
     read_array_metadata_v3,
 )
+from zarr_metadata.model._codecs_v3 import ZarrV3CodecsUpdate, replace_codecs_v3
 from zarr_metadata.model._group_v2 import (
     ZarrV2ConsolidatedMetadata,
     ZarrV2ConsolidatedMetadataReading,
@@ -157,6 +158,7 @@ __all__ = [
     "ZarrV3ArrayMetadata",
     "ZarrV3ArrayMetadataReading",
     "ZarrV3ArrayMetadataUpdate",
+    "ZarrV3CodecsUpdate",
     "ZarrV3ConsolidatedMetadata",
     "ZarrV3ConsolidatedMetadataInput",
     "ZarrV3ConsolidatedMetadataReading",
@@ -190,6 +192,7 @@ __all__ = [
     "repair_consolidated_metadata_v2",
     "repair_node_metadata_v2",
     "repair_node_metadata_v3",
+    "replace_codecs_v3",
     "validate_node_name_v3",
     "validate_node_path_v3",
 ]

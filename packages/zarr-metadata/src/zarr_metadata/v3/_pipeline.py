@@ -116,7 +116,7 @@ _POSITIONS: Final[Mapping[CodecKind, int]] = {
 }
 """The position of each kind of codec in a pipeline."""
 
-_SPOKEN: Final[Mapping[CodecKind, str]] = {
+SPOKEN_KINDS: Final[Mapping[CodecKind, str]] = {
     "array_array": "array -> array",
     "array_bytes": "array -> bytes",
     "bytes_bytes": "bytes -> bytes",
@@ -140,7 +140,7 @@ def read_pipeline(
     passes on. Problems are located under `loc`, the location of the
     codecs, with each codec at its index.
     """
-    problems = list(_order_problems(codecs, loc))
+    problems = list(order_problems(codecs, loc))
     stages: list[Stage] = []
     # The chunk the next codec receives. None once the input is not known
     # to be an array: after the array -> bytes codec, or after a codec of
@@ -194,7 +194,7 @@ def unread_pipeline(
     return tuple(Stage(codec, None) for codec in codecs)
 
 
-def _order_problems(
+def order_problems(
     codecs: Sequence[ResolvedDeclaration[CodecDefinition[Any]]], loc: Loc
 ) -> Iterator[ValidationProblem]:
     """Array -> array codecs, then one array -> bytes codec, then bytes -> bytes codecs.
@@ -219,8 +219,8 @@ def _order_problems(
         if furthest is not None and _POSITIONS[definition.kind] < _POSITIONS[furthest.kind]:
             yield ValidationProblem(
                 (*loc, index),
-                f"expected {_SPOKEN[definition.kind]} codecs before "
-                f"{_SPOKEN[furthest.kind]} codecs, got {definition.name!r} after "
+                f"expected {SPOKEN_KINDS[definition.kind]} codecs before "
+                f"{SPOKEN_KINDS[furthest.kind]} codecs, got {definition.name!r} after "
                 f"{furthest.name!r}",
                 "invalid_value",
             )
@@ -235,18 +235,20 @@ def _order_problems(
             furthest = definition
         if definition.kind == "array_bytes" and encoder is None:
             encoder = definition
-    if encoder is None and not _could_hold_encoder(codecs):
+    if len(encoder_positions(codecs)) == 0:
         yield ValidationProblem(loc, "expected an array -> bytes codec, got none", "invalid_value")
 
 
-def _could_hold_encoder(codecs: Sequence[ResolvedDeclaration[CodecDefinition[Any]]]) -> bool:
-    """Whether some unclaimed codec of `codecs` could be the array -> bytes codec.
-
-    In a valid ordering, every recognized codec before the encoder takes
-    and returns an array, and every recognized codec after it takes and
-    returns bytes.
-    """
+def encoder_positions(
+    codecs: Sequence[ResolvedDeclaration[CodecDefinition[Any]]],
+) -> tuple[int, ...]:
     kinds = [None if codec.definition is None else codec.definition.kind for codec in codecs]
+    recognized = tuple(index for index, kind in enumerate(kinds) if kind == "array_bytes")
+    if len(recognized) != 0:
+        return recognized
+    # In a valid ordering, every recognized codec before the encoder takes
+    # and returns an array, and every recognized codec after it takes and
+    # returns bytes. So only an unclaimed codec between them can be it.
     # The encoder must precede the first recognized codec that returns bytes.
     stop = next(
         (index for index, kind in enumerate(kinds) if kind not in (None, "array_array")),
@@ -261,7 +263,7 @@ def _could_hold_encoder(codecs: Sequence[ResolvedDeclaration[CodecDefinition[Any
         ),
         0,
     )
-    return any(kind is None for kind in kinds[start:stop])
+    return tuple(range(start, stop))
 
 
 def _chunk_problems(
@@ -517,4 +519,11 @@ def _text_at(configuration: JSONValue, loc: Loc) -> str | None:
     return None if item is UNSET else json_text(item)
 
 
-__all__ = ["Stage", "codec_for_chunk", "read_pipeline"]
+__all__ = [
+    "SPOKEN_KINDS",
+    "Stage",
+    "codec_for_chunk",
+    "encoder_positions",
+    "order_problems",
+    "read_pipeline",
+]

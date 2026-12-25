@@ -140,6 +140,65 @@ To change a model, use one of these methods:
 - `canonicalize` returns the model with its document in its simplest
   equivalent spelling. See [Canonical documents](#canonical-documents).
 
+## Replacing some of the codecs
+
+The codecs of a v3 array are a pipeline: array -> array codecs, one
+array -> bytes codec, then bytes -> bytes codecs. `replace_codecs_v3` takes
+the codecs of a pipeline and returns new ones, with only the kinds you give
+replaced:
+
+```python test="true" session="models"
+from zarr_metadata.model import ZarrV3ArrayMetadata, replace_codecs_v3
+
+document = ZarrV3ArrayMetadata.create_default(shape=(4, 4)).to_json()
+codecs = replace_codecs_v3(
+    document["codecs"],
+    array_array=({"name": "transpose", "configuration": {"order": (1, 0)}},),
+    bytes_bytes=({"name": "gzip", "configuration": {"level": 5}},),
+)
+array = ZarrV3ArrayMetadata.from_json({**document, "codecs": codecs})
+assert [codec.name for codec in array.codecs] == ["transpose", "bytes", "gzip"]
+```
+
+A `sharding_indexed` codec contains two more pipelines, `codecs` and
+`index_codecs`. They are replaced the same way. This compresses the chunks
+inside each shard:
+
+```python test="true" session="models"
+from zarr_metadata.v3.codec.sharding_indexed import ShardingIndexedCodecMetadata
+
+shard: ShardingIndexedCodecMetadata = {
+    "name": "sharding_indexed",
+    "configuration": {
+        "chunk_shape": (2, 2),
+        "codecs": ("bytes",),
+        "index_codecs": ({"name": "bytes", "configuration": {"endian": "little"}}, "crc32c"),
+    },
+}
+inner = replace_codecs_v3(
+    shard["configuration"]["codecs"],
+    bytes_bytes=({"name": "gzip", "configuration": {"level": 5}},),
+)
+shard = {**shard, "configuration": {**shard["configuration"], "codecs": inner}}
+codecs = replace_codecs_v3(document["codecs"], array_bytes=shard)
+array = ZarrV3ArrayMetadata.from_json({**document, "codecs": codecs})
+assert [codec.name for codec in array.codecs] == ["sharding_indexed"]
+```
+
+An empty `array_array` or `bytes_bytes` removes those codecs. A codec the
+`context` defines as another kind is refused, such as `gzip` in
+`array_array`. A codec it does not define is accepted as the kind you give
+it as. In the pipeline you pass, such a codec is sorted by its position. If
+more than one of them could be the array -> bytes codec, `replace_codecs_v3`
+raises `ValueError`, and you need a context that defines them.
+
+Only the JSON type, kind and order of the codecs are checked. Whether a
+configuration is valid, and whether each codec fits the data it receives, is
+checked when a document is read.
+
+A document with new codecs describes a new array. Chunks already stored with
+the old codecs are not converted, and may not be readable with the new ones.
+
 ## Writing store bytes
 
 `to_key_value` writes a model's document as the JSON bytes a store holds.
