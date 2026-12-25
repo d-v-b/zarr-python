@@ -169,16 +169,6 @@ def created(
     derived: Sequence[Derived[X]],
     given: Mapping[str, object],
 ) -> M:
-    """The model of the document `create_default` builds: the `fixed` members, then the `given` ones over the `defaults`, then each `derived` member that is not given but whose source is, derived in order. A member given as `UNSET` is left out and not derived, and derives nothing: the derived member keeps its default. A source given with a problem derives nothing either, by each derivation's contract.
-
-    `defaults` is a document without problems in any scope, so a member
-    is derived only from a member given: the default data type's fill
-    value needs no definition of the data type.
-
-    Raises `MetadataValidationError` when the document has a problem, with
-    a note naming each member that was not given and its value, since a
-    problem may come from a default that does not fit a member given.
-    """
     document: dict[str, object] = {**defaults, **given}
     for derivation in derived:
         if derivation.member not in given and given.get(derivation.source, UNSET) is not UNSET:

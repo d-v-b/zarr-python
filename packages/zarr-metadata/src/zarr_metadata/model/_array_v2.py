@@ -804,28 +804,21 @@ class ZarrV2ArrayMetadata(Keyed):
     def create_default(
         cls, *, context: ZarrV2Context | None = None, **overrides: Unpack[ZarrV2ArrayMetadataUpdate]
     ) -> ZarrV2ArrayMetadata:
-        """Return a scalar `|u1` array, with any document members in `overrides` applied, read in `context`. `overrides` takes what `replace` takes, including `UNSET` to drop a member.
+        """
+        Create a default metadata model.
 
-        A member that depends on another is derived from it when that
-        member is given and it is not:
+        Parameters
+        ----------
+        context : ZarrV2Context | None, optional
+            The context in which various extensions (data type, etc) will be defined.
+            The default value of `None` uses the `CORE_V2_CONTEXT`.
+        **overrides : Unpack[ZarrV2ArrayMetadataUpdate]
+            Any deviations from the default metadata document, e.g. an alternative `dtype` field.
+            Overriding a field that other fields depend on can change those fields too.
 
-        - `chunks`, from `shape`: one chunk covering the array, with a
-          length of 1 for a dimension of length 0, as for a v3 regular
-          grid. One chunk is the simplest that fits, not a recommendation:
-          a large array wants smaller chunks.
-        - `fill_value`, from `dtype`: the dtype's default, from its
-          `fill_value_default`, such as `0`, `false` or `""`, and `null`,
-          which means no fill value, for a dtype that has none (such as
-          `|O`) or that nothing in `context` claims.
-
-        A member given with a problem derives nothing, so the members
-        derived from it keep their defaults, and the problem is the only
-        one reported.
-
-        Raises `MetadataValidationError` when the resulting document has a
-        problem, with a note naming each member that was not given and
-        its value. So `chunks` given without `shape` must have no
-        dimensions, as the default shape has none.
+        Returns
+        -------
+        ZarrV2ArrayMetadata
         """
         context = scoped(context, CORE_V2_CONTEXT)
         given = member_changes(
@@ -889,7 +882,6 @@ _DEFAULT_MEMBERS: Final[Mapping[str, object]] = MappingProxyType(
         "dimension_separator": ZARR_V2_ARRAY_DEFAULT_DIMENSION_SEPARATOR,
     }
 )
-"""The document of `ZarrV2ArrayMetadata.create_default` given nothing: a scalar `|u1` array, without its `zarr_format`."""
 
 
 def _derived_chunks(document: Mapping[str, object], context: ZarrV2Context) -> object:
@@ -901,7 +893,6 @@ def _derived_chunks(document: Mapping[str, object], context: ZarrV2Context) -> o
 
 
 def _derived_fill_value(document: Mapping[str, object], context: ZarrV2Context) -> object:
-    """The default fill value of the document's `dtype` in `context`, and `null` (no fill value) when it has none or nothing in scope claims it. The fill value as it is when the dtype has a problem, which the read reports."""
     dtype, problems = resolve(document["dtype"], ZarrV2DataTypeDefinition, context)
     if len(problems) != 0:
         return document["fill_value"]
@@ -913,4 +904,3 @@ _DERIVED_MEMBERS: Final[tuple[Derived[ZarrV2Context], ...]] = (
     Derived("chunks", "shape", _derived_chunks),
     Derived("fill_value", "dtype", _derived_fill_value),
 )
-"""The members of `ZarrV2ArrayMetadata.create_default` derived from a member given."""

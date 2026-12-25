@@ -403,7 +403,21 @@ class ZarrV2GroupMetadata(Keyed):
     def create_default(
         cls, *, context: ZarrV2Context | None = None, **overrides: Unpack[ZarrV2GroupMetadataUpdate]
     ) -> ZarrV2GroupMetadata:
-        """Return a group with no `.zattrs`, with `overrides` applied, read in `context`. Raises `MetadataValidationError` when the resulting document has a problem."""
+        """
+        Create a default metadata model.
+
+        Parameters
+        ----------
+        context : ZarrV2Context | None, optional
+            The context the model is read in. It does not change the document.
+            The default value of `None` uses the `CORE_V2_CONTEXT`.
+        **overrides : Unpack[ZarrV2GroupMetadataUpdate]
+            Any deviations from the default metadata document, e.g. an `attributes` field.
+
+        Returns
+        -------
+        ZarrV2GroupMetadata
+        """
         changes = member_changes(overrides, ZarrV2GroupMetadataUpdate, frozenset())
         given = {key: value for key, value in changes.items() if value is not UNSET}
         return cls({"zarr_format": 2, **given}, context=context)

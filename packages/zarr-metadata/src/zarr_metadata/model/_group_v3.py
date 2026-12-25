@@ -452,7 +452,21 @@ class ZarrV3GroupMetadata(Keyed):
         context: ZarrV3Context | None = None,
         **overrides: Unpack[ZarrV3GroupMetadataUpdate],
     ) -> ZarrV3GroupMetadata:
-        """Return a group with no attributes, with any document members in `overrides` applied, read in `context`. `overrides` takes what `replace` takes, including `UNSET` to drop a member and a `ZarrV3ConsolidatedMetadata` as `consolidated_metadata`. Raises `MetadataValidationError` when the resulting document has a problem."""
+        """
+        Create a default metadata model.
+
+        Parameters
+        ----------
+        context : ZarrV3Context | None, optional
+            The context in which the group's extra fields will be defined.
+            The default value of `None` uses the `CORE_AND_EXTENSIONS_CONTEXT`.
+        **overrides : Unpack[ZarrV3GroupMetadataUpdate]
+            Any deviations from the default metadata document, e.g. an `attributes` field.
+
+        Returns
+        -------
+        ZarrV3GroupMetadata
+        """
         context = scoped(context, CORE_AND_EXTENSIONS_CONTEXT)
         changes = member_changes(
             overrides, ZarrV3GroupMetadataUpdate, GroupExtraFieldDefinition.spec_members

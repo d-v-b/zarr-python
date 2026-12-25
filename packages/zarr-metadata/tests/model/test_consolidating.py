@@ -190,7 +190,6 @@ def test_a_group_writes_the_consolidated_metadata_it_is_given_in_its_own_scope()
 
 
 def test_error_a_group_refuses_consolidated_metadata_that_conflicts_with_its_scope() -> None:
-    """A `ZarrV3ConsolidatedMetadata` read in another scope is read again in the group's scope before the group writes it, as a listing of node models is. A model read with a private `bytes` conflicts with the core `bytes` the group reads, so `replace` and `create_default` refuse it at the child's path."""
     held = _consolidated(PRIVATE, a=ZarrV3ArrayMetadata(ARRAY, context=PRIVATE))
     group = ZarrV3GroupMetadata.create_default(context=CORE_AND_EXTENSIONS_CONTEXT)
     for write in (

@@ -496,7 +496,6 @@ def test_create_default_derives_the_members_not_given(
     overrides: dict[str, Any],
     expected: dict[str, Any],
 ) -> None:
-    """`create_default` derives each member that depends on a member given, when it is not given itself: the chunk grid (v3) or chunks (v2) from `shape`, one chunk covering the array with a length of 1 for a dimension of length 0; the fill value from the data type's default, `null` for a v2 dtype with none; and, in v3, the codecs from the array -> bytes codec the data type declares, such as `vlen-utf8` for `string` or an extension's own codec, and `bytes` for a data type that declares none. A member given is kept. The document writes the members in the order it always has."""
     document = dict(model.create_default(context=context, **overrides).to_json())
     assert {key: document[key] for key in expected} == expected
     assert [type(document[key]) for key in expected] == [type(expected[key]) for key in expected]
@@ -579,7 +578,6 @@ def test_error_create_default_names_the_members_it_filled_in() -> None:
 def test_create_default_takes_the_members_replace_takes(
     model: object, members: dict[str, Any]
 ) -> None:
-    """Every model's `create_default` takes the same keyword members as its `replace`, including `UNSET` to drop a member and, for a v3 group, a `ZarrV3ConsolidatedMetadata` as `consolidated_metadata`. For members that no other member is derived from, applying them at creation gives the same model as applying them afterwards: `replace` derives nothing, so a `shape` or data type given to it keeps the grid and fill value of the model it is called on."""
     kind = cast("Any", model)
     assert kind.create_default(**members) == kind.create_default().replace(**members)
 
