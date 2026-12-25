@@ -41,7 +41,6 @@ from zarr_metadata.definition._scope import ScopeConflictError, claims_of
 from zarr_metadata.model._json_writer import DEFAULT_JSON_WRITER, JSONWriter, JSONWriterLike
 from zarr_metadata.model._keyed import Keyed, normal_key
 from zarr_metadata.model._shared import (
-    Derived,
     StoreKey,
     canonical_members,
     created,
@@ -79,7 +78,7 @@ from zarr_metadata.v3.array import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Sequence
+    from collections.abc import Callable, Iterator, Sequence
 
     from zarr_metadata._typed_json import Loc
     from zarr_metadata.definition._scope import Claims
@@ -793,7 +792,12 @@ def _derived_fill_value(document: Mapping[str, object], context: ZarrV3Context) 
     data_type, problems = resolve(document["data_type"], DataTypeDefinition, context)
     if len(problems) != 0:
         return document["fill_value"]
-    return default_fill_value(data_type)
+    found = default_fill_value(data_type)
+    if found is UNSET:
+        default, _ = resolve(_DEFAULT_MEMBERS["data_type"], DataTypeDefinition, context)
+        if data_type == default:
+            return document["fill_value"]
+    return found
 
 
 def _derived_codecs(document: Mapping[str, object], context: ZarrV3Context) -> object:
@@ -805,10 +809,14 @@ def _derived_codecs(document: Mapping[str, object], context: ZarrV3Context) -> o
     return document["codecs"] if codec is UNSET else (codec,)
 
 
-_DERIVED_MEMBERS: Final[tuple[Derived[ZarrV3Context], ...]] = (
-    Derived("chunk_grid", "shape", _derived_chunk_grid),
-    Derived("fill_value", "data_type", _derived_fill_value),
-    Derived("codecs", "data_type", _derived_codecs),
+_DERIVED_MEMBERS: Final[Mapping[str, Callable[[Mapping[str, object], ZarrV3Context], object]]] = (
+    MappingProxyType(
+        {
+            "chunk_grid": _derived_chunk_grid,
+            "fill_value": _derived_fill_value,
+            "codecs": _derived_codecs,
+        }
+    )
 )
 
 

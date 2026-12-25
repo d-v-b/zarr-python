@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Generic, Protocol, TypeGuard, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Protocol, TypeGuard, TypeVar, cast
 
 from zarr_metadata._json import (
     MetadataValidationError,
@@ -148,24 +147,12 @@ X = TypeVar("X")
 M = TypeVar("M")
 
 
-@dataclass(frozen=True, slots=True)
-class Derived(Generic[X]):
-    """A member that a model's `create_default` derives from the member it depends on, when that member is given and it is not, such as a chunk grid from `shape`."""
-
-    member: str
-    """The member derived."""
-    source: str
-    """The member it depends on."""
-    derive: Callable[[Mapping[str, object], X], object]
-    """Its value, given the document's other members and the scope the model is read in. `UNSET` leaves it out, and the read reports it missing. When the source has a problem, it returns the member as the document holds it, so the read reports only the source's problem."""
-
-
 def default_document(
     context: X,
     *,
     fixed: Mapping[str, object],
     defaults: Mapping[str, object],
-    derived: Sequence[Derived[X]],
+    derived: Mapping[str, Callable[[Mapping[str, object], X], object]],
     given: Mapping[str, object],
 ) -> dict[str, object]:
     """
@@ -173,9 +160,9 @@ def default_document(
     derived fields, and user-provided fields.
     """
     document: dict[str, object] = {**defaults, **given}
-    for derivation in derived:
-        if derivation.member not in given and given.get(derivation.source, UNSET) is not UNSET:
-            document[derivation.member] = derivation.derive(document, context)
+    for member, derive in derived.items():
+        if member not in given:
+            document[member] = derive(document, context)
     return {**fixed, **{key: value for key, value in document.items() if value is not UNSET}}
 
 

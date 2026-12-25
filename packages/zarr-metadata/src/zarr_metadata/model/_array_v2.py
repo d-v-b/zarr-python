@@ -44,7 +44,6 @@ from zarr_metadata.definition._scope import ScopeConflictError, claims_of
 from zarr_metadata.model._json_writer import DEFAULT_JSON_WRITER, JSONWriter, JSONWriterLike
 from zarr_metadata.model._keyed import Keyed
 from zarr_metadata.model._shared import (
-    Derived,
     StoreKey,
     attributes_of,
     canonical_members,
@@ -86,7 +85,7 @@ from zarr_metadata.v2.definition import (
 from zarr_metadata.v2.group import ZARR_V2_GROUP_METADATA_STORE_KEY
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Sequence
+    from collections.abc import Callable, Iterator, Sequence
 
     from zarr_metadata._typed_json import Loc
     from zarr_metadata.definition._scope import Claims
@@ -900,10 +899,17 @@ def _derived_fill_value(document: Mapping[str, object], context: ZarrV2Context) 
     if len(problems) != 0:
         return document["fill_value"]
     found = default_fill_value(dtype)
-    return None if found is UNSET else found
+    if found is UNSET:
+        default, _ = resolve(_DEFAULT_MEMBERS["dtype"], ZarrV2DataTypeDefinition, context)
+        return document["fill_value"] if dtype == default else None
+    return found
 
 
-_DERIVED_MEMBERS: Final[tuple[Derived[ZarrV2Context], ...]] = (
-    Derived("chunks", "shape", _derived_chunks),
-    Derived("fill_value", "dtype", _derived_fill_value),
+_DERIVED_MEMBERS: Final[Mapping[str, Callable[[Mapping[str, object], ZarrV2Context], object]]] = (
+    MappingProxyType(
+        {
+            "chunks": _derived_chunks,
+            "fill_value": _derived_fill_value,
+        }
+    )
 )

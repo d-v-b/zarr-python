@@ -461,7 +461,7 @@ def _default_document(
         context,
         fixed={"zarr_format": 2},
         defaults={},
-        derived=(),
+        derived={},
         given=member_changes(members, ZarrV2GroupMetadataUpdate, frozenset()),
     )
 
