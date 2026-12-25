@@ -881,7 +881,6 @@ _DEFAULT_MEMBERS: Final[Mapping[str, object]] = MappingProxyType(
         "order": "C",
         "compressor": None,
         "filters": None,
-        "dimension_separator": ZARR_V2_ARRAY_DEFAULT_DIMENSION_SEPARATOR,
     }
 )
 
