@@ -49,6 +49,7 @@ from zarr_metadata.model._shared import (
     StoreKey,
     canonical_members,
     check_literal,
+    default_document,
     load_store_json,
     located_conflicts,
     member_changes,
@@ -56,6 +57,7 @@ from zarr_metadata.model._shared import (
     reading_of,
     unexpected_keys,
     validate_attributes,
+    whole_document,
 )
 from zarr_metadata.v2._context import ZarrV2Context
 from zarr_metadata.v2.array import ZARR_V2_ARRAY_METADATA_STORE_KEY
@@ -404,10 +406,31 @@ class ZarrV2GroupMetadata(Keyed):
         context: ZarrV2Context = CORE_V2_CONTEXT,
         **overrides: Unpack[ZarrV2GroupMetadataUpdate],
     ) -> ZarrV2GroupMetadata:
-        """Return a group with no `.zattrs`, with `overrides` applied, read in `context`. Raises `MetadataValidationError` when the resulting document has a problem."""
-        changes = member_changes(overrides, ZarrV2GroupMetadataUpdate, frozenset())
-        given = {key: value for key, value in changes.items() if value is not UNSET}
-        return cls({"zarr_format": 2, **given}, context=context)
+        """
+        Create a default metadata model.
+
+        Parameters
+        ----------
+        context : ZarrV2Context, optional
+            The context the model is read in. It does not change the document.
+            The default is `CORE_V2_CONTEXT`.
+        **overrides : Unpack[ZarrV2GroupMetadataUpdate]
+            Any deviations from the default metadata document, e.g. an `attributes` field.
+
+        Returns
+        -------
+        ZarrV2GroupMetadata
+
+        Raises
+        ------
+        TypeError
+            If `context` is for another Zarr format, a field is not one this function takes,
+            or a field is given as a declaration instead of JSON.
+        MetadataValidationError
+            If the resulting document has a problem.
+        """
+        require_context(context, ZarrV2Context)
+        return cls(_default_document(context, overrides), context=context)
 
     @classmethod
     def from_json(
@@ -439,6 +462,50 @@ class ZarrV2GroupMetadata(Keyed):
         if reading.metadata is None:
             raise MetadataValidationError(reading.problems)
         return reading.metadata
+
+
+def _default_document(
+    context: ZarrV2Context, members: ZarrV2GroupMetadataUpdate
+) -> dict[str, object]:
+    return default_document(
+        context,
+        fixed={"zarr_format": 2},
+        defaults={},
+        derived={},
+        given=member_changes(members, ZarrV2GroupMetadataUpdate, frozenset()),
+    )
+
+
+def default_group_metadata_v2(
+    *, context: ZarrV2Context = CORE_V2_CONTEXT, **members: Unpack[ZarrV2GroupMetadataUpdate]
+) -> ZarrV2GroupMetadataJSON:
+    """
+    Create a default metadata document.
+
+    Parameters
+    ----------
+    context : ZarrV2Context, optional
+        Accepted so that every `default_*` function is called the same way. It does not change the document.
+        The default is `CORE_V2_CONTEXT`.
+    **members : Unpack[ZarrV2GroupMetadataUpdate]
+        Any deviations from the default metadata document, e.g. an `attributes` field.
+
+    Returns
+    -------
+    ZarrV2GroupMetadataJSON
+
+    Raises
+    ------
+    TypeError
+        If `context` is for another Zarr format, a field is not one this function takes,
+        or a field is given as a declaration instead of JSON.
+    """
+    require_context(context, ZarrV2Context)
+    document = _default_document(context, members)
+    return cast(
+        "ZarrV2GroupMetadataJSON",
+        whole_document(document, ZarrV2GroupMetadataJSON.__required_keys__),
+    )
 
 
 ZarrV2NodeMetadata = TypeAliasType("ZarrV2NodeMetadata", ZarrV2ArrayMetadata | ZarrV2GroupMetadata)

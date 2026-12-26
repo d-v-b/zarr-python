@@ -44,12 +44,12 @@ from zarr_metadata.definition._scope import ScopeConflictError, claims_of
 from zarr_metadata.model._json_writer import DEFAULT_JSON_WRITER, JSONWriter, JSONWriterLike
 from zarr_metadata.model._keyed import Keyed
 from zarr_metadata.model._shared import (
-    Derived,
     StoreKey,
     attributes_of,
     canonical_members,
     check_literal,
     created,
+    default_document,
     dimension_lengths,
     load_store_json,
     located_conflicts,
@@ -59,6 +59,7 @@ from zarr_metadata.model._shared import (
     reading_of,
     simplest,
     unclaimed_declarations_of,
+    whole_document,
 )
 from zarr_metadata.v2._context import ZarrV2Context
 from zarr_metadata.v2._declaration_json import ZarrV2DataTypeMetadata
@@ -83,7 +84,7 @@ from zarr_metadata.v2.definition import (
 from zarr_metadata.v2.group import ZARR_V2_GROUP_METADATA_STORE_KEY
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Sequence
+    from collections.abc import Callable, Iterator, Sequence
 
     from zarr_metadata._typed_json import Loc
     from zarr_metadata.definition._scope import Claims
@@ -805,41 +806,42 @@ class ZarrV2ArrayMetadata(Keyed):
         context: ZarrV2Context = CORE_V2_CONTEXT,
         **overrides: Unpack[ZarrV2ArrayMetadataUpdate],
     ) -> ZarrV2ArrayMetadata:
-        """Return a scalar `|u1` array, with any document members in `overrides` applied, read in `context`. `overrides` takes what `replace` takes, including `UNSET` to drop a member.
+        """
+        Create a default metadata model.
 
-        A member that depends on another is derived from it when that
-        member is given and it is not:
+        Parameters
+        ----------
+        context : ZarrV2Context, optional
+            The context in which various extensions (data type, etc) will be defined.
+            The default is `CORE_V2_CONTEXT`.
+        **overrides : Unpack[ZarrV2ArrayMetadataUpdate]
+            Any deviations from the default metadata document, e.g. an alternative `dtype` field.
+            Overriding a field that other fields depend on can change those fields too.
 
-        - `chunks`, from `shape`: one chunk covering the array, with a
-          length of 1 for a dimension of length 0, as for a v3 regular
-          grid. One chunk is the simplest that fits, not a recommendation:
-          a large array wants smaller chunks.
-        - `fill_value`, from `dtype`: the dtype's default, from its
-          `fill_value_default`, such as `0`, `false` or `""`, and `null`,
-          which means no fill value, for a dtype that has none (such as
-          `|O`) or that nothing in `context` claims.
+        Returns
+        -------
+        ZarrV2ArrayMetadata
 
-        A member given with a problem derives nothing, so the members
-        derived from it keep their defaults, and the problem is the only
-        one reported.
-
-        Raises `MetadataValidationError` when the resulting document has a
-        problem, with a note naming each member that was not given and
-        its value. So `chunks` given without `shape` must have no
-        dimensions, as the default shape has none.
+        Raises
+        ------
+        TypeError
+            If `context` is for another Zarr format, a field is not one this function takes,
+            or a field is given as a declaration instead of JSON.
+        MetadataValidationError
+            If the resulting document has a problem, such as an override that does not fit a default.
         """
         require_context(context, ZarrV2Context)
         given = member_changes(
             overrides, ZarrV2ArrayMetadataUpdate, _ARRAY_METADATA_STANDARD_KEYS_V2
         )
-        return created(
-            cls,
+        document = default_document(
             context,
-            fixed={"zarr_format": 2},
+            fixed=_FIXED_MEMBERS,
             defaults=_DEFAULT_MEMBERS,
             derived=_DERIVED_MEMBERS,
             given=given,
         )
+        return created(cls, context, document, fixed=_FIXED_MEMBERS, given=given)
 
     @classmethod
     def from_json(
@@ -878,6 +880,8 @@ class ZarrV2ArrayMetadata(Keyed):
         return reading.metadata
 
 
+_FIXED_MEMBERS: Final[Mapping[str, object]] = MappingProxyType({"zarr_format": 2})
+
 _DEFAULT_MEMBERS: Final[Mapping[str, object]] = MappingProxyType(
     {
         "shape": (),
@@ -887,14 +891,11 @@ _DEFAULT_MEMBERS: Final[Mapping[str, object]] = MappingProxyType(
         "order": "C",
         "compressor": None,
         "filters": None,
-        "dimension_separator": ZARR_V2_ARRAY_DEFAULT_DIMENSION_SEPARATOR,
     }
 )
-"""The document of `ZarrV2ArrayMetadata.create_default` given nothing: a scalar `|u1` array, without its `zarr_format`."""
 
 
 def _derived_chunks(document: Mapping[str, object], context: ZarrV2Context) -> object:
-    """One chunk covering an array of the document's `shape`, with a length of 1 for a dimension of length 0. The chunks as they are when the shape has a problem, which the read reports."""
     lengths, _ = dimension_lengths(document, "shape")
     if lengths is None:
         return document["chunks"]
@@ -902,16 +903,62 @@ def _derived_chunks(document: Mapping[str, object], context: ZarrV2Context) -> o
 
 
 def _derived_fill_value(document: Mapping[str, object], context: ZarrV2Context) -> object:
-    """The default fill value of the document's `dtype` in `context`, and `null` (no fill value) when it has none or nothing in scope claims it. The fill value as it is when the dtype has a problem, which the read reports."""
     dtype, problems = resolve(document["dtype"], ZarrV2DataTypeDefinition, context)
     if len(problems) != 0:
         return document["fill_value"]
     found = default_fill_value(dtype)
-    return None if found is UNSET else found
+    if found is UNSET:
+        default, _ = resolve(_DEFAULT_MEMBERS["dtype"], ZarrV2DataTypeDefinition, context)
+        return document["fill_value"] if dtype == default else None
+    return found
 
 
-_DERIVED_MEMBERS: Final[tuple[Derived[ZarrV2Context], ...]] = (
-    Derived("chunks", "shape", _derived_chunks),
-    Derived("fill_value", "dtype", _derived_fill_value),
+_DERIVED_MEMBERS: Final[Mapping[str, Callable[[Mapping[str, object], ZarrV2Context], object]]] = (
+    MappingProxyType(
+        {
+            "chunks": _derived_chunks,
+            "fill_value": _derived_fill_value,
+        }
+    )
 )
-"""The members of `ZarrV2ArrayMetadata.create_default` derived from a member given."""
+
+
+def default_array_metadata_v2(
+    *, context: ZarrV2Context = CORE_V2_CONTEXT, **members: Unpack[ZarrV2ArrayMetadataUpdate]
+) -> ZarrV2ArrayMetadataJSON:
+    """
+    Create a default metadata document.
+
+    Parameters
+    ----------
+    context : ZarrV2Context, optional
+        The context in which various extensions (data type, etc) will be defined.
+        The default is `CORE_V2_CONTEXT`.
+    **members : Unpack[ZarrV2ArrayMetadataUpdate]
+        Any deviations from the default metadata document, e.g. an alternative `dtype` field.
+        Overriding a field that other fields depend on can change those fields too.
+
+    Returns
+    -------
+    ZarrV2ArrayMetadataJSON
+
+    Raises
+    ------
+    TypeError
+        If `context` is for another Zarr format, a field is not one this function takes,
+        or a field is given as a declaration instead of JSON.
+    MetadataValidationError
+        If a required field is missing.
+    """
+    require_context(context, ZarrV2Context)
+    document = default_document(
+        context,
+        fixed=_FIXED_MEMBERS,
+        defaults=_DEFAULT_MEMBERS,
+        derived=_DERIVED_MEMBERS,
+        given=member_changes(members, ZarrV2ArrayMetadataUpdate, _ARRAY_METADATA_STANDARD_KEYS_V2),
+    )
+    return cast(
+        "ZarrV2ArrayMetadataJSON",
+        whole_document(document, ZarrV2ArrayMetadataJSON.__required_keys__),
+    )

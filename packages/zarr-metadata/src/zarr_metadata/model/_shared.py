@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import dataclasses
 import json
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Generic, Protocol, TypeGuard, TypeVar, cast
+from itertools import repeat
+from typing import TYPE_CHECKING, Any, Protocol, TypeGuard, TypeVar, cast
 
 from zarr_metadata._json import (
+    JSON_DEPTH,
     MetadataValidationError,
     ValidationProblem,
     is_array,
@@ -40,7 +41,7 @@ if TYPE_CHECKING:
 
 
 def missing_keys(
-    required: frozenset[str], doc: Mapping[object, object]
+    required: frozenset[str], doc: Mapping[object, object] | Mapping[str, object]
 ) -> tuple[ValidationProblem, ...]:
     """One `missing_key` problem per required key absent from `doc`."""
     return tuple(missing_key((), key) for key in sorted(required - doc.keys()))
@@ -148,48 +149,66 @@ X = TypeVar("X")
 M = TypeVar("M")
 
 
-@dataclass(frozen=True, slots=True)
-class Derived(Generic[X]):
-    """A member that a model's `create_default` derives from the member it depends on, when that member is given and it is not, such as a chunk grid from `shape`."""
-
-    member: str
-    """The member derived."""
-    source: str
-    """The member it depends on."""
-    derive: Callable[[Mapping[str, object], X], object]
-    """Its value, given the document's other members and the scope the model is read in. `UNSET` leaves it out, and the read reports it missing. When the source has a problem, it returns the member as the document holds it, so the read reports only the source's problem."""
-
-
-def created(
-    model: Callable[..., M],
+def default_document(
     context: X,
     *,
     fixed: Mapping[str, object],
     defaults: Mapping[str, object],
-    derived: Sequence[Derived[X]],
+    derived: Mapping[str, Callable[[Mapping[str, object], X], object]],
     given: Mapping[str, object],
-) -> M:
-    """The model of the document `create_default` builds: the `fixed` members, then the `given` ones over the `defaults`, then each `derived` member that is not given but whose source is, derived in order. A member given as `UNSET` is left out and not derived, and derives nothing: the derived member keeps its default. A source given with a problem derives nothing either, by each derivation's contract.
-
-    `defaults` is a document without problems in any scope, so a member
-    is derived only from a member given: the default data type's fill
-    value needs no definition of the data type.
-
-    Raises `MetadataValidationError` when the document has a problem, with
-    a note naming each member that was not given and its value, since a
-    problem may come from a default that does not fit a member given.
+) -> dict[str, object]:
+    """
+    Create a default metadata document, given a context, fixed fields, default fields,
+    derived fields, and user-provided fields.
     """
     document: dict[str, object] = {**defaults, **given}
-    for derivation in derived:
-        if derivation.member not in given and given.get(derivation.source, UNSET) is not UNSET:
-            document[derivation.member] = derivation.derive(document, context)
-    written = {key: value for key, value in document.items() if value is not UNSET}
+    for member, derive in derived.items():
+        if member not in given:
+            document[member] = derive(document, context)
+    return {**fixed, **{key: value for key, value in document.items() if value is not UNSET}}
+
+
+def whole_document(document: Mapping[str, object], required: frozenset[str]) -> dict[str, object]:
+    missing = missing_keys(required, document)
+    if len(missing) != 0:
+        raise MetadataValidationError(missing)
+    whole: dict[str, object] = {}
+    for key, value in document.items():
+        refined, found = refine_json(value, (key,))
+        whole[key] = refined if len(found) == 0 else _rebuilt(value, 1)
+    return whole
+
+
+def _rebuilt(value: object, depth: int) -> object:
+    # A copy of `value` that keeps each value that is not JSON as given, and any
+    # container past the levels a reader walks. A loop and `map`, not
+    # comprehensions, so that each level costs one frame.
+    if depth >= JSON_DEPTH:
+        return value
+    if is_object(value):
+        members: dict[object, object] = {}
+        for key, item in value.items():
+            members[key] = _rebuilt(item, depth + 1)
+        return members
+    if is_array(value):
+        return tuple(map(_rebuilt, value, repeat(depth + 1)))
+    return value
+
+
+def created(
+    model: Callable[..., M],
+    context: object,
+    document: Mapping[str, object],
+    *,
+    fixed: Mapping[str, object],
+    given: Mapping[str, object],
+) -> M:
     try:
-        return model({**fixed, **written}, context=context)
+        return model(document, context=context)
     except MetadataValidationError as error:
-        filled = [key for key in written if key not in given]
+        filled = [key for key in document if key not in given and key not in fixed]
         if len(filled) != 0:
-            values = ", ".join(f"{key} = {json.dumps(written[key])}" for key in filled)
+            values = ", ".join(f"{key} = {json.dumps(document[key])}" for key in filled)
             error.add_note(f"create_default filled in the members not given: {values}")
         raise
 
