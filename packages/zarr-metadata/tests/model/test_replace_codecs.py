@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import copy
+import json
 import pickle
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, cast
 
 import pytest
 
+from tests.model._cases import mutate_nested_containers
 from zarr_metadata import UNSET
 from zarr_metadata.definition import EmptyConfiguration
 from zarr_metadata.model import ZarrV3ArrayMetadata, replace_codecs_v3
@@ -18,13 +20,19 @@ from zarr_metadata.v3.definition import (
 )
 
 if TYPE_CHECKING:
+    from zarr_metadata import JSONValue
+    from zarr_metadata.model import ZarrV3CodecsUpdate
+    from zarr_metadata.v3.codec.bytes import BytesCodecObject
+    from zarr_metadata.v3.codec.gzip import GzipCodecObject
+    from zarr_metadata.v3.codec.sharding_indexed import ShardingIndexedCodecObject
+    from zarr_metadata.v3.codec.transpose import TransposeCodecObject
     from zarr_metadata.v3.definition import ZarrV3CodecDeclaration
 
-BYTES: Any = {"name": "bytes", "configuration": {"endian": "little"}}
-GZIP: Any = {"name": "gzip", "configuration": {"level": 5}}
-BAD_GZIP: Any = {"name": "gzip", "configuration": {"level": 99}}
-TRANSPOSE: Any = {"name": "transpose", "configuration": {"order": (1, 0)}}
-SHARD: Any = {
+BYTES: BytesCodecObject = {"name": "bytes", "configuration": {"endian": "little"}}
+GZIP: GzipCodecObject = {"name": "gzip", "configuration": {"level": 5}}
+BAD_GZIP: GzipCodecObject = {"name": "gzip", "configuration": {"level": 99}}
+TRANSPOSE: TransposeCodecObject = {"name": "transpose", "configuration": {"order": (1, 0)}}
+SHARD: ShardingIndexedCodecObject = {
     "name": "sharding_indexed",
     "configuration": {
         "chunk_shape": (2, 2),
@@ -52,7 +60,7 @@ ACME_CONTEXT = CORE_AND_EXTENSIONS_CONTEXT.union(
         ((TRANSPOSE, BYTES, GZIP), {"array_bytes": SHARD}, None, (TRANSPOSE, SHARD, GZIP)),
         (
             (TRANSPOSE, BYTES),
-            {"bytes_bytes": [GZIP, "crc32c"]},
+            {"bytes_bytes": (GZIP, "crc32c")},
             None,
             (TRANSPOSE, BYTES, GZIP, "crc32c"),
         ),
@@ -66,7 +74,6 @@ ACME_CONTEXT = CORE_AND_EXTENSIONS_CONTEXT.union(
         ((SHARD,), {"bytes_bytes": (GZIP,)}, None, (SHARD, GZIP)),
         (SHARD["configuration"]["codecs"], {"array_bytes": SHARD}, None, (SHARD, GZIP)),
         (SHARD["configuration"]["index_codecs"], {"bytes_bytes": ()}, None, (BYTES,)),
-        ([BYTES, GZIP], {"bytes_bytes": ()}, None, (BYTES,)),
         (("acme.a", "bytes", "acme.z"), {"array_array": ()}, None, ("bytes", "acme.z")),
         (("acme.a", "bytes", "acme.z"), {"bytes_bytes": ()}, None, ("acme.a", "bytes")),
         ((TRANSPOSE, "acme.x", GZIP), {"bytes_bytes": ()}, None, (TRANSPOSE, "acme.x")),
@@ -87,21 +94,24 @@ ACME_CONTEXT = CORE_AND_EXTENSIONS_CONTEXT.union(
     ],
 )
 def test_replaces_only_the_given_kinds(
-    before: Any,  # noqa: ANN401
-    given: dict[str, Any],
+    before: tuple[ZarrV3CodecDeclaration, ...],
+    given: ZarrV3CodecsUpdate,
     context: ZarrV3Context | None,
-    after: tuple[object, ...],
+    after: tuple[ZarrV3CodecDeclaration, ...],
 ) -> None:
     pristine = copy.deepcopy((before, given))
     assert replace_codecs_v3(before, context=context, **given) == after
     assert (before, given) == pristine
 
 
+def test_accepts_the_lists_that_json_loads_returns() -> None:
+    old, new = json.loads(json.dumps(([TRANSPOSE, BYTES], [GZIP])))
+    assert replace_codecs_v3(old, bytes_bytes=new) == (TRANSPOSE, BYTES, GZIP)
+
+
 def test_the_result_shares_nothing_with_the_codecs_given() -> None:
     kept, new = copy.deepcopy(BYTES), copy.deepcopy(GZIP)
-    replaced: Any = replace_codecs_v3((kept,), bytes_bytes=(new,))
-    replaced[0]["configuration"]["endian"] = "big"
-    replaced[1]["configuration"]["level"] = 1
+    mutate_nested_containers(replace_codecs_v3((kept,), bytes_bytes=(new,)))
     assert (kept, new) == (BYTES, GZIP)
 
 
@@ -156,9 +166,9 @@ def test_the_result_shares_nothing_with_the_codecs_given() -> None:
     ],
 )
 def test_error_a_new_codec_of_the_wrong_kind(
-    given: dict[str, Any],
+    given: ZarrV3CodecsUpdate,
     context: ZarrV3Context | None,
-    expected: list[tuple[tuple[str | int, ...], str, object]],
+    expected: list[tuple[tuple[str | int, ...], str, ZarrV3CodecDeclaration]],
 ) -> None:
     with pytest.raises(MetadataValidationError) as raised:
         replace_codecs_v3((BYTES,), context=context, **given)
@@ -177,7 +187,7 @@ def test_error_a_new_codec_of_the_wrong_kind(
     ],
 )
 def test_error_a_pipeline_out_of_order(
-    codecs: tuple[ZarrV3CodecDeclaration, ...], expected: tuple[object, object]
+    codecs: tuple[ZarrV3CodecDeclaration, ...], expected: tuple[tuple[str | int, ...], JSONValue]
 ) -> None:
     with pytest.raises(MetadataValidationError) as raised:
         replace_codecs_v3(codecs, array_array=())
@@ -193,12 +203,14 @@ def test_error_a_pipeline_out_of_order(
     ],
 )
 def test_error_problems_in_the_pipeline_and_the_new_codecs(
-    codecs: Any,  # noqa: ANN401
-    given: dict[str, Any],
+    codecs: tuple[object, ...],
+    given: dict[str, object],
     locs: list[tuple[str | int, ...]],
 ) -> None:
     with pytest.raises(MetadataValidationError) as raised:
-        replace_codecs_v3(codecs, **given)
+        replace_codecs_v3(
+            cast("tuple[ZarrV3CodecDeclaration, ...]", codecs), **cast("ZarrV3CodecsUpdate", given)
+        )
     assert [problem.loc for problem in raised.value.problems] == locs
 
 
@@ -223,10 +235,10 @@ def test_error_the_array_to_bytes_codec_cannot_be_told(
     ],
 )
 def test_error_a_new_codec_of_the_wrong_json_type(
-    given: dict[str, Any], loc: tuple[str | int, ...]
+    given: dict[str, object], loc: tuple[str | int, ...]
 ) -> None:
     with pytest.raises(MetadataValidationError) as raised:
-        replace_codecs_v3((BYTES,), **given)
+        replace_codecs_v3((BYTES,), **cast("ZarrV3CodecsUpdate", given))
     assert [problem.loc for problem in raised.value.problems] == [loc]
 
 
@@ -241,9 +253,11 @@ def test_error_a_new_codec_of_the_wrong_json_type(
         (({**BYTES, "config": {}},), ("codecs", 0, "config")),
     ],
 )
-def test_error_a_pipeline_of_the_wrong_json_type(codecs: Any, loc: tuple[str | int, ...]) -> None:  # noqa: ANN401
+def test_error_a_pipeline_of_the_wrong_json_type(
+    codecs: object, loc: tuple[str | int, ...]
+) -> None:
     with pytest.raises(MetadataValidationError) as raised:
-        replace_codecs_v3(codecs, bytes_bytes=())
+        replace_codecs_v3(cast("tuple[ZarrV3CodecDeclaration, ...]", codecs), bytes_bytes=())
     assert [problem.loc for problem in raised.value.problems] == [loc]
 
 
@@ -255,15 +269,19 @@ def test_error_a_pipeline_of_the_wrong_json_type(codecs: Any, loc: tuple[str | i
             {"array_bytes": ZarrV3ArrayMetadata.create_default().codecs[0]},
             "array_bytes: a member is given as a document writes it",
         ),
-        ({"context": CORE_V2_CONTEXT}, "format"),
     ],
 )
-def test_error_an_argument_of_another_type(given: dict[str, Any], match: str) -> None:
+def test_error_an_argument_of_another_type(given: dict[str, object], match: str) -> None:
     with pytest.raises(TypeError, match=match):
-        replace_codecs_v3((BYTES,), **given)
+        replace_codecs_v3((BYTES,), **cast("ZarrV3CodecsUpdate", given))
+
+
+def test_error_a_v2_context() -> None:
+    with pytest.raises(TypeError, match="a v3 document is read in a scope of that format"):
+        replace_codecs_v3((BYTES,), context=cast("ZarrV3Context", CORE_V2_CONTEXT))
 
 
 def test_error_the_codecs_of_a_model() -> None:
-    model: Any = ZarrV3ArrayMetadata.create_default()
+    codecs = ZarrV3ArrayMetadata.create_default().codecs
     with pytest.raises(TypeError, match="codecs: a member is given as a document writes it"):
-        replace_codecs_v3(model.codecs, bytes_bytes=())
+        replace_codecs_v3(cast("tuple[ZarrV3CodecDeclaration, ...]", codecs), bytes_bytes=())
