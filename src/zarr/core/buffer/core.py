@@ -11,6 +11,7 @@ from typing import (
     Protocol,
     SupportsIndex,
     cast,
+    overload,
     runtime_checkable,
 )
 
@@ -596,6 +597,48 @@ class BufferPrototype(NamedTuple):
 
     buffer: type[Buffer]
     nd_buffer: type[NDBuffer]
+
+
+@overload
+def _as_prototype_buffer(value: Buffer, prototype: BufferPrototype) -> Buffer: ...
+@overload
+def _as_prototype_buffer(value: None, prototype: BufferPrototype) -> None: ...
+def _as_prototype_buffer(value: Buffer | None, prototype: BufferPrototype) -> Buffer | None:
+    """Return a `Buffer` of another kind as a `prototype.buffer`; return anything else unchanged.
+
+    The codec pipelines pass each codec's input, and the chain's output, through
+    this (and `_as_prototype_nd_buffer`), so a codec that builds its buffers some
+    other way than from `chunk_spec.prototype`, for instance from `zarr.config`,
+    cannot hand a buffer of another kind (host or device memory) to the next
+    codec, the store, or the caller. A value that is not a `Buffer` at all, such
+    as `bytes` from a codec that predates the `Buffer` contract, is passed on
+    unchanged, as it was before these conversions existed.
+    """
+    if not isinstance(value, Buffer) or isinstance(value, prototype.buffer):
+        return value
+    # Through host memory with `from_bytes`, not `from_buffer`: between host kinds
+    # this copies nothing (`as_buffer_like` is a view of host data), and a GPU
+    # kind's `from_bytes` copies to the device without the slow-path warning its
+    # `from_buffer` gives for host memory. Between two device kinds it copies
+    # through the host, which only a codec that ignores the prototype causes.
+    return prototype.buffer.from_bytes(value.as_buffer_like())
+
+
+@overload
+def _as_prototype_nd_buffer(value: NDBuffer, prototype: BufferPrototype) -> NDBuffer: ...
+@overload
+def _as_prototype_nd_buffer(value: None, prototype: BufferPrototype) -> None: ...
+def _as_prototype_nd_buffer(value: NDBuffer | None, prototype: BufferPrototype) -> NDBuffer | None:
+    """Return an `NDBuffer` of another kind as a `prototype.nd_buffer`; return anything else unchanged.
+
+    `NDBuffer` has no `from_buffer`; the conversion goes through a NumPy array in
+    host memory. A value that is not an `NDBuffer`, such as a raw NumPy array
+    from a codec that predates the `NDBuffer` contract, is passed on unchanged.
+    See `_as_prototype_buffer`.
+    """
+    if not isinstance(value, NDBuffer) or isinstance(value, prototype.nd_buffer):
+        return value
+    return prototype.nd_buffer.from_numpy_array(value.as_numpy_array())
 
 
 # The default buffer prototype used throughout the Zarr codebase.
