@@ -42,7 +42,7 @@ The [Context](context.md) page shows this with an example.
 
 ## Checks across the document
 
-Some checks relate one part of a v3 document to another:
+Some checks relate one part of a document to another. In a v3 document:
 
 - The
   [fill value](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/core/index.html#fill-value)
@@ -57,28 +57,93 @@ Some checks relate one part of a v3 document to another:
   receives. This includes a
   [shard's](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/codecs/sharding-indexed/index.html#configuration-parameters)
   inner codecs and index codecs.
+- `dimension_names` has one name for each dimension of the shape.
 
-These checks, and the check of `dimension_names` against the shape,
-compare one member with another. They run only on a document in which:
+In a v2 document:
 
-- each member the spec requires is present, and each member the spec
-  defines has the type its TypedDict gives it;
-- each data type, chunk grid, chunk key encoding, codec and storage
-  transformer that a member holds directly is a declaration: a name, or
-  an object with a `name` and, if it writes a `configuration`, an object
-  there. Every value in it has a JSON type and is nested no deeper than
-  the limit below.
+- `chunks` has one length for each dimension of the
+  [`shape`](https://zarr-specs.readthedocs.io/en/latest/v2/v2.0.html#metadata).
+- The
+  [fill value](https://zarr-specs.readthedocs.io/en/latest/v2/v2.0.html#fill-value-encoding)
+  is checked against the `dtype` the document names. The dtype's
+  definition does this check.
 
-For any other document the reader reports what is wrong with each member
-and each declaration on its own, and does not compare them. Its codecs
-are not read as a pipeline, so their order is not checked either. Fixing
-those problems can then show a problem between two members.
+An array or group document is read in two steps, in v2 and in v3. First
+each member is checked against the type the document's TypedDict gives it. Then each
+member is read: a member that holds a declaration is read by the
+context, and a member that depends on another is checked against it, as
+listed above.
 
-Any other problem inside a declaration does not stop these checks: a
-`level` out of range, a key the configuration does not declare, a
-`must_understand` that is not a boolean. Neither does a problem in a member the spec does
-not define. The declaration is compared as the context read it, and one
-the context refused says nothing about the members it is compared with.
+Each check says which members it reads, and runs when each of them was
+read:
+
+- the member is present and has the type the TypedDict gives it;
+- if the member holds a declaration, it holds one. In v3, a data type,
+  chunk grid, chunk key encoding, codec or storage transformer is a
+  name, or an object with a string `name` and, if it writes a `configuration`,
+  an object there. In v2, a `dtype` is a string other than `struct`, or
+  an array, and a `compressor` or an entry of `filters` is an object
+  with a string `id`. Every value in the declaration has a JSON type and
+  is nested no deeper than the limit below.
+
+So a member that is missing or mistyped is reported on its own, and is
+never blamed on, or for, another member. A problem in one member does
+not hide a problem between two others: a v3 document with no
+`fill_value` still has its chunk grid checked against its shape, and a
+v2 array whose `.zattrs` is not an object still has its `chunks` checked
+against its `shape`. Fixing a problem can still show another, in a check
+that reads the member fixed.
+
+| Check | Reads |
+|---|---|
+| v3 chunk grid against the shape | `chunk_grid`, `shape` |
+| v3 fill value | `fill_value`, `data_type` |
+| v3 codec order | `codecs` |
+| v3 codecs as a pipeline | `codecs`, `data_type`, and the chunk grid against the shape |
+| v3 dimension names | `dimension_names`, `shape` |
+| v2 chunks | `chunks`, `shape` |
+| v2 fill value | `fill_value`, `dtype` |
+
+The order of the codecs in a v3 document's `codecs` member is read from
+those codecs alone, so it is checked whatever is wrong with another
+member. The codecs are read as a pipeline, each checked against the
+chunk it receives, from the chunks the grid gives over the shape. When
+the shape, the chunk grid or the data type was not read, they are not
+read as a pipeline. A pipeline that a codec holds, as a shard holds its
+inner codecs and index codecs, is read from the chunk the codec
+receives, so then its codecs are not checked against a chunk, and
+their order is not checked. The same holds for a pipeline held by a
+codec the context refused. One entry of `codecs` that is not a
+declaration stops both checks on the codecs of the document.
+
+Any other problem inside a declaration does not stop a check that reads
+it: a `level` out of range, a key the configuration does not declare, a
+`must_understand` that is not a boolean, a v2 field record that is not
+one. The declaration is compared as the context read it, and one the
+context refused says nothing about the members it is compared with.
+
+The problems of a document come in one order. The order the document
+writes its keys in decides only the order of the problems at keys the
+TypedDict does not declare:
+
+1. a key that is not a string and, in a document that takes no other
+   members (a v2 group), each key the TypedDict does not declare, in
+   the order the document writes them;
+2. each member's type, in the order the TypedDict declares the members,
+   a missing member in its place. Where a member holds a declaration, or
+   a list of them, what is checked here is the member up to the
+   declaration: that a list of them is a list or, in v2, `null`, and
+   that a v2 `compressor` is an object or `null`;
+3. in a document that takes other members (an array, a v3 group), each
+   member the TypedDict does not declare, in the order the document
+   writes them;
+4. each member as it is read, in the order the TypedDict declares the
+   members: the declarations it holds, including a value that should be
+   a declaration and is not one (a `data_type`, a `dtype` or an entry of
+   `codecs` that is a number, a `compressor` with no `id`), then
+   each check that reads it and no member declared after it. So a
+   check comes with the last of the members it reads, which in both
+   formats is the member the check is named for above.
 
 The readers do no arithmetic on element values. For example, they do not
 check whether a fill value survives a `cast_value` round trip.
@@ -155,8 +220,13 @@ are the package's own choice. Each entry says which.
 **A reader walks at most 256 levels of nesting.**
 
 - This limit is the package's own choice. Neither spec limits nesting.
-- A value nested deeper is an `invalid_value` problem at the first level
-  past the limit, wherever it is.
+- A value nested deeper is an `invalid_value` problem at the first
+  level past the limit, unless it has the wrong type nearer the root: a
+  list inside a `shape`, or a list where a v3 declaration belongs, is
+  the `invalid_type` any other value of the wrong type gets, at the
+  member or its element. A v2 `dtype`, a v2 `compressor` object and each
+  entry of v2 `filters` are checked as JSON before anything else, so
+  nesting inside one is always the `invalid_value`.
 - Measured on Python 3.11 and 3.14, reading a document at the limit uses
   up to two stack frames per level, about 515 in all. `copy.deepcopy` of
   a model uses up to three per level on Python 3.11, about 770 in all,

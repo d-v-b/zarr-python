@@ -7,7 +7,7 @@ from annotated_types import Ge
 from typing_extensions import TypedDict, TypeIs
 
 from zarr_metadata._common import JSONValue
-from zarr_metadata.v2._declaration_json import ZarrV2CodecMetadata, ZarrV2DataTypeMetadata
+from zarr_metadata.v2._declaration_json import ZarrV2CodecDeclaration, ZarrV2DataTypeDeclaration
 
 ZarrV2ArrayOrder = Literal["C", "F"]
 """Literal type of permitted values for the `order` field of v2 array metadata.
@@ -71,13 +71,13 @@ class ZarrV2ZArrayJSON(TypedDict):
 
     Every chunk of the array has this shape, with one length per dimension of `shape`.
     """
-    dtype: ZarrV2DataTypeMetadata
+    dtype: ZarrV2DataTypeDeclaration
     """The data type of the array's elements.
 
     A NumPy typestr such as `"<f8"`, or a list of `[name, datatype]` or
     `[name, datatype, shape]` field records for a structured data type.
     """
-    compressor: ZarrV2CodecMetadata | None
+    compressor: ZarrV2CodecDeclaration | None
     """The configuration of the codec that compresses each chunk, or `null` for none."""
     fill_value: JSONValue
     """The value of an element in a chunk that was never written, or `null` for none.
@@ -89,7 +89,7 @@ class ZarrV2ZArrayJSON(TypedDict):
     """
     order: ZarrV2ArrayOrder
     """The layout of elements within each chunk: `"C"` (row-major) or `"F"` (column-major)."""
-    filters: tuple[ZarrV2CodecMetadata, ...] | None
+    filters: tuple[ZarrV2CodecDeclaration, ...] | None
     """Codecs applied to each chunk before the compressor, in order, or `null` for none."""
     dimension_separator: NotRequired[ZarrV2ArrayDimensionSeparator]
     """The separator between a chunk's grid coordinates in its key.
@@ -114,6 +114,12 @@ class ZarrV2ArrayMetadataJSON(TypedDict, extra_items=JSONValue):
     implementations" (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v2/v2.0.rst#L91-L92), and each
     other member is a JSON value.
 
+    Each member that holds a declaration is annotated with the declaration
+    alias of its kind: `dtype` is a `ZarrV2DataTypeDeclaration`, and
+    `compressor` and each entry of `filters` a `ZarrV2CodecDeclaration`.
+    The alias describes the JSON of the declaration, and it tells a scope
+    which kind to read the declaration as.
+
     See https://zarr-specs.readthedocs.io/en/latest/v2/v2.0.html
     """
 
@@ -126,13 +132,13 @@ class ZarrV2ArrayMetadataJSON(TypedDict, extra_items=JSONValue):
 
     Every chunk of the array has this shape, with one length per dimension of `shape`.
     """
-    dtype: ZarrV2DataTypeMetadata
+    dtype: ZarrV2DataTypeDeclaration
     """The data type of the array's elements.
 
     A NumPy typestr such as `"<f8"`, or a list of `[name, datatype]` or
     `[name, datatype, shape]` field records for a structured data type.
     """
-    compressor: ZarrV2CodecMetadata | None
+    compressor: ZarrV2CodecDeclaration | None
     """The configuration of the codec that compresses each chunk, or `null` for none."""
     fill_value: JSONValue
     """The value of an element in a chunk that was never written, or `null` for none.
@@ -144,7 +150,7 @@ class ZarrV2ArrayMetadataJSON(TypedDict, extra_items=JSONValue):
     """
     order: ZarrV2ArrayOrder
     """The layout of elements within each chunk: `"C"` (row-major) or `"F"` (column-major)."""
-    filters: tuple[ZarrV2CodecMetadata, ...] | None
+    filters: tuple[ZarrV2CodecDeclaration, ...] | None
     """Codecs applied to each chunk before the compressor, in order, or `null` for none."""
     dimension_separator: NotRequired[ZarrV2ArrayDimensionSeparator]
     """The separator between a chunk's grid coordinates in its key.

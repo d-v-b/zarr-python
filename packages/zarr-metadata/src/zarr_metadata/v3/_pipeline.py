@@ -128,19 +128,45 @@ def read_pipeline(
 ) -> tuple[tuple[Stage, ...], Problems]:
     """Read `codecs` (codec declarations read by a context) as a pipeline that receives `chunk`. Return each codec with the chunk it receives, and the problems found.
 
-    First the order is checked: array -> array codecs, then one
-    array -> bytes codec, then bytes -> bytes codecs. Then each codec is
+    The problems are those of the order of the codecs
+    (`order_problems`), then those of each codec in turn
+    (`read_stages`).
+    """
+    stages, found = read_stages(codecs, chunk, loc)
+    return stages, (*order_problems(codecs, loc), *found)
+
+
+def order_problems(
+    codecs: Sequence[ResolvedDeclaration[CodecDefinition[Any]]], loc: Loc = ()
+) -> Problems:
+    """The problems in the order of `codecs` (codec declarations read by a context), located under `loc`, the location of the codecs: array -> array codecs, then one array -> bytes codec, then bytes -> bytes codecs.
+
+    The order is read from the codecs alone: each has the kind of the
+    definition that claims it, whatever chunk it receives.
+    """
+    problems = tuple(_order_problems(codecs, loc))
+    if len(problems) == 0:
+        return ()
+    return with_input(problems, tuple(codec.json for codec in codecs), loc)
+
+
+def read_stages(
+    codecs: Sequence[ResolvedDeclaration[CodecDefinition[Any]]], chunk: Chunk, loc: Loc = ()
+) -> tuple[tuple[Stage, ...], Problems]:
+    """Pair each of `codecs` (codec declarations read by a context) with the chunk it receives in a pipeline that receives `chunk`, and check each against that chunk. The order of `codecs` is not checked here (`order_problems`); a pipeline that one of them contains is read whole, order included (`read_pipeline`).
+
+    Each codec is
     processed in turn, with the chunk the previous codec passed on. Its
     chunk rules check it, and each problem is located where the document
     writes it: a member of its configuration in the configuration (or at
     the configuration itself, missing, for a codec that writes none), and
     a problem with the codec as a whole at the codec, as `_codec_problems`
-    says. Each pipeline it contains is read the same way, at its location
-    in the configuration. An array -> array codec is also asked what chunk it
+    says. Each pipeline it contains is read with `read_pipeline`, at its
+    location in the configuration. An array -> array codec is also asked what chunk it
     passes on. Problems are located under `loc`, the location of the
     codecs, with each codec at its index.
     """
-    problems = list(_order_problems(codecs, loc))
+    problems: list[ValidationProblem] = []
     stages: list[Stage] = []
     # The chunk the next codec receives. None once the input is not known
     # to be an array: after the array -> bytes codec, or after a codec of
@@ -184,10 +210,12 @@ def unread_pipeline(
     """`codecs` (codec declarations read by a context) as the stages of a pipeline that was not read: no codec is paired with a chunk, and no pipeline a codec contains is read.
 
     A reader holds the codecs this way when it cannot say what chunk they
-    receive, because a member of the document is missing or does not have
-    its type. Their order is not checked, and no codec is checked against
-    a chunk, until the members can be compared. A codec that derives a
-    chunk from its own configuration, as a shard does for its inner
+    receive, because the shape, the chunk grid or the data type is
+    missing, does not have its type, or holds something that is not a
+    declaration, or because an entry of the codecs is not a
+    declaration. No codec is checked
+    against a chunk until those members are read. A codec that derives
+    a chunk from its own configuration, as a shard does for its inner
     codecs, could otherwise report a problem that the missing member
     decides.
     """
@@ -517,4 +545,4 @@ def _text_at(configuration: JSONValue, loc: Loc) -> str | None:
     return None if item is UNSET else json_text(item)
 
 
-__all__ = ["Stage", "codec_for_chunk", "read_pipeline"]
+__all__ = ["Stage", "codec_for_chunk", "order_problems", "read_pipeline", "read_stages"]
