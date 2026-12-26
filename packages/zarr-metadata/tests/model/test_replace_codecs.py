@@ -86,7 +86,7 @@ ACME_CONTEXT = CORE_AND_EXTENSIONS_CONTEXT.union(
         ((BYTES, BAD_GZIP), {"array_array": (TRANSPOSE,)}, None, (TRANSPOSE, BYTES, BAD_GZIP)),
     ],
 )
-def test_only_the_codecs_given_are_replaced(
+def test_replaces_only_the_given_kinds(
     before: Any,  # noqa: ANN401
     given: dict[str, Any],
     context: ZarrV3Context | None,
@@ -155,7 +155,7 @@ def test_the_result_shares_nothing_with_the_codecs_given() -> None:
         ),
     ],
 )
-def test_error_a_codec_given_as_another_kind(
+def test_error_a_new_codec_of_the_wrong_kind(
     given: dict[str, Any],
     context: ZarrV3Context | None,
     expected: list[tuple[tuple[str | int, ...], str, object]],
@@ -206,7 +206,7 @@ def test_error_problems_in_the_pipeline_and_the_new_codecs(
 def test_error_the_array_to_bytes_codec_cannot_be_told(
     before: tuple[ZarrV3CodecDeclaration, ...],
 ) -> None:
-    with pytest.raises(ValueError, match=r'"acme.x", "acme.y"; give a context') as raised:
+    with pytest.raises(ValueError, match=r'"acme.x", "acme.y"; pass a context') as raised:
         replace_codecs_v3(before, bytes_bytes=())
     assert not isinstance(raised.value, MetadataValidationError)
 
@@ -222,7 +222,7 @@ def test_error_the_array_to_bytes_codec_cannot_be_told(
         ({"array_bytes": {"name": "bytes", "config": {}}}, ("array_bytes", "config")),
     ],
 )
-def test_error_a_codec_given_without_its_json_type(
+def test_error_a_new_codec_of_the_wrong_json_type(
     given: dict[str, Any], loc: tuple[str | int, ...]
 ) -> None:
     with pytest.raises(MetadataValidationError) as raised:
@@ -241,7 +241,7 @@ def test_error_a_codec_given_without_its_json_type(
         (({**BYTES, "config": {}},), ("codecs", 0, "config")),
     ],
 )
-def test_error_a_pipeline_without_its_json_type(codecs: Any, loc: tuple[str | int, ...]) -> None:  # noqa: ANN401
+def test_error_a_pipeline_of_the_wrong_json_type(codecs: Any, loc: tuple[str | int, ...]) -> None:  # noqa: ANN401
     with pytest.raises(MetadataValidationError) as raised:
         replace_codecs_v3(codecs, bytes_bytes=())
     assert [problem.loc for problem in raised.value.problems] == [loc]

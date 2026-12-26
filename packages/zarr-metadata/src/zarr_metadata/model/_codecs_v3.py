@@ -1,4 +1,4 @@
-"""Replacing codecs of a Zarr v3 codec pipeline."""
+"""Replace codecs in a Zarr v3 codec pipeline."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 
 
 class ZarrV3CodecsUpdate(TypedDict, total=False, closed=True):
-    """The codecs `replace_codecs_v3` replaces, by what each does."""
+    """The new codecs for `replace_codecs_v3`, grouped by kind."""
 
     array_array: tuple[ZarrV3CodecDeclaration, ...]
     """The array -> array codecs, in order."""
@@ -48,38 +48,40 @@ def replace_codecs_v3(
     **replacements: Unpack[ZarrV3CodecsUpdate],
 ) -> tuple[ZarrV3CodecDeclaration, ...]:
     """
-    Create a copy of a codec pipeline with some of its codecs replaced.
+    Copy a codec pipeline and replace some of its codecs.
 
-    The pipeline is the `codecs` of an array metadata document, or the `codecs` or
-    `index_codecs` of a `sharding_indexed` codec. Only the JSON type, kind and order of
-    the codecs are checked. Arrays are returned as tuples.
+    This works on the `codecs` field of an array metadata document, and on the `codecs`
+    and `index_codecs` fields of a `sharding_indexed` codec. It checks only the JSON
+    type, kind and order of the codecs. JSON arrays in the result are tuples.
 
     Parameters
     ----------
     codecs : tuple[ZarrV3CodecDeclaration, ...]
         The codecs of the pipeline, in order.
     context : ZarrV3Context | None, optional
-        The context in which the codecs are defined.
+        The context that defines the codecs.
         The default value of `None` uses the `CORE_AND_EXTENSIONS_CONTEXT`.
     **replacements : Unpack[ZarrV3CodecsUpdate]
-        The new `array_array`, `array_bytes` or `bytes_bytes` codecs. Codecs that are
-        not given are kept. An empty `array_array` or `bytes_bytes` removes them.
+        The new `array_array`, `array_bytes` and `bytes_bytes` codecs. If you omit a
+        kind, its codecs are kept. An empty `array_array` or `bytes_bytes` removes all
+        codecs of that kind.
 
     Returns
     -------
     tuple[ZarrV3CodecDeclaration, ...]
+        The codecs of the new pipeline, in order.
 
     Raises
     ------
     MetadataValidationError
-        If a codec does not have its JSON type, if `codecs` are not in a valid order, or
-        if `context` defines a new codec as another kind than it is given as.
+        If a codec has the wrong JSON type, `codecs` has an invalid order, or a new
+        codec has the wrong kind.
     ValueError
-        If `context` does not define enough of `codecs` to tell which one is the
-        array -> bytes codec.
+        If more than one codec in `codecs` could be the array -> bytes codec, because
+        `context` does not define them.
     TypeError
-        If an argument is unknown, a given codec is a declaration object of a model and
-        not its JSON, or `context` is not a `ZarrV3Context`.
+        If a keyword is unknown, a codec is a declaration object instead of JSON, or
+        `context` is not a `ZarrV3Context`.
     """
     context = scoped(context, CORE_AND_EXTENSIONS_CONTEXT)
     pipeline, found = check(member_changes({"codecs": codecs}, _Pipeline, frozenset()), _Pipeline)
@@ -97,14 +99,14 @@ def replace_codecs_v3(
     positions = encoder_positions(read)
     if len(positions) != 1:
         msg = (
-            "expected one codec that can be the array -> bytes codec, got "
+            "more than one codec could be the array -> bytes codec: "
             f"{', '.join(shown(current[index]) for index in positions)}; "
-            "give a context that defines them"
+            "pass a context that defines them"
         )
         raise ValueError(msg)
     encoder = positions[0]
-    # `current` is in a valid order, and each new codec has its kind if the
-    # context knows it, so the result is in a valid order too.
+    # The old codecs are in a valid order, and no new codec is known to have
+    # the wrong kind, so the result is in a valid order too.
     return (
         *given.get("array_array", current[:encoder]),
         given.get("array_bytes", current[encoder]),
@@ -127,7 +129,7 @@ def _kind_problems(
     )
     for kind, loc, codec in placed:
         definition = resolve(codec, CodecDefinition, context)[0].definition
-        # A codec that `context` does not define may be of any kind.
+        # The kind of a codec is unknown if `context` does not define it.
         if definition is not None and definition.kind != kind:
             msg = (
                 f"expected a codec of kind {SPOKEN_KINDS[kind]}, got {definition.name!r} "

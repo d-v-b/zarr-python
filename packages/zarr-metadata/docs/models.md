@@ -142,10 +142,9 @@ To change a model, use one of these methods:
 
 ## Replacing some of the codecs
 
-The codecs of a v3 array are a pipeline: array -> array codecs, one
-array -> bytes codec, then bytes -> bytes codecs. `replace_codecs_v3` takes
-the codecs of a pipeline and returns new ones, with only the kinds you give
-replaced:
+The codecs of a v3 array form a pipeline: array -> array codecs, one
+array -> bytes codec, then bytes -> bytes codecs. `replace_codecs_v3` copies
+a pipeline and replaces the codecs of one or more of these kinds:
 
 ```python test="true" session="models"
 from zarr_metadata.model import ZarrV3ArrayMetadata, replace_codecs_v3
@@ -160,9 +159,9 @@ array = ZarrV3ArrayMetadata.from_json({**document, "codecs": codecs})
 assert [codec.name for codec in array.codecs] == ["transpose", "bytes", "gzip"]
 ```
 
-A `sharding_indexed` codec contains two more pipelines, `codecs` and
-`index_codecs`. They are replaced the same way. This compresses the chunks
-inside each shard:
+A `sharding_indexed` codec contains two more pipelines, in its `codecs` and
+`index_codecs` fields. `replace_codecs_v3` works on them too. This example
+adds `gzip` to the inner codecs of a shard:
 
 ```python test="true" session="models"
 from zarr_metadata.v3.codec.sharding_indexed import ShardingIndexedCodecMetadata
@@ -185,19 +184,24 @@ array = ZarrV3ArrayMetadata.from_json({**document, "codecs": codecs})
 assert [codec.name for codec in array.codecs] == ["sharding_indexed"]
 ```
 
-An empty `array_array` or `bytes_bytes` removes those codecs. A codec the
-`context` defines as another kind is refused, such as `gzip` in
-`array_array`. A codec it does not define is accepted as the kind you give
-it as. In the pipeline you pass, such a codec is sorted by its position. If
-more than one of them could be the array -> bytes codec, `replace_codecs_v3`
-raises `ValueError`, and you need a context that defines them.
+If you omit a kind, its codecs are kept. An empty `array_array` or
+`bytes_bytes` removes all codecs of that kind.
 
-Only the JSON type, kind and order of the codecs are checked. Whether a
-configuration is valid, and whether each codec fits the data it receives, is
-checked when a document is read.
+A new codec with the wrong kind raises `MetadataValidationError`. For
+example, `gzip` is a bytes -> bytes codec, so `array_array` refuses it. If
+the `context` does not define a new codec, its kind is not checked.
 
-A document with new codecs describes a new array. Chunks already stored with
-the old codecs are not converted, and may not be readable with the new ones.
+The old pipeline may also contain codecs that the `context` does not define.
+`replace_codecs_v3` infers their kinds from their positions. If more than one
+of them could be the array -> bytes codec, it raises `ValueError`. To fix
+this, pass a context that defines them.
+
+`replace_codecs_v3` checks only the JSON type, kind and order of the codecs.
+Read the new document to check the codec configurations, and to check that
+each codec supports its input.
+
+Changing the codecs in a document does not convert stored chunks. Chunks
+written with the old codecs may not be readable with the new ones.
 
 ## Writing store bytes
 
