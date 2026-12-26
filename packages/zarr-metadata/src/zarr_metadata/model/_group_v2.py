@@ -419,6 +419,14 @@ class ZarrV2GroupMetadata(Keyed):
         Returns
         -------
         ZarrV2GroupMetadata
+
+        Raises
+        ------
+        TypeError
+            If `context` is for another Zarr format, a field is not one this function takes,
+            or a field is given as a declaration instead of JSON.
+        MetadataValidationError
+            If the resulting document has a problem.
         """
         context = scoped(context, CORE_V2_CONTEXT)
         return cls(_default_document(context, overrides), context=context)
@@ -484,6 +492,12 @@ def default_group_metadata_v2(
     Returns
     -------
     ZarrV2GroupMetadataJSON
+
+    Raises
+    ------
+    TypeError
+        If `context` is for another Zarr format, a field is not one this function takes,
+        or a field is given as a declaration instead of JSON.
     """
     context = scoped(context, CORE_V2_CONTEXT)
     document = _default_document(context, members)

@@ -820,6 +820,14 @@ class ZarrV2ArrayMetadata(Keyed):
         Returns
         -------
         ZarrV2ArrayMetadata
+
+        Raises
+        ------
+        TypeError
+            If `context` is for another Zarr format, a field is not one this function takes,
+            or a field is given as a declaration instead of JSON.
+        MetadataValidationError
+            If the resulting document has a problem, such as an override that does not fit a default.
         """
         context = scoped(context, CORE_V2_CONTEXT)
         given = member_changes(
@@ -887,7 +895,6 @@ _DEFAULT_MEMBERS: Final[Mapping[str, object]] = MappingProxyType(
 
 
 def _derived_chunks(document: Mapping[str, object], context: ZarrV2Context) -> object:
-    """One chunk covering an array of the document's `shape`, with a length of 1 for a dimension of length 0. The chunks as they are when the shape has a problem, which the read reports."""
     lengths, _ = dimension_lengths(document, "shape")
     if lengths is None:
         return document["chunks"]
@@ -933,6 +940,14 @@ def default_array_metadata_v2(
     Returns
     -------
     ZarrV2ArrayMetadataJSON
+
+    Raises
+    ------
+    TypeError
+        If `context` is for another Zarr format, a field is not one this function takes,
+        or a field is given as a declaration instead of JSON.
+    MetadataValidationError
+        If a required field is missing.
     """
     context = scoped(context, CORE_V2_CONTEXT)
     document = default_document(

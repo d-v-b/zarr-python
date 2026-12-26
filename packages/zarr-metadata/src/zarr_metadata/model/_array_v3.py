@@ -720,6 +720,15 @@ class ZarrV3ArrayMetadata(Keyed):
         Returns
         -------
         ZarrV3ArrayMetadata
+
+        Raises
+        ------
+        TypeError
+            If `context` is for another Zarr format, a field is not one this function takes,
+            or a field is given as a declaration instead of JSON.
+        MetadataValidationError
+            If the resulting document has a problem, such as an override that does not fit a default.
+            A data type with no default fill value needs a `fill_value`.
         """
         context = scoped(context, CORE_AND_EXTENSIONS_CONTEXT)
         given = member_changes(
@@ -781,7 +790,6 @@ _DEFAULT_MEMBERS: Final[Mapping[str, object]] = MappingProxyType(
 
 
 def _derived_chunk_grid(document: Mapping[str, object], context: ZarrV3Context) -> object:
-    """One regular chunk covering an array of the document's `shape`, with a length of 1 for a dimension of length 0. The grid as it is when the shape has a problem, which the read reports."""
     lengths, _ = dimension_lengths(document, "shape")
     if lengths is None:
         return document["chunk_grid"]
@@ -802,7 +810,6 @@ def _derived_fill_value(document: Mapping[str, object], context: ZarrV3Context) 
 
 
 def _derived_codecs(document: Mapping[str, object], context: ZarrV3Context) -> object:
-    """The array -> bytes codec that the document's `data_type` declares in `context`, alone. The codecs as they are when nothing in scope claims the data type, or it has a problem, which the read reports."""
     data_type, problems = resolve(document["data_type"], DataTypeDefinition, context)
     if len(problems) != 0:
         return document["codecs"]
@@ -839,6 +846,14 @@ def default_array_metadata_v3(
     Returns
     -------
     ZarrV3ArrayMetadataJSON
+
+    Raises
+    ------
+    TypeError
+        If `context` is for another Zarr format, a field is not one this function takes,
+        or a field is given as a declaration instead of JSON.
+    MetadataValidationError
+        If a required field is missing, such as the `fill_value` of a data type with no default.
     """
     context = scoped(context, CORE_AND_EXTENSIONS_CONTEXT)
     document = default_document(
