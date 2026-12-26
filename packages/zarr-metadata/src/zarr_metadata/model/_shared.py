@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import dataclasses
 import json
+from itertools import repeat
 from typing import TYPE_CHECKING, Any, Protocol, TypeGuard, TypeVar, cast
 
 from zarr_metadata._json import (
+    JSON_DEPTH,
     MetadataValidationError,
     ValidationProblem,
     is_array,
@@ -173,8 +175,24 @@ def whole_document(document: Mapping[str, object], required: frozenset[str]) -> 
     whole: dict[str, object] = {}
     for key, value in document.items():
         refined, found = refine_json(value, (key,))
-        whole[key] = refined if len(found) == 0 else value
+        whole[key] = refined if len(found) == 0 else _rebuilt(value, 1)
     return whole
+
+
+def _rebuilt(value: object, depth: int) -> object:
+    # A copy of `value` that keeps each value that is not JSON as given, and any
+    # container past the levels a reader walks. A loop and `map`, not
+    # comprehensions, so that each level costs one frame.
+    if depth >= JSON_DEPTH:
+        return value
+    if is_object(value):
+        members: dict[object, object] = {}
+        for key, item in value.items():
+            members[key] = _rebuilt(item, depth + 1)
+        return members
+    if is_array(value):
+        return tuple(map(_rebuilt, value, repeat(depth + 1)))
+    return value
 
 
 def created(

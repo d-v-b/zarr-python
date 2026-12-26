@@ -7,6 +7,7 @@ import math
 import pickle
 from collections import UserDict
 from collections.abc import Callable
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, TypeGuard, cast, get_args, get_origin, get_type_hints
 
 import pytest
@@ -600,6 +601,32 @@ def test_a_default_document_is_the_callers_to_change(model: Any) -> None:  # noq
     assert _default_document(model, None, {"attributes": attributes}) == pristine
     shown = model.create_default(attributes=attributes).attributes
     assert json.dumps(_default_document(model, None, {"attributes": shown})) == json.dumps(pristine)
+
+
+@pytest.mark.parametrize("not_json", [{1}, {1: "x"}, b"x"])
+@pytest.mark.parametrize("model", _BUILD_AND_READ)
+def test_a_default_document_with_a_value_that_is_not_json_is_the_callers_to_change(
+    model: Any,  # noqa: ANN401
+    not_json: object,
+) -> None:
+    attributes = {"a": not_json, "b": {"c": [1, {"d": 2}]}, "e": MappingProxyType({"f": [3]})}
+    pristine = {"a": copy.deepcopy(not_json), "b": {"c": [1, {"d": 2}]}, "e": {"f": [3]}}
+    document = _default_document(model, None, {"attributes": attributes})
+    assert document["attributes"] == {"a": not_json, "b": {"c": (1, {"d": 2})}, "e": {"f": (3,)}}
+    mutate_nested_containers(document)
+    assert attributes == pristine
+
+
+def test_a_default_document_copies_the_levels_a_reader_walks() -> None:
+    given: dict[str, Any] = {"a": b"x"}
+    for _ in range(2000):
+        given = {"a": given}
+    held = _default_document(ZarrV3ArrayMetadata, None, {"attributes": given})["attributes"]
+    copied_levels = 0
+    while held is not given:
+        copied_levels += 1
+        held, given = held["a"], given["a"]
+    assert copied_levels == JSON_DEPTH - 1
 
 
 @pytest.mark.parametrize(
