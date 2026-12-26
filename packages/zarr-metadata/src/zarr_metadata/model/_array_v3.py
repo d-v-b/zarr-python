@@ -22,7 +22,7 @@ from zarr_metadata._json import (
     within,
 )
 from zarr_metadata._sentinel import UNSET
-from zarr_metadata.definition._context import disagreements, scoped
+from zarr_metadata.definition._context import disagreements, require_context
 from zarr_metadata.definition._definition import (
     AcceptedDeclaration,
     ResolvedDeclaration,
@@ -57,9 +57,7 @@ from zarr_metadata.model._shared import (
     whole_document,
 )
 from zarr_metadata.v3._common import ZarrV3DeclarationJSON, ZarrV3ExtensionField
-
-# A runtime import: `get_type_hints` resolves the public signatures.
-from zarr_metadata.v3._context import ZarrV3Context  # noqa: TC001
+from zarr_metadata.v3._context import ZarrV3Context
 from zarr_metadata.v3._core import CORE_AND_EXTENSIONS_CONTEXT
 from zarr_metadata.v3._definition import (
     ArrayExtraFieldDefinition,
@@ -440,8 +438,10 @@ class ZarrV3ArrayMetadata(Keyed):
     node_type: Final[Literal["array"]] = "array"  # noqa: PYI064 - as above
     """The kind of node, `"array"`. A class constant: comparing it narrows a union of models."""
 
-    def __init__(self, document: object, context: ZarrV3Context | None = None) -> None:
-        context = scoped(context, CORE_AND_EXTENSIONS_CONTEXT)
+    def __init__(
+        self, document: object, context: ZarrV3Context = CORE_AND_EXTENSIONS_CONTEXT
+    ) -> None:
+        require_context(context, ZarrV3Context)
         reading, members = read_array_v3(document, context)
         if members is None:
             raise MetadataValidationError(reading.problems)
@@ -660,19 +660,23 @@ class ZarrV3ArrayMetadata(Keyed):
         """
         return type(self)(self._normal_form, context=self._context)
 
-    def with_context(self, context: ZarrV3Context | None = None) -> ZarrV3ArrayMetadata:
+    def with_context(
+        self, context: ZarrV3Context = CORE_AND_EXTENSIONS_CONTEXT
+    ) -> ZarrV3ArrayMetadata:
         """Return this document read in `context`, whatever that changes: a gain, a loss, or a conflict.
 
         Raises `MetadataValidationError` when the document has a problem
         in `context`. The existing reading is reused when `context` reads
         every claim identically.
         """
-        context = scoped(context, CORE_AND_EXTENSIONS_CONTEXT)
+        require_context(context, ZarrV3Context)
         if disagreements(context, self._model_claims).agrees:
             return self._carried_to(self._of(self._document, context, self._reading, self._members))
         return type(self)(self._document, context=context)
 
-    def refined_in(self, context: ZarrV3Context | None = None) -> ZarrV3ArrayMetadata:
+    def refined_in(
+        self, context: ZarrV3Context = CORE_AND_EXTENSIONS_CONTEXT
+    ) -> ZarrV3ArrayMetadata:
         """Return this document read in `context`. `context` may claim names this scope left unclaimed, but must not contradict any claim.
 
         Raises `ScopeConflictError` when `context` reads a name with a
@@ -684,7 +688,7 @@ class ZarrV3ArrayMetadata(Keyed):
         gain can expose a problem. `with_context` reads the document in
         any scope.
         """
-        context = scoped(context, CORE_AND_EXTENSIONS_CONTEXT)
+        require_context(context, ZarrV3Context)
         found = disagreements(context, self._model_claims)
         if len(found.conflicts) != 0:
             raise ScopeConflictError(
@@ -702,7 +706,7 @@ class ZarrV3ArrayMetadata(Keyed):
     def create_default(
         cls,
         *,
-        context: ZarrV3Context | None = None,
+        context: ZarrV3Context = CORE_AND_EXTENSIONS_CONTEXT,
         **overrides: Unpack[ZarrV3ArrayMetadataUpdate],
     ) -> ZarrV3ArrayMetadata:
         """
@@ -710,9 +714,9 @@ class ZarrV3ArrayMetadata(Keyed):
 
         Parameters
         ----------
-        context : ZarrV3Context | None, optional
+        context : ZarrV3Context, optional
             The context in which various extensions (data type, etc) will be defined.
-            The default value of `None` uses the `CORE_AND_EXTENSIONS_CONTEXT`.
+            The default is `CORE_AND_EXTENSIONS_CONTEXT`.
         **overrides : Unpack[ZarrV3ArrayMetadataUpdate]
             Any deviations from the default metadata document, e.g. an alternative `data_type` field.
             Overriding a field that other fields depend on can change those fields too.
@@ -730,7 +734,7 @@ class ZarrV3ArrayMetadata(Keyed):
             If the resulting document has a problem, such as an override that does not fit a default.
             A data type with no default fill value needs a `fill_value`.
         """
-        context = scoped(context, CORE_AND_EXTENSIONS_CONTEXT)
+        require_context(context, ZarrV3Context)
         given = member_changes(
             overrides, ZarrV3ArrayMetadataUpdate, ArrayExtraFieldDefinition.spec_members
         )
@@ -745,7 +749,7 @@ class ZarrV3ArrayMetadata(Keyed):
 
     @classmethod
     def from_json(
-        cls, data: object, *, context: ZarrV3Context | None = None
+        cls, data: object, *, context: ZarrV3Context = CORE_AND_EXTENSIONS_CONTEXT
     ) -> ZarrV3ArrayMetadata:
         """Return the model of `data`, a v3 array document read in `context`.
 
@@ -761,7 +765,10 @@ class ZarrV3ArrayMetadata(Keyed):
 
     @classmethod
     def from_key_value(
-        cls, mapping: Mapping[StoreKey, bytes], *, context: ZarrV3Context | None = None
+        cls,
+        mapping: Mapping[StoreKey, bytes],
+        *,
+        context: ZarrV3Context = CORE_AND_EXTENSIONS_CONTEXT,
     ) -> ZarrV3ArrayMetadata:
         """Return the model of the array document at `zarr.json` in `mapping`, read in `context`.
 
@@ -769,7 +776,7 @@ class ZarrV3ArrayMetadata(Keyed):
         are not JSON, or the document is not valid. Raises `TypeError` for
         a scope of another format before any bytes are decoded.
         """
-        context = scoped(context, CORE_AND_EXTENSIONS_CONTEXT)
+        require_context(context, ZarrV3Context)
         return cls(load_store_json(mapping, ZARR_V3_ARRAY_METADATA_STORE_KEY), context=context)
 
 
@@ -829,16 +836,18 @@ _DERIVED_MEMBERS: Final[Mapping[str, Callable[[Mapping[str, object], ZarrV3Conte
 
 
 def default_array_metadata_v3(
-    *, context: ZarrV3Context | None = None, **members: Unpack[ZarrV3ArrayMetadataUpdate]
+    *,
+    context: ZarrV3Context = CORE_AND_EXTENSIONS_CONTEXT,
+    **members: Unpack[ZarrV3ArrayMetadataUpdate],
 ) -> ZarrV3ArrayMetadataJSON:
     """
     Create a default metadata document.
 
     Parameters
     ----------
-    context : ZarrV3Context | None, optional
+    context : ZarrV3Context, optional
         The context in which various extensions (data type, etc) will be defined.
-        The default value of `None` uses the `CORE_AND_EXTENSIONS_CONTEXT`.
+        The default is `CORE_AND_EXTENSIONS_CONTEXT`.
     **members : Unpack[ZarrV3ArrayMetadataUpdate]
         Any deviations from the default metadata document, e.g. an alternative `data_type` field.
         Overriding a field that other fields depend on can change those fields too.
@@ -855,7 +864,7 @@ def default_array_metadata_v3(
     MetadataValidationError
         If a required field is missing, such as the `fill_value` of a data type with no default.
     """
-    context = scoped(context, CORE_AND_EXTENSIONS_CONTEXT)
+    require_context(context, ZarrV3Context)
     document = default_document(
         context,
         fixed=_FIXED_MEMBERS,
@@ -915,7 +924,7 @@ def _codec_spelled(stage: Stage) -> JSONValue:
 
 
 def read_array_metadata_v3(
-    value: object, *, context: ZarrV3Context | None = None
+    value: object, *, context: ZarrV3Context = CORE_AND_EXTENSIONS_CONTEXT
 ) -> ZarrV3ArrayMetadataReading:
     """Read `value`, a v3 array document, in `context`, whatever it holds.
 
@@ -958,7 +967,7 @@ def read_array_metadata_v3(
     spec's declarations), iterate over the reading's `declarations()`. A value that
     is not an object has no declarations.
     """
-    context = scoped(context, CORE_AND_EXTENSIONS_CONTEXT)
+    require_context(context, ZarrV3Context)
     reading, members = read_array_v3(value, context)
     if members is None:
         return reading

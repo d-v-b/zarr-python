@@ -381,9 +381,9 @@ _BUILD_AND_READ: dict[object, tuple[Callable[..., Any], Callable[..., Any]]] = {
 }
 
 
-def _default_document(model: object, context: object, members: dict[str, Any]) -> dict[str, Any]:
+def _default_document(model: object, arguments: dict[str, Any]) -> dict[str, Any]:
     build, _ = _BUILD_AND_READ[model]
-    return dict(build(context=context, **members))
+    return dict(build(**arguments))
 
 
 def _acme_vlen_text(configuration: EmptyConfiguration, nested: Nested) -> "ZarrV3CodecDeclaration":
@@ -453,18 +453,43 @@ _UINT8_WITHOUT_DEFAULT_CONTEXT = ZarrV3Context(
     [
         (
             ZarrV3ArrayMetadata,
-            None,
+            CORE_AND_EXTENSIONS_CONTEXT,
             {},
             {"chunk_grid": _grid(), "fill_value": 0, "codecs": (_LITTLE_BYTES,)},
         ),
-        (ZarrV3ArrayMetadata, None, {"shape": (4, 0)}, {"chunk_grid": _grid(4, 1)}),
-        (ZarrV3ArrayMetadata, None, {"data_type": "bool"}, {"fill_value": False}),
-        (ZarrV3ArrayMetadata, None, {"data_type": "float32"}, {"fill_value": 0.0}),
-        (ZarrV3ArrayMetadata, None, {"data_type": "complex64"}, {"fill_value": (0.0, 0.0)}),
-        (ZarrV3ArrayMetadata, None, {"data_type": "r16"}, {"fill_value": (0, 0)}),
         (
             ZarrV3ArrayMetadata,
-            None,
+            CORE_AND_EXTENSIONS_CONTEXT,
+            {"shape": (4, 0)},
+            {"chunk_grid": _grid(4, 1)},
+        ),
+        (
+            ZarrV3ArrayMetadata,
+            CORE_AND_EXTENSIONS_CONTEXT,
+            {"data_type": "bool"},
+            {"fill_value": False},
+        ),
+        (
+            ZarrV3ArrayMetadata,
+            CORE_AND_EXTENSIONS_CONTEXT,
+            {"data_type": "float32"},
+            {"fill_value": 0.0},
+        ),
+        (
+            ZarrV3ArrayMetadata,
+            CORE_AND_EXTENSIONS_CONTEXT,
+            {"data_type": "complex64"},
+            {"fill_value": (0.0, 0.0)},
+        ),
+        (
+            ZarrV3ArrayMetadata,
+            CORE_AND_EXTENSIONS_CONTEXT,
+            {"data_type": "r16"},
+            {"fill_value": (0, 0)},
+        ),
+        (
+            ZarrV3ArrayMetadata,
+            CORE_AND_EXTENSIONS_CONTEXT,
             {
                 "data_type": {
                     "name": "numpy.datetime64",
@@ -475,7 +500,7 @@ _UINT8_WITHOUT_DEFAULT_CONTEXT = ZarrV3Context(
         ),
         (
             ZarrV3ArrayMetadata,
-            None,
+            CORE_AND_EXTENSIONS_CONTEXT,
             {
                 "data_type": {
                     "name": "struct",
@@ -491,13 +516,13 @@ _UINT8_WITHOUT_DEFAULT_CONTEXT = ZarrV3Context(
         ),
         (
             ZarrV3ArrayMetadata,
-            None,
+            CORE_AND_EXTENSIONS_CONTEXT,
             {"data_type": "string"},
             {"fill_value": "", "codecs": ({"name": "vlen-utf8"},)},
         ),
         (
             ZarrV3ArrayMetadata,
-            None,
+            CORE_AND_EXTENSIONS_CONTEXT,
             {"data_type": "bytes"},
             {"fill_value": "", "codecs": ({"name": "vlen-bytes"},)},
         ),
@@ -521,7 +546,7 @@ _UINT8_WITHOUT_DEFAULT_CONTEXT = ZarrV3Context(
         ),
         (
             ZarrV3ArrayMetadata,
-            None,
+            CORE_AND_EXTENSIONS_CONTEXT,
             {"shape": (4,), "chunk_grid": _grid(2), "data_type": "bool", "fill_value": True},
             {"chunk_grid": _grid(2), "fill_value": True},
         ),
@@ -530,23 +555,28 @@ _UINT8_WITHOUT_DEFAULT_CONTEXT = ZarrV3Context(
         (ZarrV3ArrayMetadata, _UINT8_WITHOUT_DEFAULT_CONTEXT, {}, {"fill_value": 0}),
         (
             ZarrV3ArrayMetadata,
-            None,
+            CORE_AND_EXTENSIONS_CONTEXT,
             {"extra_fields": {"acme": {"must_understand": False}}, "attributes": {"a": [1]}},
             {"acme": {"must_understand": False}, "attributes": {"a": (1,)}},
         ),
-        (ZarrV2ArrayMetadata, None, {}, {"chunks": (), "fill_value": 0}),
+        (ZarrV2ArrayMetadata, CORE_V2_CONTEXT, {}, {"chunks": (), "fill_value": 0}),
         (ZarrV2ArrayMetadata, ZarrV2Context(), {}, {"fill_value": 0}),
         (ZarrV2ArrayMetadata, _V2_UINT_IS_7_CONTEXT, {}, {"fill_value": 7}),
         (ZarrV2ArrayMetadata, ZarrV2Context(), {"dtype": "|b1"}, {"fill_value": None}),
-        (ZarrV2ArrayMetadata, None, {"shape": (0, 3)}, {"chunks": (1, 3)}),
-        (ZarrV2ArrayMetadata, None, {"shape": (4,), "chunks": (2,)}, {"chunks": (2,)}),
-        (ZarrV2ArrayMetadata, None, {"dtype": "|b1"}, {"fill_value": False}),
-        (ZarrV2ArrayMetadata, None, {"dtype": "<c8"}, {"fill_value": (0.0, 0.0)}),
-        (ZarrV2ArrayMetadata, None, {"dtype": "|V2"}, {"fill_value": "AAA="}),
-        (ZarrV2ArrayMetadata, None, {"dtype": "<U2"}, {"fill_value": ""}),
-        (ZarrV2ArrayMetadata, None, {"dtype": "<M8[s]"}, {"fill_value": "NaT"}),
-        (ZarrV2ArrayMetadata, None, {"dtype": "|O"}, {"fill_value": None}),
-        (ZarrV2ArrayMetadata, None, {"dtype": "|b1", "fill_value": True}, {"fill_value": True}),
+        (ZarrV2ArrayMetadata, CORE_V2_CONTEXT, {"shape": (0, 3)}, {"chunks": (1, 3)}),
+        (ZarrV2ArrayMetadata, CORE_V2_CONTEXT, {"shape": (4,), "chunks": (2,)}, {"chunks": (2,)}),
+        (ZarrV2ArrayMetadata, CORE_V2_CONTEXT, {"dtype": "|b1"}, {"fill_value": False}),
+        (ZarrV2ArrayMetadata, CORE_V2_CONTEXT, {"dtype": "<c8"}, {"fill_value": (0.0, 0.0)}),
+        (ZarrV2ArrayMetadata, CORE_V2_CONTEXT, {"dtype": "|V2"}, {"fill_value": "AAA="}),
+        (ZarrV2ArrayMetadata, CORE_V2_CONTEXT, {"dtype": "<U2"}, {"fill_value": ""}),
+        (ZarrV2ArrayMetadata, CORE_V2_CONTEXT, {"dtype": "<M8[s]"}, {"fill_value": "NaT"}),
+        (ZarrV2ArrayMetadata, CORE_V2_CONTEXT, {"dtype": "|O"}, {"fill_value": None}),
+        (
+            ZarrV2ArrayMetadata,
+            CORE_V2_CONTEXT,
+            {"dtype": "|b1", "fill_value": True},
+            {"fill_value": True},
+        ),
     ],
 )
 def test_default_array_metadata_derives_the_members_not_given(
@@ -555,7 +585,7 @@ def test_default_array_metadata_derives_the_members_not_given(
     overrides: dict[str, Any],
     expected: dict[str, Any],
 ) -> None:
-    document = _default_document(model, context, overrides)
+    document = _default_document(model, {"context": context, **overrides})
     assert model.create_default(context=context, **overrides).to_json() == document
     assert {key: document[key] for key in expected} == expected
     assert [type(document[key]) for key in expected] == [type(expected[key]) for key in expected]
@@ -570,11 +600,11 @@ def test_default_array_metadata_derives_the_members_not_given(
 @pytest.mark.parametrize(
     ("model", "context", "default"),
     [
-        (ZarrV3ArrayMetadata, None, {"data_type": "uint8"}),
+        (ZarrV3ArrayMetadata, CORE_AND_EXTENSIONS_CONTEXT, {"data_type": "uint8"}),
         (ZarrV3ArrayMetadata, ZarrV3Context(), {"data_type": "uint8"}),
         (ZarrV3ArrayMetadata, _UINT8_IS_7_CONTEXT, {"data_type": "uint8"}),
         (ZarrV3ArrayMetadata, _UINT8_WITHOUT_DEFAULT_CONTEXT, {"data_type": "uint8"}),
-        (ZarrV2ArrayMetadata, None, {"dtype": "|u1"}),
+        (ZarrV2ArrayMetadata, CORE_V2_CONTEXT, {"dtype": "|u1"}),
         (ZarrV2ArrayMetadata, ZarrV2Context(), {"dtype": "|u1"}),
     ],
 )
@@ -583,7 +613,8 @@ def test_giving_the_default_data_type_changes_nothing(
     context: Any,  # noqa: ANN401
     default: dict[str, Any],
 ) -> None:
-    assert _default_document(model, context, default) == _default_document(model, context, {})
+    without = {"context": context}
+    assert _default_document(model, {**without, **default}) == _default_document(model, without)
 
 
 def test_the_default_data_type_has_its_fill_value_however_it_is_spelled() -> None:
@@ -594,13 +625,13 @@ def test_the_default_data_type_has_its_fill_value_however_it_is_spelled() -> Non
 @pytest.mark.parametrize("model", _BUILD_AND_READ)
 def test_a_default_document_is_the_callers_to_change(model: Any) -> None:  # noqa: ANN401
     attributes = {"a": {"b": 1}}
-    first = _default_document(model, None, {"attributes": attributes})
+    first = _default_document(model, {"attributes": attributes})
     pristine = copy.deepcopy(first)
     mutate_nested_containers(first)
     assert attributes == {"a": {"b": 1}}
-    assert _default_document(model, None, {"attributes": attributes}) == pristine
+    assert _default_document(model, {"attributes": attributes}) == pristine
     shown = model.create_default(attributes=attributes).attributes
-    assert json.dumps(_default_document(model, None, {"attributes": shown})) == json.dumps(pristine)
+    assert json.dumps(_default_document(model, {"attributes": shown})) == json.dumps(pristine)
 
 
 @pytest.mark.parametrize("not_json", [{1}, {1: "x"}, b"x"])
@@ -611,7 +642,7 @@ def test_a_default_document_with_a_value_that_is_not_json_is_the_callers_to_chan
 ) -> None:
     attributes = {"a": not_json, "b": {"c": [1, {"d": 2}]}, "e": MappingProxyType({"f": [3]})}
     pristine = {"a": copy.deepcopy(not_json), "b": {"c": [1, {"d": 2}]}, "e": {"f": [3]}}
-    document = _default_document(model, None, {"attributes": attributes})
+    document = _default_document(model, {"attributes": attributes})
     assert document["attributes"] == {"a": not_json, "b": {"c": (1, {"d": 2})}, "e": {"f": (3,)}}
     mutate_nested_containers(document)
     assert attributes == pristine
@@ -621,7 +652,7 @@ def test_a_default_document_copies_the_levels_a_reader_walks() -> None:
     given: dict[str, Any] = {"a": b"x"}
     for _ in range(2000):
         given = {"a": given}
-    held = _default_document(ZarrV3ArrayMetadata, None, {"attributes": given})["attributes"]
+    held = _default_document(ZarrV3ArrayMetadata, {"attributes": given})["attributes"]
     copied_levels = 0
     while held is not given:
         copied_levels += 1
@@ -662,8 +693,8 @@ def test_a_default_document_may_have_problems(
     members: dict[str, Any],
     problems: list[tuple[tuple[str | int, ...], str]],
 ) -> None:
-    document = _default_document(model, None, members)
-    assert document == {**_default_document(model, None, {}), **members}
+    document = _default_document(model, members)
+    assert document == {**_default_document(model, {}), **members}
     _, read = _BUILD_AND_READ[model]
     assert [(p.loc, p.kind) for p in read(document).problems] == problems
 
@@ -682,14 +713,14 @@ def test_error_a_default_document_is_never_without_a_required_member(
     missing: str,
 ) -> None:
     with pytest.raises(MetadataValidationError) as raised:
-        _default_document(model, None, members)
+        _default_document(model, members)
     assert [(p.loc, p.kind) for p in raised.value.problems] == [((missing,), "missing_key")]
 
 
 @pytest.mark.parametrize("model", _BUILD_AND_READ)
 def test_error_a_default_document_takes_no_unknown_member(model: Any) -> None:  # noqa: ANN401
     with pytest.raises(TypeError, match="unknown member 'shapes'"):
-        _default_document(model, None, {"shapes": ()})
+        _default_document(model, {"shapes": ()})
 
 
 def test_error_create_default_needs_a_fill_value_for_a_data_type_without_a_default() -> None:
@@ -766,7 +797,7 @@ def test_create_default_takes_the_members_replace_takes(
     kind = cast("Any", model)
     created = kind.create_default(**members)
     assert created == kind.create_default().replace(**members)
-    assert created.to_json() == _default_document(model, None, members)
+    assert created.to_json() == _default_document(model, members)
 
 
 def test_v2_create_default_is_valid_empty_array() -> None:
