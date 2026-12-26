@@ -54,34 +54,74 @@ ACME_CONTEXT = CORE_AND_EXTENSIONS_CONTEXT.union(
 @pytest.mark.parametrize(
     ("before", "given", "context", "after"),
     [
-        ((TRANSPOSE, BYTES, GZIP), {}, None, (TRANSPOSE, BYTES, GZIP)),
-        ((BYTES, GZIP), {"array_array": (TRANSPOSE,)}, None, (TRANSPOSE, BYTES, GZIP)),
-        ((TRANSPOSE, BYTES, GZIP), {"array_array": ()}, None, (BYTES, GZIP)),
-        ((TRANSPOSE, BYTES, GZIP), {"array_bytes": SHARD}, None, (TRANSPOSE, SHARD, GZIP)),
+        ((TRANSPOSE, BYTES, GZIP), {}, CORE_AND_EXTENSIONS_CONTEXT, (TRANSPOSE, BYTES, GZIP)),
+        (
+            (BYTES, GZIP),
+            {"array_array": (TRANSPOSE,)},
+            CORE_AND_EXTENSIONS_CONTEXT,
+            (TRANSPOSE, BYTES, GZIP),
+        ),
+        ((TRANSPOSE, BYTES, GZIP), {"array_array": ()}, CORE_AND_EXTENSIONS_CONTEXT, (BYTES, GZIP)),
+        (
+            (TRANSPOSE, BYTES, GZIP),
+            {"array_bytes": SHARD},
+            CORE_AND_EXTENSIONS_CONTEXT,
+            (TRANSPOSE, SHARD, GZIP),
+        ),
         (
             (TRANSPOSE, BYTES),
             {"bytes_bytes": (GZIP, "crc32c")},
-            None,
+            CORE_AND_EXTENSIONS_CONTEXT,
             (TRANSPOSE, BYTES, GZIP, "crc32c"),
         ),
-        ((TRANSPOSE, BYTES, GZIP), {"bytes_bytes": ()}, None, (TRANSPOSE, BYTES)),
+        (
+            (TRANSPOSE, BYTES, GZIP),
+            {"bytes_bytes": ()},
+            CORE_AND_EXTENSIONS_CONTEXT,
+            (TRANSPOSE, BYTES),
+        ),
         (
             (BYTES,),
             {"array_array": (TRANSPOSE,), "array_bytes": SHARD, "bytes_bytes": (GZIP,)},
-            None,
+            CORE_AND_EXTENSIONS_CONTEXT,
             (TRANSPOSE, SHARD, GZIP),
         ),
-        ((SHARD,), {"bytes_bytes": (GZIP,)}, None, (SHARD, GZIP)),
-        (SHARD["configuration"]["codecs"], {"array_bytes": SHARD}, None, (SHARD, GZIP)),
-        (SHARD["configuration"]["index_codecs"], {"bytes_bytes": ()}, None, (BYTES,)),
-        (("acme.a", "bytes", "acme.z"), {"array_array": ()}, None, ("bytes", "acme.z")),
-        (("acme.a", "bytes", "acme.z"), {"bytes_bytes": ()}, None, ("acme.a", "bytes")),
-        ((TRANSPOSE, "acme.x", GZIP), {"bytes_bytes": ()}, None, (TRANSPOSE, "acme.x")),
-        ((BYTES, GZIP), {"array_bytes": "acme.x"}, None, ("acme.x", GZIP)),
+        ((SHARD,), {"bytes_bytes": (GZIP,)}, CORE_AND_EXTENSIONS_CONTEXT, (SHARD, GZIP)),
+        (
+            SHARD["configuration"]["codecs"],
+            {"array_bytes": SHARD},
+            CORE_AND_EXTENSIONS_CONTEXT,
+            (SHARD, GZIP),
+        ),
+        (
+            SHARD["configuration"]["index_codecs"],
+            {"bytes_bytes": ()},
+            CORE_AND_EXTENSIONS_CONTEXT,
+            (BYTES,),
+        ),
+        (
+            ("acme.a", "bytes", "acme.z"),
+            {"array_array": ()},
+            CORE_AND_EXTENSIONS_CONTEXT,
+            ("bytes", "acme.z"),
+        ),
+        (
+            ("acme.a", "bytes", "acme.z"),
+            {"bytes_bytes": ()},
+            CORE_AND_EXTENSIONS_CONTEXT,
+            ("acme.a", "bytes"),
+        ),
+        (
+            (TRANSPOSE, "acme.x", GZIP),
+            {"bytes_bytes": ()},
+            CORE_AND_EXTENSIONS_CONTEXT,
+            (TRANSPOSE, "acme.x"),
+        ),
+        ((BYTES, GZIP), {"array_bytes": "acme.x"}, CORE_AND_EXTENSIONS_CONTEXT, ("acme.x", GZIP)),
         (
             (BYTES,),
             {"array_array": ("acme.a",), "array_bytes": "acme.x"},
-            None,
+            CORE_AND_EXTENSIONS_CONTEXT,
             ("acme.a", "acme.x"),
         ),
         (
@@ -90,13 +130,18 @@ ACME_CONTEXT = CORE_AND_EXTENSIONS_CONTEXT.union(
             ACME_CONTEXT,
             ("acme.a", "acme.encode"),
         ),
-        ((BYTES, BAD_GZIP), {"array_array": (TRANSPOSE,)}, None, (TRANSPOSE, BYTES, BAD_GZIP)),
+        (
+            (BYTES, BAD_GZIP),
+            {"array_array": (TRANSPOSE,)},
+            CORE_AND_EXTENSIONS_CONTEXT,
+            (TRANSPOSE, BYTES, BAD_GZIP),
+        ),
     ],
 )
 def test_replaces_only_the_given_kinds(
     before: tuple[ZarrV3CodecDeclaration, ...],
     given: ZarrV3CodecsUpdate,
-    context: ZarrV3Context | None,
+    context: ZarrV3Context,
     after: tuple[ZarrV3CodecDeclaration, ...],
 ) -> None:
     pristine = copy.deepcopy((before, given))
@@ -120,22 +165,22 @@ def test_the_result_shares_nothing_with_the_codecs_given() -> None:
     [
         (
             {"array_array": ("acme.a", GZIP)},
-            None,
+            CORE_AND_EXTENSIONS_CONTEXT,
             [(("array_array", 1), "array -> array, got 'gzip' of kind bytes -> bytes", GZIP)],
         ),
         (
             {"array_array": (BAD_GZIP,)},
-            None,
+            CORE_AND_EXTENSIONS_CONTEXT,
             [(("array_array", 0), "array -> array, got 'gzip' of kind bytes -> bytes", BAD_GZIP)],
         ),
         (
             {"array_array": (BYTES,), "array_bytes": "acme.x"},
-            None,
+            CORE_AND_EXTENSIONS_CONTEXT,
             [(("array_array", 0), "array -> array, got 'bytes' of kind array -> bytes", BYTES)],
         ),
         (
             {"array_bytes": TRANSPOSE},
-            None,
+            CORE_AND_EXTENSIONS_CONTEXT,
             [
                 (
                     ("array_bytes",),
@@ -146,7 +191,7 @@ def test_the_result_shares_nothing_with_the_codecs_given() -> None:
         ),
         (
             {"array_bytes": GZIP, "bytes_bytes": ("crc32c", BYTES)},
-            None,
+            CORE_AND_EXTENSIONS_CONTEXT,
             [
                 (("array_bytes",), "array -> bytes, got 'gzip' of kind bytes -> bytes", GZIP),
                 (("bytes_bytes", 1), "bytes -> bytes, got 'bytes' of kind array -> bytes", BYTES),
@@ -167,7 +212,7 @@ def test_the_result_shares_nothing_with_the_codecs_given() -> None:
 )
 def test_error_a_new_codec_of_the_wrong_kind(
     given: ZarrV3CodecsUpdate,
-    context: ZarrV3Context | None,
+    context: ZarrV3Context,
     expected: list[tuple[tuple[str | int, ...], str, ZarrV3CodecDeclaration]],
 ) -> None:
     with pytest.raises(MetadataValidationError) as raised:
@@ -277,7 +322,7 @@ def test_error_an_argument_of_another_type(given: dict[str, object], match: str)
 
 
 def test_error_a_v2_context() -> None:
-    with pytest.raises(TypeError, match="a v3 document is read in a scope of that format"):
+    with pytest.raises(TypeError, match="read in a scope of that format, got a v2 scope"):
         replace_codecs_v3((BYTES,), context=cast("ZarrV3Context", CORE_V2_CONTEXT))
 
 

@@ -8,7 +8,6 @@ from typing_extensions import TypedDict, Unpack
 
 from zarr_metadata._json import MetadataValidationError, ValidationProblem, shown, with_input
 from zarr_metadata._typed_json import check
-from zarr_metadata.definition._context import scoped
 from zarr_metadata.definition._definition import resolve
 from zarr_metadata.model._shared import member_changes
 
@@ -44,7 +43,7 @@ class _Pipeline(TypedDict, closed=True):
 def replace_codecs_v3(
     codecs: tuple[ZarrV3CodecDeclaration, ...],
     *,
-    context: ZarrV3Context | None = None,
+    context: ZarrV3Context = CORE_AND_EXTENSIONS_CONTEXT,
     **replacements: Unpack[ZarrV3CodecsUpdate],
 ) -> tuple[ZarrV3CodecDeclaration, ...]:
     """
@@ -58,9 +57,8 @@ def replace_codecs_v3(
     ----------
     codecs : tuple[ZarrV3CodecDeclaration, ...]
         The codecs of the pipeline, in order.
-    context : ZarrV3Context | None, optional
+    context : ZarrV3Context, optional
         The context that defines the codecs.
-        The default value of `None` uses the `CORE_AND_EXTENSIONS_CONTEXT`.
     **replacements : Unpack[ZarrV3CodecsUpdate]
         The new `array_array`, `array_bytes` and `bytes_bytes` codecs. If you omit a
         kind, its codecs are kept. An empty `array_array` or `bytes_bytes` removes all
@@ -83,7 +81,6 @@ def replace_codecs_v3(
         If a keyword is unknown, a codec is a declaration object instead of JSON, or
         `context` is not a `ZarrV3Context`.
     """
-    context = scoped(context, CORE_AND_EXTENSIONS_CONTEXT)
     pipeline, found = check(member_changes({"codecs": codecs}, _Pipeline, frozenset()), _Pipeline)
     given, more = check(
         member_changes(replacements, ZarrV3CodecsUpdate, frozenset()), ZarrV3CodecsUpdate
