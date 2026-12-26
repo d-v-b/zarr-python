@@ -320,7 +320,7 @@ def test_error_a_pipeline_without_an_array_to_bytes_codec(codecs: list[JSONValue
 def test_error_a_pipeline_whose_unclaimed_codecs_cannot_be_its_array_to_bytes_codec(
     codecs: list[JSONValue],
 ) -> None:
-    # Report the missing encoder at the pipeline location.
+    # Report the missing array -> bytes codec at the pipeline location.
     assert [(p.loc, p.kind, p.message) for p in _read(codecs, CHUNK)[1]] == [
         ((), "invalid_value", "expected an array -> bytes codec, got none")
     ]
