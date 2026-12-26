@@ -17,7 +17,7 @@ from zarr_metadata.v3._common import ZarrV3CodecDeclaration
 from zarr_metadata.v3._context import ZarrV3Context  # noqa: TC001
 from zarr_metadata.v3._core import CORE_AND_EXTENSIONS_CONTEXT
 from zarr_metadata.v3._definition import CodecDefinition
-from zarr_metadata.v3._pipeline import SPOKEN_KINDS, encoder_positions, order_problems
+from zarr_metadata.v3._pipeline import CODEC_KIND_LABELS, encoder_positions, order_problems
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -132,8 +132,8 @@ def _kind_problems(
         # The kind of a codec is unknown if `context` does not define it.
         if definition is not None and definition.kind != kind:
             msg = (
-                f"expected a codec of kind {SPOKEN_KINDS[kind]}, got {definition.name!r} "
-                f"of kind {SPOKEN_KINDS[definition.kind]}"
+                f"expected a codec of kind {CODEC_KIND_LABELS[kind]}, got {definition.name!r} "
+                f"of kind {CODEC_KIND_LABELS[definition.kind]}"
             )
             yield ValidationProblem(loc, msg, "invalid_value")
 

@@ -116,7 +116,7 @@ _POSITIONS: Final[Mapping[CodecKind, int]] = {
 }
 """The position of each kind of codec in a pipeline."""
 
-SPOKEN_KINDS: Final[Mapping[CodecKind, str]] = {
+CODEC_KIND_LABELS: Final[Mapping[CodecKind, str]] = {
     "array_array": "array -> array",
     "array_bytes": "array -> bytes",
     "bytes_bytes": "bytes -> bytes",
@@ -219,8 +219,8 @@ def order_problems(
         if furthest is not None and _POSITIONS[definition.kind] < _POSITIONS[furthest.kind]:
             yield ValidationProblem(
                 (*loc, index),
-                f"expected {SPOKEN_KINDS[definition.kind]} codecs before "
-                f"{SPOKEN_KINDS[furthest.kind]} codecs, got {definition.name!r} after "
+                f"expected {CODEC_KIND_LABELS[definition.kind]} codecs before "
+                f"{CODEC_KIND_LABELS[furthest.kind]} codecs, got {definition.name!r} after "
                 f"{furthest.name!r}",
                 "invalid_value",
             )
@@ -520,7 +520,7 @@ def _text_at(configuration: JSONValue, loc: Loc) -> str | None:
 
 
 __all__ = [
-    "SPOKEN_KINDS",
+    "CODEC_KIND_LABELS",
     "Stage",
     "codec_for_chunk",
     "encoder_positions",
