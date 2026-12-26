@@ -17,7 +17,7 @@ from zarr_metadata.v3._common import ZarrV3CodecDeclaration
 from zarr_metadata.v3._context import ZarrV3Context  # noqa: TC001
 from zarr_metadata.v3._core import CORE_AND_EXTENSIONS_CONTEXT
 from zarr_metadata.v3._definition import CodecDefinition
-from zarr_metadata.v3._pipeline import CODEC_KIND_LABELS, encoder_positions, order_problems
+from zarr_metadata.v3._pipeline import CODEC_KIND_LABELS, array_bytes_candidates, order_problems
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -96,21 +96,21 @@ def replace_codecs_v3(
     problems = (*order_problems(read, ("codecs",)), *_kind_problems(given, context))
     if len(problems) != 0:
         raise MetadataValidationError(with_input(problems, {"codecs": current, **given}))
-    positions = encoder_positions(read)
-    if len(positions) != 1:
+    candidates = array_bytes_candidates(read)
+    if len(candidates) != 1:
         msg = (
             "more than one codec could be the array -> bytes codec: "
-            f"{', '.join(shown(current[index]) for index in positions)}; "
+            f"{', '.join(shown(current[index]) for index in candidates)}; "
             "pass a context that defines them"
         )
         raise ValueError(msg)
-    encoder = positions[0]
+    array_bytes_index = candidates[0]
     # The old codecs are in a valid order, and no new codec is known to have
     # the wrong kind, so the result is in a valid order too.
     return (
-        *given.get("array_array", current[:encoder]),
-        given.get("array_bytes", current[encoder]),
-        *given.get("bytes_bytes", current[encoder + 1 :]),
+        *given.get("array_array", current[:array_bytes_index]),
+        given.get("array_bytes", current[array_bytes_index]),
+        *given.get("bytes_bytes", current[array_bytes_index + 1 :]),
     )
 
 

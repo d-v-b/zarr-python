@@ -204,14 +204,14 @@ def order_problems(
     followed by zero or more bytes -> bytes codecs"
     (https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L974-L983).
     Report a recognized codec out of order or a second recognized
-    array-to-bytes codec at the codec's location. When the pipeline
-    contains no recognized encoder and no unclaimed codec could fill that
-    role, report the missing encoder at `loc`. An unclaimed codec
-    followed by `gzip` could encode the array. Putting `gzip` first makes
-    that impossible because `gzip` requires bytes as input.
+    array -> bytes codec at the codec's location. When no codec could be
+    the array -> bytes codec, report the missing codec at `loc`. An
+    unclaimed codec followed by `gzip` could encode the array. Putting
+    `gzip` first makes that impossible because `gzip` requires bytes as
+    input.
     """
     furthest: CodecDefinition[Any] | None = None
-    encoder: CodecDefinition[Any] | None = None
+    array_bytes: CodecDefinition[Any] | None = None
     for index, codec in enumerate(codecs):
         definition = codec.definition
         if definition is None:
@@ -224,37 +224,35 @@ def order_problems(
                 f"{furthest.name!r}",
                 "invalid_value",
             )
-        elif definition.kind == "array_bytes" and encoder is not None:
+        elif definition.kind == "array_bytes" and array_bytes is not None:
             yield ValidationProblem(
                 (*loc, index),
                 f"expected one array -> bytes codec, got {definition.name!r} after "
-                f"{encoder.name!r}",
+                f"{array_bytes.name!r}",
                 "invalid_value",
             )
         if furthest is None or _POSITIONS[definition.kind] > _POSITIONS[furthest.kind]:
             furthest = definition
-        if definition.kind == "array_bytes" and encoder is None:
-            encoder = definition
-    if len(encoder_positions(codecs)) == 0:
+        if definition.kind == "array_bytes" and array_bytes is None:
+            array_bytes = definition
+    if len(array_bytes_candidates(codecs)) == 0:
         yield ValidationProblem(loc, "expected an array -> bytes codec, got none", "invalid_value")
 
 
-def encoder_positions(
+def array_bytes_candidates(
     codecs: Sequence[ResolvedDeclaration[CodecDefinition[Any]]],
 ) -> tuple[int, ...]:
     kinds = [None if codec.definition is None else codec.definition.kind for codec in codecs]
     recognized = tuple(index for index, kind in enumerate(kinds) if kind == "array_bytes")
     if len(recognized) != 0:
         return recognized
-    # In a valid ordering, every recognized codec before the encoder takes
-    # and returns an array, and every recognized codec after it takes and
-    # returns bytes. So only an unclaimed codec between them can be it.
-    # The encoder must precede the first recognized codec that returns bytes.
+    # No recognized codec is array -> bytes, so an unclaimed codec must be. It
+    # precedes every recognized bytes -> bytes codec.
     stop = next(
         (index for index, kind in enumerate(kinds) if kind not in (None, "array_array")),
         len(kinds),
     )
-    # The encoder must follow the last recognized codec that takes an array.
+    # It follows every recognized array -> array codec.
     start = next(
         (
             index + 1
@@ -522,8 +520,8 @@ def _text_at(configuration: JSONValue, loc: Loc) -> str | None:
 __all__ = [
     "CODEC_KIND_LABELS",
     "Stage",
+    "array_bytes_candidates",
     "codec_for_chunk",
-    "encoder_positions",
     "order_problems",
     "read_pipeline",
 ]
