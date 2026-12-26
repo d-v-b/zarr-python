@@ -1,8 +1,8 @@
 """Private input types used only to generate accurate Pydantic JSON schemas.
 
 These repeat the document TypedDicts in a stricter form: extension names
-match the spec's pattern, and `must_understand` is `true` at an extension
-point. They exist because pydantic builds a
+match the spec's pattern, and `must_understand` is `true` at the data
+type, the chunk grid and the chunk key encoding. They exist because pydantic builds a
 schema from Python types and cannot embed a JSON Schema that has its own
 `$defs`, such as the ones `zarr_metadata.json_schema` writes; the v3
 document schemas are recursive, so they cannot be inlined either.
@@ -41,7 +41,7 @@ unchanged.
 
 
 class ZarrV3NamedConfigJSON(TypedDict, closed=True):
-    """Closed v3 named configuration read on its own, outside a document, where `must_understand` may be `false`."""
+    """Closed v3 named configuration where `must_understand` may be `false`: a codec or a storage transformer."""
 
     name: ExtensionName
     configuration: NotRequired[Mapping[str, JSONValue]]
@@ -49,7 +49,7 @@ class ZarrV3NamedConfigJSON(TypedDict, closed=True):
 
 
 class ZarrV3MandatoryNamedConfigJSON(TypedDict, closed=True):
-    """Closed named configuration at an extension point of a document, where understanding is mandatory."""
+    """Closed named configuration at an extension point of a document where understanding is mandatory: the data type, the chunk grid and the chunk key encoding."""
 
     name: ExtensionName
     configuration: NotRequired[Mapping[str, JSONValue]]
@@ -58,7 +58,7 @@ class ZarrV3MandatoryNamedConfigJSON(TypedDict, closed=True):
 
 ZarrV3DeclarationJSON = ExtensionName | ZarrV3NamedConfigJSON
 ZarrV3MandatoryDeclarationJSON = ExtensionName | ZarrV3MandatoryNamedConfigJSON
-ZarrV3CodecPipelineJSON = Annotated[tuple[ZarrV3MandatoryDeclarationJSON, ...], MinLen(1)]
+ZarrV3CodecPipelineJSON = Annotated[tuple[ZarrV3DeclarationJSON, ...], MinLen(1)]
 ZarrV2FilterPipelineJSON = tuple[ZarrV2CodecMetadata, ...]
 
 
@@ -74,7 +74,7 @@ class ZarrV3ArrayMetadataJSON(TypedDict, extra_items=JSONValue):
     fill_value: JSONValue
     codecs: ZarrV3CodecPipelineJSON
     attributes: NotRequired[Mapping[str, JSONValue]]
-    storage_transformers: NotRequired[tuple[ZarrV3MandatoryDeclarationJSON, ...]]
+    storage_transformers: NotRequired[tuple[ZarrV3DeclarationJSON, ...]]
     dimension_names: NotRequired[tuple[str | None, ...]]
 
 

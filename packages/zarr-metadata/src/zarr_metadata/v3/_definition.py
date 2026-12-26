@@ -362,6 +362,7 @@ class CodecDefinition(Definition[C], ABC, kind=True, format=3):
 
     label: ClassVar[str] = "codec"
     """The name of the kind in error messages, `"codec"`."""
+    _may_be_ignored: ClassVar[bool] = True
     declaration_aliases: ClassVar[tuple[TypeAliasType, ...]] = (
         ZarrV3CodecDeclaration,
         ZarrV3StaticCodecDeclaration,
@@ -512,6 +513,7 @@ class StorageTransformerDefinition(Definition[C], kind=True, format=3):
 
     label: ClassVar[str] = "storage transformer"
     """The name of the kind in error messages, `"storage transformer"`."""
+    _may_be_ignored: ClassVar[bool] = True
     declaration_aliases: ClassVar[tuple[TypeAliasType, ...]] = (
         ZarrV3StorageTransformerDeclaration,
     )
@@ -601,6 +603,17 @@ class ExtraFieldDefinition(Definition[C]):
             )
         bad = cls._name_problem(name, ())
         return () if bad is None else (bad,)
+
+    @classmethod
+    def _must_understand(cls, json: JSONValue | UNSET) -> bool:
+        # An extra field has no envelope: the member's value says it.
+        configuration = cls._named_configuration(json)[1]
+        return configuration is None or cls._must_understand_written(configuration)
+
+    @classmethod
+    def _must_understand_written(cls, written: object) -> bool:
+        # A document writes the member's value at the member's location.
+        return not (is_object(written) and written.get("must_understand") is False)
 
     @classmethod
     def _refined(

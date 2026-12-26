@@ -44,10 +44,9 @@ ProblemKind = Literal[
   open since 2023), and many readers reject such a key. It has its own
   kind so that a caller who tolerates it can distinguish it from a wrong
   value, and so that it never hides other problems in the same object.
-- `unclaimed_declaration`: a declaration that nothing in scope claims, which
-  a reader must understand to open the node. Only
-  `read_openable_node_metadata_v3` reports it: the other readers accept an
-  unclaimed declaration, since that is what keeps the format open.
+- `unclaimed_declaration`: an unknown declaration that a reader must
+  resolve or that needs a decision about omitting an optional declaration.
+  Only `read_openable_node_metadata_v3` reports it.
 """
 
 
@@ -137,6 +136,10 @@ class ValidationProblem:
     - `expected`: the values of a closed set, like zod's `values`, in the
       order the message lists them. For example the values of a `Literal`,
       of `node_type`, or of `zarr_format`.
+
+    - `optional_at`: paths to optional declarations, outermost first,
+      where the caller could consider an omission to resolve an
+      `unclaimed_declaration` problem.
 
     Neither field takes part in equality or the repr: two problems are
     equal when they have the same location, message and kind. Every

@@ -40,7 +40,8 @@ can be used on its own by a caller that has only JSON:
 2. `definition.read_configuration(configuration)` returns the
    configuration as that definition reads it. It type-checks the
    configuration, checks the envelope of each nested declaration (an extra
-   member, a `must_understand` of `false`), and then runs the rules, for
+   member, a `must_understand` of `false` on a kind that does not support
+   it), and then runs the rules, for
    one configuration: `GZIP_CODEC.read_configuration({"level": 12})`.
 3. `resolve(declaration, CodecDefinition, CORE_AND_EXTENSIONS_CONTEXT)` reads a whole
    declaration in a scope. It checks the envelope, maps the name to a
@@ -99,10 +100,11 @@ consumer that tolerates unknown keys can filter problems by kind and use
 the result. A problem with the envelope (an extra member, or a
 `must_understand` that is not a boolean) is reported and does not
 refuse the declaration. Its `json` keeps the envelope as written, and
-`to_json()` and `==` leave that member out. At a v3 extension point, a
-`must_understand` of `false` is reported the same way. On a codec or a
-storage transformer the v3 spec allows it, so there the package refuses
-a document the spec allows. The declaration is valid only
+`to_json()` and `==` leave that member out. On a v3 data type, chunk
+grid or chunk key encoding, a `must_understand` of `false` is reported
+the same way, because the v3 spec does not support it there. On a codec
+or a storage transformer it is not a problem, and `to_json()` and `==`
+keep it. The declaration is valid only
 when there are no problems at all. Each problem stores the content of
 its message as data, as pydantic's errors and zod's issues do: `input`
 is the value found at `loc` (the `12` above), and `ctx` is what was
@@ -253,8 +255,9 @@ The envelope
 uses the shortest form every reader accepts: a data type with nothing to
 configure is its bare name, and any other declaration is an object,
 `{"name": ...}`, because a Zarr v3.0 reader does not accept a short-hand
-name in `codecs`. Raw bits write their size back into the name, in
-decimal, so `r008` becomes `r8`. A declaration with any problem, including an
+name in `codecs`. A `must_understand` of `false` on a codec or a storage
+transformer is kept, though such a reader does not accept it. Raw bits
+write their size back into the name, in decimal, so `r008` becomes `r8`. A declaration with any problem, including an
 unknown key, has no simplest spelling, because a simpler spelling would
 erase what its author wrote. The result of `canonical` is checked again,
 and an invalid result raises `ValueError`, which indicates a bug in the
