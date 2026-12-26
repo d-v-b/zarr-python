@@ -13,10 +13,6 @@ from zarr_metadata._common import JSONValue, ZarrV3NamedConfigJSON
 from zarr_metadata._json import ValidationProblem, is_object, shown, within
 from zarr_metadata._typed_json import Loc, Parsed, Parser, parser, problem
 
-ENVELOPE_KEYS: frozenset[str] = frozenset({"name", "configuration", "must_understand"})
-"""The keys a declaration's envelope declares. Any other key is an unknown key."""
-
-
 _EXTENSION_NAME: Final = re.compile(r"[a-z][a-z0-9_.-]+")
 """A registered extension name: the spec's `^[a-z][a-z0-9-_.]+$`, with the hyphen moved last so no regex engine reads it as a range."""
 
@@ -115,7 +111,6 @@ def envelope_problems(
 
 
 __all__ = [
-    "ENVELOPE_KEYS",
     "EXTENSION_NAME_SCHEMA_PATTERN",
     "envelope_problems",
     "name_problem",

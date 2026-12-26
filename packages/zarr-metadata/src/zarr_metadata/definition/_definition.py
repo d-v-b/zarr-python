@@ -90,7 +90,7 @@ from zarr_metadata._typed_json import (
     typeddict_keys,
     unread_in,
 )
-from zarr_metadata.definition._envelope import ENVELOPE_KEYS, envelope_problems, name_problem
+from zarr_metadata.definition._envelope import envelope_problems, name_problem
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -884,12 +884,15 @@ def _as_written(declaration: _NestedDeclaration) -> JSONValue:
     return None if declaration.json is UNSET else declaration.json
 
 
-def _envelope_keys_only(declaration: _NestedDeclaration) -> JSONValue:
-    """A nested declaration restored as it was written, except for the members its envelope TypedDict does not declare. Those are reported and left out, in the same way the checker leaves out a key that a closed TypedDict does not declare."""
-    if not isinstance(declaration.json, Mapping):
-        return _as_written(declaration)
-    envelope = cast("Mapping[str, JSONValue]", declaration.json)
-    return {key: value for key, value in envelope.items() if key in ENVELOPE_KEYS}
+def _without_unknown_envelope_keys(
+    declaration: _NestedDeclaration, unknown_keys: Mapping[Loc, set[str | int]]
+) -> JSONValue:
+    """Restore a nested declaration and leave out any keys its envelope check reported."""
+    written = _as_written(declaration)
+    keys = unknown_keys.get(declaration.loc)
+    if keys is None or not isinstance(written, Mapping):
+        return written
+    return {key: value for key, value in written.items() if key not in keys}
 
 
 def _put_back(
@@ -1036,13 +1039,23 @@ def _configuration_checked(
     one (`_unread`).
     """
     typed, found, nested = _typed(shape, value, loc)
-    problems = (
-        *found,
-        *(problem for declaration in nested for problem in _unread_problems(declaration)),
+    nested_problems = tuple(
+        problem for declaration in nested for problem in _unread_problems(declaration)
     )
+    problems = (*found, *nested_problems)
     if not _usable(problems):
         return None, problems
-    return cast("T", _put_back(typed, _envelope_keys_only, nested)), problems
+
+    # Only unknown keys are recoverable. Use the same envelope diagnostics
+    # to decide which keys to leave out, regardless of the declaration kind.
+    unknown_keys: dict[Loc, set[str | int]] = {}
+    for issue in nested_problems:
+        if issue.loc:
+            unknown_keys.setdefault(issue.loc[:-1], set()).add(issue.loc[-1])
+    restored = _put_back(
+        typed, lambda declaration: _without_unknown_envelope_keys(declaration, unknown_keys), nested
+    )
+    return cast("T", restored), problems
 
 
 @dataclass(frozen=True, slots=True)

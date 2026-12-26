@@ -194,6 +194,12 @@ class _Wraps(TypedDict, closed=True):
     inner: ZarrV2CodecDeclaration
 
 
+def test_read_configuration_keeps_a_nested_v2_codec_id_and_parameters() -> None:
+    definition = ZarrV2CodecDefinition(name="acme_wrap", configuration=_Wraps)
+    written = {"inner": {"id": "zlib", "level": 1}}
+    assert definition.read_configuration(written) == (written, ())
+
+
 _WRAP_CONTEXT = CORE_V2_CONTEXT.union(
     ZarrV2Context(codecs=[ZarrV2CodecDefinition(name="acme_wrap", configuration=_Wraps)])
 )
