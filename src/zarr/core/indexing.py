@@ -1617,6 +1617,100 @@ def pop_fields(selection: SelectionWithFields) -> tuple[Fields | None, Selection
         return fields, selection
 
 
+def expand_bool_index(
+    selection: SelectionWithFields, shape: tuple[int, ...]
+) -> tuple[SelectionWithFields, tuple[int, ...] | None]:
+    """Rewrite a Boolean array used as the whole index into an equivalent selection.
+
+    NumPy reads such an array `m` as `m.nonzero()`: coordinates along the leading
+    `m.ndim` axes, with the remaining axes taken whole. A mask with the full shape of
+    the array stays a mask selection. A non-empty 1-dimensional mask over the first
+    of several axes becomes an orthogonal selection. Any other mask, including an
+    empty one (which NumPy reads as selecting nothing), becomes a coordinate
+    selection that broadcasts against the trailing axes. All other selections are
+    returned unchanged.
+
+    Returns
+    -------
+    tuple
+        The selection to use, and the shape it selects. The shape is `None` if the
+        selection is returned unchanged.
+
+    Raises
+    ------
+    IndexError
+        If the mask does not match the shape of the leading axes it covers. An axis
+        of an empty mask may have length 0 instead.
+    """
+    fields, pure_selection = pop_fields(selection)
+    if (
+        not is_bool_array(pure_selection)
+        or not 0 < len(pure_selection.shape) <= len(shape)
+        or pure_selection.shape == shape
+    ):
+        return selection, None
+
+    mask = np.asarray(pure_selection)
+    for axis, (mask_len, dim_len) in enumerate(zip(mask.shape, shape, strict=False)):
+        # as in NumPy, an empty mask may have length 0 along any axis it covers
+        if mask_len not in (dim_len, 0):
+            raise IndexError(
+                f"Boolean index did not match indexed array along axis {axis}; size of "
+                f"axis is {dim_len} but size of corresponding Boolean axis is {mask_len}"
+            )
+
+    expanded: tuple[Any, ...]
+    if mask.ndim == 1 and mask.size > 0:
+        # spell out the trailing slices so the selection reads as orthogonal
+        expanded = (mask,) + (slice(None),) * (len(shape) - 1)
+    else:
+        # The trailing axes are read in full, so this materializes one coordinate
+        # per selected element.
+        n_trailing = len(shape) - mask.ndim
+        leading = tuple(c.reshape(c.shape + (1,) * n_trailing) for c in np.nonzero(mask))
+        trailing = tuple(
+            np.arange(dim_len, dtype=np.intp).reshape(
+                (1,) * (axis + 1) + (dim_len,) + (1,) * (n_trailing - axis - 1)
+            )
+            for axis, dim_len in enumerate(shape[mask.ndim :])
+        )
+        expanded = leading + trailing
+
+    if fields is not None:
+        expanded += (fields,) if isinstance(fields, str) else tuple(fields)
+    selected_shape = (int(np.count_nonzero(mask)), *shape[mask.ndim :])
+    # fields mixed into a selection tuple are what `pop_fields` takes apart
+    return cast("SelectionWithFields", expanded), selected_shape
+
+
+def broadcast_value_to_selection(
+    value: Any, selected_shape: tuple[int, ...], dtype: np.dtype[Any]
+) -> Any:
+    """Broadcast a value to be written to the shape of the selection it is written to.
+
+    Raises
+    ------
+    ValueError
+        If `value` is not a scalar and its shape does not broadcast to `selected_shape`.
+    """
+    if isinstance(value, memoryview):
+        # `np.isscalar` counts a memoryview as a scalar, but it is an array of values
+        value = np.asarray(value, dtype=dtype)
+    if is_scalar(value, dtype):
+        return value
+    if not hasattr(value, "shape"):
+        value = np.asarray(value, dtype=dtype)
+    if value.shape == selected_shape:
+        return value
+    try:
+        return np.broadcast_to(value, selected_shape)
+    except ValueError:
+        raise ValueError(
+            f"shape mismatch: value array of shape {tuple(value.shape)} could not be "
+            f"broadcast to indexing result of shape {selected_shape}"
+        ) from None
+
+
 def make_slice_selection(selection: Any) -> list[slice]:
     ls: list[slice] = []
     for dim_selection in selection:
