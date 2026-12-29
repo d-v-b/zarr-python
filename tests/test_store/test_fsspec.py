@@ -862,6 +862,7 @@ def registered_test_filesystems(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 LocalFileSystem = fsspec.get_filesystem_class("file")
+ReferenceFileSystem = fsspec.get_filesystem_class("reference")
 
 requires_async_wrapper = pytest.mark.skipif(
     parse_version(fsspec.__version__) < parse_version("2024.12.0"),
@@ -913,6 +914,14 @@ requires_async_wrapper = pytest.mark.skipif(
             {},
             LocalFileSystem,
             id="path-object",
+            marks=requires_async_wrapper,
+        ),
+        # the referenced filesystem is sync, so it must not be given `asynchronous` either
+        pytest.param(
+            "reference://",
+            {"fo": {"c/0": [f"{SYNC_PROTOCOL}://bucket/data", 0, 4]}},
+            ReferenceFileSystem,
+            id="reference-to-sync",
             marks=requires_async_wrapper,
         ),
         pytest.param(f"{ASYNC_PROTOCOL}://bucket/data.zarr", {}, _AsyncFS, id="async-url"),
