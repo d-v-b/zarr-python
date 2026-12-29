@@ -1406,6 +1406,44 @@ def test_sharding_orthogonal_set_multiple_array_dims(
         "zarr.core.codec_pipeline.BatchedCodecPipeline",
     ],
 )
+@pytest.mark.parametrize("entry", [(MAX_UINT_64, 8), (0, MAX_UINT_64), (MAX_UINT_64 - 3, 8)])
+def test_sharding_damaged_index_entry_keeps_other_chunks(
+    pipeline_path: str, entry: tuple[int, int]
+) -> None:
+    """An invalid index entry for one inner chunk does not prevent reading the others."""
+    store = MemoryStore()
+    with zarr.config.set({"codec_pipeline.path": pipeline_path}):
+        a = zarr.create_array(
+            store,
+            shape=(8,),
+            chunks=(8,),
+            dtype="int32",
+            # Without a checksum codec, the index is 4 pairs of integers at the end of the shard.
+            serializer=ShardingCodec(
+                chunk_shape=(2,),
+                codecs=[BytesCodec()],
+                index_codecs=[BytesCodec(endian="little")],
+            ),
+            compressors=None,
+        )
+        a[:] = np.arange(8)
+        shard = zarr.core.sync.sync(store.get("c/0", default_buffer_prototype()))
+        assert shard is not None
+        damaged = np.frombuffer(shard.to_bytes(), dtype="<u8").copy()
+        damaged[-8:-6] = entry
+        zarr.core.sync.sync(
+            store.set("c/0", default_buffer_prototype().buffer.from_bytes(damaged.tobytes()))
+        )
+        assert np.array_equal(a[2:], np.arange(2, 8))
+
+
+@pytest.mark.parametrize(
+    "pipeline_path",
+    [
+        "zarr.core.codec_pipeline.FusedCodecPipeline",
+        "zarr.core.codec_pipeline.BatchedCodecPipeline",
+    ],
+)
 @pytest.mark.parametrize("store", ["memory", "local"], indirect=True)
 @pytest.mark.parametrize("index_location", ["start", "end"])
 @pytest.mark.parametrize("stored", [b"", b"abc"])
