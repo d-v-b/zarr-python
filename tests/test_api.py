@@ -531,6 +531,19 @@ async def test_open_array(memory_store: MemoryStore, zarr_format: ZarrFormat) ->
     assert isinstance(z, Array)
     assert z.shape == (100,)
 
+    # The same call can create an array and then open it, even if the arguments and the stored
+    # metadata differ in form: a chunk can be larger than the array, and Zarr format 3 data types
+    # have no byte order.
+    store = MemoryStore()
+    for expected in (0, 1):
+        z = zarr.api.synchronous.open(
+            store=store, shape=10, chunks=100, dtype=">i4", zarr_format=zarr_format
+        )
+        assert isinstance(z, Array)
+        assert_array_equal(z[:], np.full(10, expected))
+        # the second call must find this value
+        z[:] = 1
+
     # open array, overwrite
     # store._store_dict = {}
     store = MemoryStore()
