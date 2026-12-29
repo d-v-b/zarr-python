@@ -15,7 +15,7 @@ from packaging.version import parse as parse_version
 
 import zarr.api.asynchronous
 from zarr import Array
-from zarr.abc.store import OffsetByteRequest
+from zarr.abc.store import OffsetByteRequest, SuffixByteRequest
 from zarr.core.buffer import Buffer, cpu, default_buffer_prototype
 from zarr.core.sync import _collect_aiterator, sync
 from zarr.errors import ZarrUserWarning
@@ -314,6 +314,13 @@ class TestFsspecStoreS3(StoreTests[FsspecStore, cpu.Buffer]):
         store_kwargs["path"] += "/abc"
         store = await self.store_cls.open(**store_kwargs)
         assert await store.is_empty("")
+        for byte_range in (
+            None,
+            OffsetByteRequest(0),
+            SuffixByteRequest(0),
+            SuffixByteRequest(8),
+        ):
+            assert await store.get("c/0", default_buffer_prototype(), byte_range) is None
 
     async def test_delete_dir_unsupported_deletes(self, store: FsspecStore) -> None:
         store.supports_deletes = False
