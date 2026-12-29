@@ -71,10 +71,11 @@ class _FailingMetadataStore(zarr.storage.MemoryStore):
         await super().set(key, value, byte_range)
 
 
-async def test_failed_update_keeps_concurrent_update() -> None:
+async def test_concurrent_updates_are_kept() -> None:
     """
-    When one attribute update fails in the store, an update that succeeded while the first was
-    in progress is kept, both on the array and in the metadata written by the next update.
+    Updates that run at the same time through one array object do not undo each other. When one of
+    them fails in the store, the other is kept, both on the array and in the metadata written by
+    later updates. When both succeed, both are stored.
     """
     store = _FailingMetadataStore()
     z = await zarr.api.asynchronous.create_array(store, shape=(1,), dtype="uint8")
@@ -92,10 +93,11 @@ async def test_failed_update_keeps_concurrent_update() -> None:
     await succeeding
     assert z.attrs["succeeded"] == 2
 
-    await z.update_attributes({"later": 3})
+    await asyncio.gather(z.update_attributes({"later": 3}), z.update_attributes({"last": 4}))
     reopened = await zarr.api.asynchronous.open_array(store=store, mode="r+")
     assert reopened.attrs["succeeded"] == 2
     assert reopened.attrs["later"] == 3
+    assert reopened.attrs["last"] == 4
 
 
 def test_update_empty_attributes() -> None:
