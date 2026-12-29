@@ -470,6 +470,15 @@ class _MaskWithoutNdim:
         ((4, 3), _EMPTY_MASK),
         ((0, 3), _EMPTY_MASK),
         ((2, 3, 4), np.zeros((0, 3), dtype=bool)),
+        # an empty mask beside slices in a selection tuple
+        ((4, 3), (_EMPTY_MASK, slice(None))),
+        ((4, 3), (slice(None), _EMPTY_MASK)),
+        ((0, 3), (_EMPTY_MASK, slice(None))),
+        ((4, 3, 2), (slice(1, 3), _EMPTY_MASK)),
+        ((4, 3, 2), (slice(None, None, 2), _EMPTY_MASK, slice(1, None))),
+        # a mask that matches its axis, beside slices, is not read as empty
+        ((4, 3), (_EVEN_ROWS, slice(None))),
+        ((4, 3), (np.zeros(4, dtype=bool), slice(1, None))),
         # an array-like mask that has no `ndim` attribute
         ((4, 3), _MaskWithoutNdim(np.eye(4, 3, dtype=bool))),
         ((4, 3), _MaskWithoutNdim(_EVEN_ROWS)),
@@ -503,12 +512,14 @@ def test_bool_index_matches_numpy(store: StorePath, shape: tuple[int, ...], sele
         ((4, 3), _EMPTY_MASK, (3,)),
         ((4, 3), _EMPTY_MASK, (1, 3)),
         ((4,), _EMPTY_MASK, (1,)),
+        ((4, 3), (_EMPTY_MASK, slice(None)), (3,)),
+        ((4, 3), (slice(None), _EMPTY_MASK), (4, 1)),
     ],
 )
 def test_bool_index_write_broadcasts_value_like_numpy(
     store: StorePath,
     shape: tuple[int, ...],
-    selection: npt.NDArray[np.bool_],
+    selection: Any,
     value_shape: tuple[int, ...],
 ) -> None:
     """A value written through a Boolean array index is broadcast to the selection, as in NumPy."""
@@ -625,12 +636,14 @@ def test_bool_index_write_uncastable_memoryview_raises(store: StorePath) -> None
         ((2, 3, 4), np.zeros((2, 3), dtype=bool), (0,)),
         ((4, 3), _EMPTY_MASK, (0, 7)),
         ((4, 3), _EMPTY_MASK, (0,)),
+        ((4, 3), (_EMPTY_MASK, slice(None)), (0, 7)),
+        ((4, 3), (slice(None), _EMPTY_MASK), (2,)),
     ],
 )
 def test_bool_index_write_wrong_value_shape_raises(
     store: StorePath,
     shape: tuple[int, ...],
-    selection: npt.NDArray[np.bool_],
+    selection: Any,
     value_shape: tuple[int, ...],
 ) -> None:
     """A value that NumPy would not broadcast to the selection is rejected, and nothing is written."""
@@ -643,6 +656,40 @@ def test_bool_index_write_wrong_value_shape_raises(
         with pytest.raises(ValueError, match="could not be broadcast"):
             z[selection] = wrong_value
         assert_array_equal(z[...], a)
+
+
+@pytest.mark.parametrize("fields", [(), ("x",), ("x", "y")])
+def test_bool_index_empty_mask_beside_slices_keeps_fields(
+    fields: tuple[str, ...],
+) -> None:
+    """Field names survive the rewrite of an empty Boolean array beside slices into an empty slice."""
+    selection = (_EMPTY_MASK, slice(1, None), *fields)
+    expanded, selected_shape = expand_bool_index(selection, (4, 3))
+    assert expanded == (slice(0, 0), slice(1, None), *fields)
+    assert selected_shape == (0, 2)
+
+
+@pytest.mark.parametrize(
+    ("shape", "selection"),
+    [
+        ((4, 3), (_EMPTY_MASK, 1)),
+        ((2, 3, 4), (0, slice(None), _EMPTY_MASK)),
+        ((2, 4), (np.array([True, True]), _EMPTY_MASK)),
+        ((1, 2), (_EMPTY_MASK, np.array([False, False]))),
+        ((4, 3), (_EMPTY_MASK, _EMPTY_MASK)),
+        ((4, 3), (_EMPTY_MASK, np.array([0, 2]))),
+        ((4, 3), (_EMPTY_MASK, [0, 2])),
+    ],
+)
+def test_bool_index_empty_mask_beside_non_slice_raises(
+    store: StorePath, shape: tuple[int, ...], selection: tuple[Any, ...]
+) -> None:
+    """An empty Boolean array that does not match its dimension is only read as selecting nothing beside slices."""
+    z = zarr_array_from_numpy_array(store, np.zeros(shape, dtype="i4"))
+    with pytest.raises(IndexError, match="Boolean array has the wrong length for dimension"):
+        z[selection]
+    with pytest.raises(IndexError, match="Boolean array has the wrong length for dimension"):
+        z[selection] = 1
 
 
 def test_fancy_indexing_fallback_on_get_setitem(store: StorePath) -> None:
