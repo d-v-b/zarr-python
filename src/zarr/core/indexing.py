@@ -1622,8 +1622,8 @@ def expand_bool_index(
     coordinate selection that broadcasts against the trailing axes.
 
     An empty 1-dimensional Boolean array in a tuple whose other items are all slices
-    selects nothing along its axis, so it becomes an empty slice. All other
-    selections are returned unchanged.
+    selects nothing along its axis, so it becomes an empty slice. If its axis has length
+    0, the other items may also be integers. All other selections are returned unchanged.
 
     Returns
     -------
@@ -1635,8 +1635,10 @@ def expand_bool_index(
     ------
     IndexError
         If the mask does not match the shape of the leading axes it covers (an axis
-        of an empty mask may have length 0 instead), or if a Boolean array with more
-        than one dimension appears inside a tuple.
+        of an empty mask may have length 0 instead), if a Boolean array with more
+        than one dimension appears inside a tuple, or if an empty Boolean array is on an
+        axis of length 0 beside anything but slices, or integers that leave the axes in
+        the order NumPy gives them.
     """
     if isinstance(selection, tuple):
         if not any(is_bool_array(item) for item in selection):
@@ -1654,7 +1656,7 @@ def expand_bool_index(
                     "supported as the whole index, as in `array[mask]`. Index with the mask "
                     "alone, or read the region first and index the result with NumPy."
                 )
-        return _expand_empty_bool_array_beside_slices(selection, pure_selection, fields, shape)
+        return _expand_empty_bool_array_in_tuple(selection, pure_selection, fields, shape)
     if not is_bool_array(pure_selection) or not 0 < len(pure_selection.shape) <= len(shape):
         return selection, None
 
@@ -1703,7 +1705,7 @@ def expand_bool_index(
     return cast("SelectionWithFields", expanded), selected_shape
 
 
-def _expand_empty_bool_array_beside_slices(
+def _expand_empty_bool_array_in_tuple(
     selection: SelectionWithFields,
     items: tuple[Any, ...],
     fields: Fields | None,
@@ -1712,21 +1714,42 @@ def _expand_empty_bool_array_beside_slices(
     empty_axes = [
         axis for axis, item in enumerate(items) if is_bool_array(item, 1) and item.shape[0] == 0
     ]
-    n_slices = sum(isinstance(item, slice) for item in items)
-    if len(empty_axes) != 1 or n_slices != len(items) - 1 or len(items) > len(shape):
+    if not empty_axes:
         return selection, None
 
-    slices = tuple(
-        slice(0, 0) if axis == empty_axes[0] else item for axis, item in enumerate(items)
-    )
+    mask_axis = empty_axes[0]
+    on_zero_length_axis = any(shape[axis] == 0 for axis in empty_axes if axis < len(shape))
+    others = [item for axis, item in enumerate(items) if axis != mask_axis]
+    slice_axes = [axis for axis, item in enumerate(items) if isinstance(item, slice)]
+    if on_zero_length_axis:
+        supported = all(isinstance(item, slice) or is_integer(item) for item in others)
+        # NumPy moves the axis selected by the mask to the front if a slice separates
+        # the mask from an integer
+        indexed_axes = [axis for axis in range(len(items)) if axis not in slice_axes]
+        separated = indexed_axes[-1] - indexed_axes[0] >= len(indexed_axes)
+        supported = supported and not (separated and slice_axes[0] < mask_axis)
+    else:
+        supported = len(slice_axes) == len(others)
+
+    if not supported or len(items) > len(shape):
+        if on_zero_length_axis:
+            # orthogonal selection accepts these, but selects something else than NumPy
+            raise IndexError(
+                "an empty Boolean array along a dimension of length 0 is only supported "
+                "beside slices, or beside integers if NumPy keeps the dimensions in order. "
+                "Use `array.oindex` to select along each dimension separately."
+            )
+        return selection, None
+
+    expanded = tuple(slice(0, 0) if axis == mask_axis else item for axis, item in enumerate(items))
     selected_shape = (
         tuple(
-            len(range(*dim_sel.indices(dim_len)))
-            for dim_sel, dim_len in zip(slices, shape, strict=False)
+            len(range(*item.indices(dim_len)))
+            for item, dim_len in zip(expanded, shape, strict=False)
+            if isinstance(item, slice)
         )
-        + shape[len(slices) :]
+        + shape[len(expanded) :]
     )
-    expanded: tuple[Any, ...] = slices
     if fields is not None:
         expanded += (fields,) if isinstance(fields, str) else tuple(fields)
     return cast("SelectionWithFields", expanded), selected_shape

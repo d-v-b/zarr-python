@@ -487,6 +487,8 @@ class _MaskWithoutNdim:
         # an empty mask matching a zero-length dimension beside an integer
         ((0, 3), (_EMPTY_MASK, 0)),
         ((4, 0), (0, _EMPTY_MASK)),
+        ((0, 3, 4), (_EMPTY_MASK, slice(None), 0)),
+        ((3, 2, 0), (slice(None), 0, _EMPTY_MASK)),
         # an array-like mask that has no `ndim` attribute
         ((4, 3), _MaskWithoutNdim(np.eye(4, 3, dtype=bool))),
         ((4, 3), _MaskWithoutNdim(_EVEN_ROWS)),
@@ -663,6 +665,9 @@ def test_bool_index_write_uncastable_memoryview_raises(store: StorePath) -> None
         ((4, 3), _EMPTY_MASK, (0,)),
         ((4, 3), (_EMPTY_MASK, slice(None)), (0, 7)),
         ((4, 3), (slice(None), _EMPTY_MASK), (2,)),
+        # an empty mask on a zero-length axis, beside an integer
+        ((0, 3), (_EMPTY_MASK, 0), (7,)),
+        ((4, 0), (0, _EMPTY_MASK), (7,)),
     ],
 )
 def test_bool_index_write_wrong_value_shape_raises(
@@ -745,6 +750,31 @@ def test_bool_index_empty_mask_beside_non_slice_raises(
         z[selection]
     with pytest.raises(IndexError, match="Boolean array has the wrong length for dimension"):
         z[selection] = 1
+
+
+@pytest.mark.parametrize(
+    ("shape", "selection"),
+    [
+        ((0, 0), (_EMPTY_MASK, _EMPTY_MASK)),
+        ((0, 3), (_EMPTY_MASK, np.array([0, 2]))),
+        ((0, 3), (_EMPTY_MASK, [0, 2])),
+        ((0, 3), (_EMPTY_MASK, np.array([True, False, True]))),
+        # NumPy puts the masked axis first here, and orthogonal selection puts it last
+        ((2, 3, 0), (0, slice(None), _EMPTY_MASK)),
+    ],
+)
+def test_bool_index_empty_mask_on_zero_length_dim_unlike_numpy_raises(
+    store: StorePath, shape: tuple[int, ...], selection: tuple[Any, ...]
+) -> None:
+    """Selections that NumPy reads differently raise from `z[...]` but work through `oindex`."""
+    z = zarr_array_from_numpy_array(
+        store, np.zeros(shape, dtype="i4"), chunk_shape=tuple(max(1, s // 2) for s in shape)
+    )
+    with pytest.raises(IndexError, match="Use `array.oindex`"):
+        z[selection]
+    with pytest.raises(IndexError, match="Use `array.oindex`"):
+        z[selection] = 1
+    assert z.oindex[selection].size == 0
 
 
 @pytest.mark.parametrize(
