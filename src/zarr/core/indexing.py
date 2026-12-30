@@ -1647,9 +1647,15 @@ def expand_bool_index(
         of an empty mask may have length 0 instead), or if a Boolean array with more
         than one dimension appears inside a tuple.
     """
+    if isinstance(selection, tuple):
+        if not any(is_bool_array(item) for item in selection):
+            return selection, None
+    elif not is_bool_array(selection):
+        return selection, None
+
     fields, pure_selection = pop_fields(selection)
-    if isinstance(pure_selection, tuple):
-        for position, item in enumerate(pure_selection):
+    if isinstance(pure_selection, tuple) and isinstance(selection, tuple):
+        for position, item in enumerate(selection):
             if is_bool_array(item) and len(item.shape) > 1:
                 raise IndexError(
                     f"got a {len(item.shape)}-dimensional Boolean array at position {position} "
@@ -1657,7 +1663,7 @@ def expand_bool_index(
                     "supported as the whole index, as in `array[mask]`. Index with the mask "
                     "alone, or read the region first and index the result with NumPy."
                 )
-        return _expand_empty_bool_array_beside_slices(selection, shape)
+        return _expand_empty_bool_array_beside_slices(selection, pure_selection, fields, shape)
     if not is_bool_array(pure_selection) or not 0 < len(pure_selection.shape) <= len(shape):
         return selection, None
 
@@ -1684,6 +1690,7 @@ def expand_bool_index(
         # coordinates; a non-empty one spells out trailing slices as an orthogonal selection.
         first: Any = slice(0, 0) if mask.size == 0 else mask
         expanded = (first,) + (slice(None),) * (len(shape) - 1)
+        n_selected = 0 if mask.size == 0 else int(np.count_nonzero(mask))
     else:
         # The trailing axes are read in full, so this materializes one coordinate
         # per selected element.
@@ -1696,19 +1703,21 @@ def expand_bool_index(
             for axis, dim_len in enumerate(shape[mask.ndim :])
         )
         expanded = leading + trailing
+        n_selected = int(leading[0].shape[0])
 
     if fields is not None:
         expanded += (fields,) if isinstance(fields, str) else tuple(fields)
-    selected_shape = (int(np.count_nonzero(mask)), *shape[mask.ndim :])
+    selected_shape = (n_selected, *shape[mask.ndim :])
     # fields mixed into a selection tuple are what `pop_fields` takes apart
     return cast("SelectionWithFields", expanded), selected_shape
 
 
 def _expand_empty_bool_array_beside_slices(
-    selection: SelectionWithFields, shape: tuple[int, ...]
+    selection: SelectionWithFields,
+    items: tuple[Any, ...],
+    fields: Fields | None,
+    shape: tuple[int, ...],
 ) -> tuple[SelectionWithFields, tuple[int, ...] | None]:
-    fields, pure_selection = pop_fields(selection)
-    items = ensure_tuple(pure_selection)
     empty_axes = [
         axis for axis, item in enumerate(items) if is_bool_array(item, 1) and item.shape[0] == 0
     ]
