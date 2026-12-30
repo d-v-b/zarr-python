@@ -504,6 +504,10 @@ def test_bool_index_matches_numpy(store: StorePath, shape: tuple[int, ...], sele
 @pytest.mark.parametrize(
     ("shape", "selection", "value_shape"),
     [
+        ((4,), _EVEN_ROWS, (1,)),
+        ((4, 3), np.eye(4, 3, dtype=bool), (1,)),
+        ((0,), _EMPTY_MASK, (1,)),
+        ((0, 3), np.zeros((0, 3), dtype=bool), (1,)),
         ((4, 3), _EVEN_ROWS, (3,)),
         ((4, 3), _EVEN_ROWS, (2, 1)),
         ((4, 3), _EVEN_ROWS, (1, 3)),
@@ -566,7 +570,13 @@ def test_bool_index_writes_field_like_numpy(
 
 
 @pytest.mark.parametrize(
-    "selection", [_EVEN_ROWS, np.eye(4, 3, dtype=bool)], ids=["orthogonal", "coordinate"]
+    "selection",
+    [
+        _EVEN_ROWS,
+        np.eye(4, 3, dtype=bool),
+        np.arange(24).reshape(4, 3, 2) % 3 == 0,
+    ],
+    ids=["orthogonal", "coordinate", "full-shape"],
 )
 def test_bool_index_writes_record_list_like_numpy(
     store: StorePath, selection: npt.NDArray[np.bool_]
@@ -652,6 +662,36 @@ def test_bool_index_write_wrong_value_shape_raises(
     value = np.ones(value_shape, dtype="i4")
     for wrong_value in (value, memoryview(value)):
         with pytest.raises(ValueError, match="could not be broadcast"):
+            a[selection] = wrong_value
+        with pytest.raises(ValueError, match="could not be broadcast"):
+            z[selection] = wrong_value
+        assert_array_equal(z[...], a)
+
+
+@pytest.mark.parametrize(
+    ("shape", "selection", "value_shape"),
+    [
+        ((4,), _EVEN_ROWS, (5,)),
+        ((4,), _EVEN_ROWS, (2, 1)),
+        ((4, 3), np.eye(4, 3, dtype=bool), (5,)),
+        ((4, 3), np.eye(4, 3, dtype=bool), (2, 3)),
+        ((4, 3), np.zeros((4, 3), dtype=bool), (5,)),
+        ((0,), _EMPTY_MASK, (5,)),
+        ((0, 3), np.zeros((0, 3), dtype=bool), (5,)),
+    ],
+)
+def test_bool_index_full_shape_write_wrong_value_shape_raises(
+    store: StorePath,
+    shape: tuple[int, ...],
+    selection: npt.NDArray[np.bool_],
+    value_shape: tuple[int, ...],
+) -> None:
+    """A full-shape mask rejects values that do not broadcast to its selected count."""
+    a = np.zeros(shape, dtype="i4")
+    z = zarr_array_from_numpy_array(store, a, chunk_shape=tuple(max(1, s // 2) for s in shape))
+    value = np.ones(value_shape, dtype="i4")
+    for wrong_value in (value, memoryview(value)):
+        with pytest.raises((ValueError, TypeError)):
             a[selection] = wrong_value
         with pytest.raises(ValueError, match="could not be broadcast"):
             z[selection] = wrong_value

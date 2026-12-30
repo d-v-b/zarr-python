@@ -1637,7 +1637,7 @@ def expand_bool_index(
     -------
     tuple
         The selection to use, and the shape it selects. The shape is `None` if the
-        selection is returned unchanged.
+        selection is not handled here and is returned unchanged.
 
     Raises
     ------
@@ -1657,14 +1657,18 @@ def expand_bool_index(
                     "alone, or read the region first and index the result with NumPy."
                 )
         return _expand_empty_bool_array_beside_slices(selection, shape)
-    if (
-        not is_bool_array(pure_selection)
-        or not 0 < len(pure_selection.shape) <= len(shape)
-        or pure_selection.shape == shape
-    ):
+    if not is_bool_array(pure_selection) or not 0 < len(pure_selection.shape) <= len(shape):
         return selection, None
 
     mask = np.asarray(pure_selection)
+    if mask.shape == shape:
+        expanded_full: SelectionWithFields
+        if isinstance(fields, str) or fields:
+            field_tuple = (fields,) if isinstance(fields, str) else tuple(fields)
+            expanded_full = cast("SelectionWithFields", (mask, *field_tuple))
+        else:
+            expanded_full = mask
+        return expanded_full, (int(np.count_nonzero(mask)),)
     for axis, (mask_len, dim_len) in enumerate(zip(mask.shape, shape, strict=False)):
         # as in NumPy, an empty mask may have length 0 along any axis it covers
         if mask_len not in (dim_len, 0):
