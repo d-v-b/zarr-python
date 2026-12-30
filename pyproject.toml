@@ -116,12 +116,12 @@ test = [
     "pytest-asyncio==1.5.0",
     "pytest-cov==7.1.0",
     "numpydoc==1.11.0",
-    "hypothesis==6.170.36",
+    "hypothesis==6.177.0",
     "pytest-reportlog==1.0.0",
-    "pytest-xdist==3.8.0",
+    "pytest-xdist==3.9.0",
     "pytest-benchmark==5.3.1",
     "pytest-codspeed==5.1.0",
-    "uv==0.13.13",
+    "uv==0.13.17",
 ]
 remote-tests = [
     {include-group = "test"},
@@ -145,7 +145,7 @@ docs = [
     "mkdocs-redirects==1.2.3",
     "markdown-exec[ansi]==1.14.1",
     "griffe-inherited-docstrings==1.1.4",
-    "ruff==0.17.6",
+    "ruff==0.17.7",
     # Changelog generation
     {include-group = "release"},
     # Optional dependencies to run examples
@@ -159,7 +159,7 @@ dev = [
     {include-group = "remote-tests"},
     {include-group = "docs"},
     "universal-pathlib",
-    "mypy==2.4.1",
+    "mypy==2.5.0",
 ]
 
 [tool.uv]
@@ -427,6 +427,9 @@ filterwarnings = [
     "error",
     "ignore:Unclosed client session <aiohttp.client.ClientSession.*:ResourceWarning",
     "ignore:Numcodecs codecs are not in the Zarr version 3 specification.*:UserWarning",
+    # CuPy imports numpy.typing.NBitBase, which emits this warning from NumPy 2.6. Zarr imports CuPy
+    # when pytest loads the zarr.testing plugin, so the warning stops the GPU tests before collection.
+    "ignore:`NBitBase` is deprecated:DeprecationWarning",
     # "(in|while)" and "(in|on|while)" below: an error in a finalizer is reported as
     # "Exception ignored in: ..." up to Python 3.13, and as "Exception ignored while ..." from 3.14.
     # Weakref callbacks, which s3fs uses, can also say "Exception ignored on calling ..." from 3.14.
