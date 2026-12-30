@@ -718,6 +718,31 @@ def test_bool_index_full_shape_write_wrong_value_shape_raises(
         assert_array_equal(z[...], a)
 
 
+@pytest.mark.parametrize(
+    "mask", [_EVEN_ROWS, np.eye(4, 3, dtype=bool), np.ones((4, 3, 2), dtype=bool)]
+)
+def test_bool_index_reads_fields_in_dtype_order(
+    store: StorePath, mask: npt.NDArray[np.bool_]
+) -> None:
+    """Several fields read through a mask in the order of the dtype match NumPy."""
+    a = np.zeros((4, 3, 2), dtype=[("x", "i4"), ("y", "f8")])
+    a["x"] = np.arange(24).reshape(a.shape)
+    a["y"] = a["x"] + 0.5
+    z = zarr_array_from_numpy_array(store, a, chunk_shape=(2, 2, 2))
+    assert_array_equal(z[mask, "x", "y"], a[["x", "y"]][mask])
+
+
+@pytest.mark.parametrize(
+    "mask", [_EVEN_ROWS, np.eye(4, 3, dtype=bool), np.ones((4, 3, 2), dtype=bool)]
+)
+def test_bool_index_reordered_fields_raises(store: StorePath, mask: npt.NDArray[np.bool_]) -> None:
+    """Fields in another order than in the dtype raise, because they would swap their data."""
+    a = np.zeros((4, 3, 2), dtype=[("x", "i4"), ("y", "f8")])
+    z = zarr_array_from_numpy_array(store, a, chunk_shape=(2, 2, 2))
+    with pytest.raises(IndexError, match="in the order of the data type"):
+        z[mask, "y", "x"]
+
+
 @pytest.mark.parametrize("fields", [(), ("x",), ("x", "y")])
 def test_bool_index_empty_mask_beside_slices_keeps_fields(
     fields: tuple[str, ...],

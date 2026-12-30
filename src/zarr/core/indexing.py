@@ -1580,6 +1580,17 @@ def check_fields(fields: Fields | None, dtype: np.dtype[Any]) -> np.dtype[Any]:
         return dtype
 
 
+def check_fields_in_dtype_order(fields: Fields | None, dtype: np.dtype[Any]) -> None:
+    # reads copy several fields by position, so another order would swap their data
+    if isinstance(fields, list | tuple) and len(fields) > 1:
+        in_order = [name for name in dtype.names or () if name in fields]
+        if list(fields) != in_order:
+            raise IndexError(
+                f"fields {list(fields)!r} must be given once each, in the order of the data "
+                f"type, when they are read through a Boolean array; found {dtype}"
+            )
+
+
 def check_no_multi_fields(fields: Fields | None) -> str | None:
     if isinstance(fields, list | tuple):
         if len(fields) > 1:
