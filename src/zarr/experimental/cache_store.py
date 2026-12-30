@@ -265,10 +265,7 @@ class CacheStore(WrapperStore[Store]):
         if result is None:
             # The key is gone from the source store, so nothing cached for it is valid:
             # drop the full value and every byte range, whichever one was requested.
-            await self._cache.delete(key)
-            async with self._state.lock:
-                self._remove_from_tracking(key)
-                self._invalidate_range_entries(key)
+            await self._invalidate_key(key)
         else:
             if byte_range is None:
                 await self._cache.set(key, result)
