@@ -2,7 +2,7 @@ import itertools
 import json
 import numbers
 import warnings
-from collections.abc import Generator
+from collections.abc import Generator, Sequence
 from typing import Any
 
 import numpy as np
@@ -306,9 +306,11 @@ def test_block_indexing(data: st.DataObject) -> None:
     # The block grid is worked out from the stored declaration, not by zarr's grid code.
     assert isinstance(zarray.metadata, ArrayV3Metadata)
     grid = zarray.metadata.chunk_grid
-    declared = (
-        grid.chunk_shapes if isinstance(grid, RectilinearChunkGridMetadata) else grid.chunk_shape
-    )
+    declared: Sequence[int | tuple[int, ...]]
+    if isinstance(grid, RectilinearChunkGridMetadata):
+        declared = [d if isinstance(d, int) else tuple(d.expand()) for d in grid.chunk_shapes]
+    else:
+        declared = grid.chunk_shape
     chunk_sizes = tuple(
         declared_chunk_data_sizes(d, n) for d, n in zip(declared, zarray.shape, strict=True)
     )
@@ -331,7 +333,7 @@ def test_block_indexing(data: st.DataObject) -> None:
     assert_array_equal(nparray, zarray[:])
 
 
-@given(store=stores, meta=array_metadata())  # type: ignore[misc]
+@given(store=stores, meta=array_metadata())
 @pytest.mark.filterwarnings("ignore::zarr.core.dtype.common.UnstableSpecificationWarning")
 async def test_roundtrip_array_metadata_from_store(
     store: Store, meta: ArrayV2Metadata | ArrayV3Metadata
@@ -405,9 +407,9 @@ def test_zdtype_json_roundtrip(zdtype: ZDType[Any, Any], zarr_format: int) -> No
     """
     event(f"dtype={type(zdtype).__name__}")
     event(f"struct_depth={_struct_depth(zdtype)}")
-    as_json = zdtype.to_json(zarr_format=zarr_format)  # type: ignore[arg-type]
+    as_json = zdtype.to_json(zarr_format=zarr_format)
     roundtripped = get_data_type_from_json(as_json, zarr_format=zarr_format)
-    assert roundtripped.to_json(zarr_format=zarr_format) == as_json  # type: ignore[arg-type]
+    assert roundtripped.to_json(zarr_format=zarr_format) == as_json
     if zarr_format == 2:
         assert roundtripped == zdtype
 
@@ -540,7 +542,7 @@ def serialized_float_is_valid(serialized: numbers.Real | str) -> bool:
     return serialized in ("NaN", "Infinity", "-Infinity")
 
 
-@given(meta=array_metadata())  # type: ignore[misc]
+@given(meta=array_metadata())
 @pytest.mark.filterwarnings("ignore::zarr.core.dtype.common.UnstableSpecificationWarning")
 def test_array_metadata_meets_spec(meta: ArrayV2Metadata | ArrayV3Metadata) -> None:
     """
@@ -616,9 +618,9 @@ def test_chunks_param_from_rectilinear_bare_int_roundtrip() -> None:
 
     with zarr.config.set({"array.rectilinear_chunks": True}):
         src = zarr.create_array(MemoryStore(), shape=(3, 3), chunks=([1, 2], 1), dtype="uint8")
-        grid = src.metadata.chunk_grid  # type: ignore[union-attr]
+        grid = src.metadata.chunk_grid
         assert isinstance(grid, RectilinearChunkGridMetadata)
-        assert grid.chunk_shapes == ((1, 2), 1)
+        assert grid == RectilinearChunkGridMetadata(chunk_shapes=((1, 2), 1))
         chunks = chunks_param_from_rectilinear(grid)
         # a list of lists, not tuples (`[1, 2] != (1, 2)`)
         assert chunks == [[1, 2], 1]
@@ -628,7 +630,7 @@ def test_chunks_param_from_rectilinear_bare_int_roundtrip() -> None:
             chunks=chunks,
             dtype="uint8",
         )
-        assert dst.metadata.chunk_grid == grid  # type: ignore[union-attr]
+        assert dst.metadata.chunk_grid == grid
 
 
 @given(data=st.data())
@@ -646,7 +648,7 @@ def test_rectilinear_chunk_grid_declarations(data: st.DataObject) -> None:
         "configuration": {"kind": "inline", "chunk_shapes": declaration},
     }
     meta = RectilinearChunkGridMetadata.from_dict(stored)
-    assert meta.chunk_shapes == chunk_shapes
+    assert meta == RectilinearChunkGridMetadata(chunk_shapes=chunk_shapes)
 
     serialized = json.loads(json.dumps(meta.to_dict()))
     assert serialized["name"] == "rectilinear"
