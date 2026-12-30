@@ -605,6 +605,13 @@ def test_bool_index_1d_mask_is_orthogonal() -> None:
     assert selected_shape == (2, 3)
 
 
+def test_bool_index_empty_1d_mask_uses_empty_slice() -> None:
+    """An empty 1-D mask rewrites to an empty slice without allocating trailing coordinates."""
+    expanded, selected_shape = expand_bool_index(_EMPTY_MASK, (4, 10**9))
+    assert expanded == (slice(0, 0), slice(None))
+    assert selected_shape == (0, 10**9)
+
+
 @pytest.mark.parametrize(
     ("shape", "selection"),
     [

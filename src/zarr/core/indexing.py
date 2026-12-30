@@ -1624,10 +1624,11 @@ def expand_bool_index(
 
     NumPy reads such an array `m` as `m.nonzero()`: coordinates along the leading
     `m.ndim` axes, with the remaining axes taken whole. A mask with the full shape of
-    the array stays a mask selection. A non-empty 1-dimensional mask over the first
-    of several axes becomes an orthogonal selection. Any other mask, including an
-    empty one (which NumPy reads as selecting nothing), becomes a coordinate
-    selection that broadcasts against the trailing axes.
+    the array stays a mask selection. A 1-dimensional mask over the first of several
+    axes becomes an orthogonal selection (or an empty slice when the mask itself is
+    empty, avoiding materializing trailing coordinates). Any other mask, including an
+    empty N-dimensional one (which NumPy reads as selecting nothing), becomes a
+    coordinate selection that broadcasts against the trailing axes.
 
     An empty 1-dimensional Boolean array in a tuple whose other items are all slices
     selects nothing along its axis, so it becomes an empty slice. All other
@@ -1678,9 +1679,11 @@ def expand_bool_index(
             )
 
     expanded: tuple[Any, ...]
-    if mask.ndim == 1 and mask.size > 0:
-        # spell out the trailing slices so the selection reads as orthogonal
-        expanded = (mask,) + (slice(None),) * (len(shape) - 1)
+    if mask.ndim == 1:
+        # An empty 1-D mask selects nothing along axis 0 without materializing trailing
+        # coordinates; a non-empty one spells out trailing slices as an orthogonal selection.
+        first: Any = slice(0, 0) if mask.size == 0 else mask
+        expanded = (first,) + (slice(None),) * (len(shape) - 1)
     else:
         # The trailing axes are read in full, so this materializes one coordinate
         # per selected element.
