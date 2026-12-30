@@ -1387,6 +1387,38 @@ async def test_mutators_keep_size_accounting(
             _assert_size_accounting(cached)
 
 
+@pytest.mark.parametrize(
+    ("cached_range", "missed_range"),
+    [
+        (RangeByteRequest(0, 3), None),
+        (None, RangeByteRequest(0, 3)),
+        (RangeByteRequest(0, 3), RangeByteRequest(3, 6)),
+    ],
+    ids=["range-then-full", "full-then-range", "range-then-other-range"],
+)
+async def test_missing_source_key_drops_every_cached_form(
+    cached_range: RangeByteRequest | None, missed_range: RangeByteRequest | None
+) -> None:
+    """
+    A read that finds a key missing in the source store drops everything cached for that key,
+    so a different request for the same key is not served from the cache afterwards.
+    """
+    source = MemoryStore()
+    cached = CacheStore(source, cache_store=MemoryStore(), max_size=1000)
+    proto = default_buffer_prototype()
+    await source.set("k", CPUBuffer.from_bytes(b"value-of-k"))
+    await source.set("other", CPUBuffer.from_bytes(b"other-value"))
+    assert await cached.get("k", proto, cached_range) is not None
+    assert await cached.get("other", proto) is not None
+
+    await source.delete("k")
+    assert await cached.get("k", proto, missed_range) is None
+
+    assert await cached.get("k", proto, cached_range) is None
+    _assert_size_accounting(cached)
+    assert cached.cache_info()["current_size"] == len(b"other-value")
+
+
 async def test_array_creation_keeps_size_accounting() -> None:
     """
     Creating arrays in a cached group writes the group's metadata with `set_if_not_exists`

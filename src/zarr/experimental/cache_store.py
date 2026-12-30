@@ -263,25 +263,18 @@ class CacheStore(WrapperStore[Store]):
     ) -> None:
         """Handle a cache miss by storing or cleaning up after a source-store fetch."""
         if result is None:
-            if byte_range is None:
-                await self._cache.delete(key)
-                async with self._state.lock:
-                    self._remove_from_tracking(key)
-            else:
-                entry_key: _CacheEntryKey = (key, byte_range)
-                async with self._state.lock:
-                    per_key = self._state.range_cache.get(key)
-                    if per_key is not None:
-                        per_key.pop(byte_range, None)
-                        if not per_key:
-                            del self._state.range_cache[key]
-                    self._remove_from_tracking(entry_key)
+            # The key is gone from the source store, so nothing cached for it is valid:
+            # drop the full value and every byte range, whichever one was requested.
+            await self._cache.delete(key)
+            async with self._state.lock:
+                self._remove_from_tracking(key)
+                self._invalidate_range_entries(key)
         else:
             if byte_range is None:
                 await self._cache.set(key, result)
                 await self._track_entry(key, result)
             else:
-                entry_key = (key, byte_range)
+                entry_key: _CacheEntryKey = (key, byte_range)
                 self._state.range_cache.setdefault(key, {})[byte_range] = result
                 tracked = await self._track_entry(entry_key, result)
                 if not tracked:
