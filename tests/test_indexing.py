@@ -479,6 +479,9 @@ class _MaskWithoutNdim:
         # a mask that matches its axis, beside slices, is not read as empty
         ((4, 3), (_EVEN_ROWS, slice(None))),
         ((4, 3), (np.zeros(4, dtype=bool), slice(1, None))),
+        # an empty mask matching a zero-length dimension beside an integer
+        ((0, 3), (_EMPTY_MASK, 0)),
+        ((4, 0), (0, _EMPTY_MASK)),
         # an array-like mask that has no `ndim` attribute
         ((4, 3), _MaskWithoutNdim(np.eye(4, 3, dtype=bool))),
         ((4, 3), _MaskWithoutNdim(_EVEN_ROWS)),
@@ -730,6 +733,30 @@ def test_bool_index_empty_mask_beside_non_slice_raises(
         z[selection]
     with pytest.raises(IndexError, match="Boolean array has the wrong length for dimension"):
         z[selection] = 1
+
+
+@pytest.mark.parametrize(
+    ("shape", "selection", "expected_shape"),
+    [
+        ((0, 3), (_EMPTY_MASK, slice(None)), (0, 3)),
+        ((0, 3), (_EMPTY_MASK, 0), (0,)),
+        ((4, 0), (slice(None), _EMPTY_MASK), (4, 0)),
+        ((0, 0), (_EMPTY_MASK, _EMPTY_MASK), (0, 0)),
+    ],
+)
+def test_oindex_empty_bool_array_on_zero_length_dim(
+    store: StorePath,
+    shape: tuple[int, ...],
+    selection: tuple[Any, ...],
+    expected_shape: tuple[int, ...],
+) -> None:
+    """Orthogonal Boolean indexing handles a zero-length dimension without crashing."""
+    z = zarr_array_from_numpy_array(
+        store, np.zeros(shape, dtype="i4"), chunk_shape=tuple(max(1, s // 2) for s in shape)
+    )
+    assert z.oindex[selection].shape == expected_shape
+    z.oindex[selection] = 1
+    assert z[...].shape == shape
 
 
 @pytest.mark.parametrize(

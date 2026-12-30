@@ -662,7 +662,7 @@ class BoolArrayDimIndexer:
                 dim_sel[dim_offset : dim_offset + chunk_len]
             )
         chunk_nitems_cumsum = np.cumsum(chunk_nitems)
-        nitems = chunk_nitems_cumsum[-1]
+        nitems = int(chunk_nitems_cumsum[-1]) if nchunks > 0 else 0
         dim_chunk_ixs = np.nonzero(chunk_nitems)[0]
 
         # store attributes
