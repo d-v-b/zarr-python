@@ -1,11 +1,13 @@
 import itertools
 import json
+import math
 import numbers
 import warnings
 from collections.abc import Generator, Sequence
 from typing import Any
 
 import numpy as np
+import numpy.typing as npt
 import pytest
 from numpy.lib.recfunctions import repack_fields
 from numpy.testing import assert_array_equal
@@ -290,6 +292,295 @@ def test_mask_indexing(data: st.DataObject) -> None:
     assert_array_equal(nparray, zarray[:])
 
     zarray.vindex[mask] = new_data
+    assert_array_equal(nparray, zarray[:])
+
+
+def distinct_elements(
+    shape: tuple[int, ...], dtype: np.dtype[Any], *, start: int = 0
+) -> npt.NDArray[Any]:
+    """Elements that differ as far as `dtype` allows, so that a misplaced one is noticed."""
+    counter = np.arange(start, start + math.prod(shape))
+    if dtype.kind == "b":
+        counter = counter % 3 % 2
+    return counter.astype(dtype).reshape(shape)
+
+
+@st.composite
+def boolean_index_arrays(draw: st.DrawFn) -> Any:
+    # The last two arms draw what simple_arrays rarely does: shards, uneven chunks, and
+    # several axes that are all longer than 1.
+    zarray = draw(
+        st.one_of(
+            simple_arrays(),
+            rectilinear_arrays(
+                shapes=npst.array_shapes(min_dims=2, max_dims=3, min_side=2, max_side=6)
+            ),
+            sharded_arrays(
+                shapes=npst.array_shapes(min_dims=2, max_dims=4, min_side=2, max_side=4)
+            ),
+        )
+    )
+    if draw(st.sampled_from([True, True, False]), label="distinct elements"):
+        zarray[:] = distinct_elements(zarray.shape, zarray.dtype)
+    return zarray
+
+
+@st.composite
+def shapes_with_a_zero(draw: st.DrawFn) -> tuple[int, ...]:
+    shape = list(draw(npst.array_shapes(min_dims=2, max_dims=4, min_side=1, max_side=4)))
+    shape[draw(st.integers(0, len(shape) - 1), label="zero-length axis")] = 0
+    return tuple(shape)
+
+
+def forward_slices(size: int) -> st.SearchStrategy[slice]:
+    # zarr does not support slices with a negative step
+    bounds = st.none() | st.integers(-size - 1, size + 1)
+    return st.builds(slice, bounds, bounds, st.none() | st.integers(1, size + 1))
+
+
+@st.composite
+def boolean_arrays(draw: st.DrawFn, shape: tuple[int, ...]) -> npt.NDArray[np.bool_]:
+    """Boolean arrays, most of which select something."""
+    mask = np.zeros(shape, dtype=np.bool_)
+    if mask.size > 0:
+        min_size = draw(st.sampled_from([1, 1, 1, 0]), label="minimum selected")
+        selected = draw(st.lists(st.integers(0, mask.size - 1), unique=True, min_size=min_size))
+        mask.flat[selected] = True
+    return mask
+
+
+@st.composite
+def whole_index_masks(draw: st.DrawFn, *, shape: tuple[int, ...]) -> npt.NDArray[np.bool_]:
+    """Boolean arrays over the leading axes of `shape`, or empty along some of them."""
+    mask_shape = list(shape[: draw(st.integers(1, len(shape)), label="mask ndim")])
+    if draw(st.sampled_from([False, False, False, True]), label="empty"):
+        for axis in draw(st.sets(st.integers(0, len(mask_shape) - 1), min_size=1)):
+            mask_shape[axis] = 0
+    return draw(boolean_arrays(tuple(mask_shape)))
+
+
+@st.composite
+def mismatched_masks(draw: st.DrawFn, *, shape: tuple[int, ...]) -> npt.NDArray[np.bool_]:
+    """Boolean arrays with a wrong length along one axis, and sometimes empty along others."""
+    mask_shape = list(shape[: draw(st.integers(1, len(shape)), label="mask ndim")])
+    wrong_axis = draw(st.integers(0, len(mask_shape) - 1), label="wrong axis")
+    for axis in draw(st.sets(st.integers(0, len(mask_shape) - 1)), label="empty axes"):
+        mask_shape[axis] = 0
+    # a length of 0 is not wrong on any axis
+    lengths = st.integers(1, shape[wrong_axis] + 2).filter(lambda n: n != shape[wrong_axis])
+    mask_shape[wrong_axis] = draw(lengths, label="wrong length")
+    return draw(boolean_arrays(tuple(mask_shape)))
+
+
+@st.composite
+def empty_masks_beside_slices(draw: st.DrawFn, *, shape: tuple[int, ...]) -> tuple[Any, ...]:
+    """Tuples of slices with an empty 1-dimensional Boolean array along one axis."""
+    n_items = draw(st.integers(1, len(shape)), label="number of items")
+    items: list[Any] = [draw(forward_slices(size)) for size in shape[:n_items]]
+    items[draw(st.integers(0, n_items - 1), label="empty axis")] = np.array([], dtype=np.bool_)
+    return tuple(items)
+
+
+@st.composite
+def values_for_selection(
+    draw: st.DrawFn, *, selected_shape: tuple[int, ...], dtype: np.dtype[Any]
+) -> npt.NDArray[Any]:
+    """Values to write to a selection, some of which do not broadcast to it."""
+    kinds = ["scalar", "exact", "broadcast", "broadcast", "broadcast", "extra axes", "any"]
+    kind = draw(st.sampled_from(kinds), label="value kind")
+    if kind == "scalar":
+        value_shape: tuple[int, ...] = ()
+    elif kind == "exact":
+        value_shape = selected_shape
+    elif kind == "broadcast":
+        sizes = list(selected_shape)
+        for axis in draw(st.sets(st.integers(0, len(sizes) - 1), min_size=1), label="length 1"):
+            sizes[axis] = 1
+        # leading axes can only be left out if they are broadcast
+        n_leading = next((axis for axis, size in enumerate(sizes) if size != 1), len(sizes))
+        value_shape = tuple(sizes[draw(st.integers(0, n_leading), label="dropped axes") :])
+    elif kind == "extra axes":
+        value_shape = (1, *selected_shape)
+    else:
+        value_shape = draw(npst.array_shapes(min_dims=1, max_dims=4, min_side=0, max_side=5))
+    if draw(st.sampled_from([True, True, False]), label="distinct values"):
+        return distinct_elements(value_shape, dtype, start=41)
+    return draw(numpy_arrays(shapes=st.just(value_shape), dtype=dtype))
+
+
+@settings(deadline=None)
+@pytest.mark.filterwarnings("ignore::zarr.core.dtype.common.UnstableSpecificationWarning")
+@given(data=st.data())
+def test_boolean_indexing_matches_numpy(data: st.DataObject) -> None:
+    """
+    `z[mask]`, and `z[...]` with an empty mask beside slices, do what NumPy does.
+
+    Every outcome is asserted: where NumPy raises zarr raises and stores nothing, and where
+    NumPy succeeds zarr succeeds with the same result. The only exception is a value with
+    more axes than the selection, which zarr always rejects. Values are NumPy arrays here;
+    lists, `memoryview` objects and fields have their own tests in `test_indexing.py`.
+    """
+    zarray = data.draw(boolean_index_arrays())
+    nparray = zarray[:]
+    masks = whole_index_masks(shape=nparray.shape)
+    selection = data.draw(
+        st.one_of(masks, masks, masks, empty_masks_beside_slices(shape=nparray.shape))
+    )
+    form = "beside slices" if isinstance(selection, tuple) else "whole index"
+
+    expected = nparray[selection]
+    actual = zarray[selection]
+    assert actual.shape == expected.shape
+    assert actual.dtype == expected.dtype
+    assert_array_equal(expected, actual)
+
+    value = data.draw(values_for_selection(selected_shape=expected.shape, dtype=nparray.dtype))
+    written = nparray.copy()
+    try:
+        written[selection] = value
+        accepted = value.ndim <= expected.ndim
+    except (ValueError, TypeError):
+        # NumPy raises TypeError when the mask has the array's shape and the value is not 1-d
+        accepted = False
+    event(
+        f"{form}: {'accepted' if accepted else 'rejected'} value, "
+        f"{'empty' if expected.size == 0 else 'non-empty'} selection"
+    )
+    event(
+        f"broadcast to a non-empty selection: "
+        f"{accepted and expected.size > 0 and 1 < value.size < expected.size}"
+    )
+    if accepted:
+        zarray[selection] = value
+        assert_array_equal(written, zarray[:])
+    else:
+        with pytest.raises(ValueError):  # noqa: PT011
+            zarray[selection] = value
+        assert_array_equal(nparray, zarray[:])
+
+
+@settings(deadline=None)
+@pytest.mark.filterwarnings("ignore::zarr.core.dtype.common.UnstableSpecificationWarning")
+@given(data=st.data())
+def test_boolean_indexing_mismatched_mask_raises(data: st.DataObject) -> None:
+    """A mask whose shape does not match the array raises `IndexError`, as in NumPy."""
+    zarray = data.draw(boolean_index_arrays())
+    nparray = zarray[:]
+    mask = data.draw(mismatched_masks(shape=nparray.shape))
+    event(f"mask with {'no' if mask.size == 0 else 'some'} elements")
+    value = np.zeros((), dtype=nparray.dtype)
+
+    with pytest.raises(IndexError):
+        nparray[mask]
+    with pytest.raises(IndexError):
+        zarray[mask]
+    with pytest.raises(IndexError):
+        zarray[mask] = value
+    assert_array_equal(nparray, zarray[:])
+
+
+@st.composite
+def boolean_arrays_in_tuples(draw: st.DrawFn, *, shape: tuple[int, ...]) -> tuple[Any, ...]:
+    """Tuples with at least one Boolean array, beside slices, integers and other arrays."""
+    # one array per axis is the only supported way to use several of them
+    only_arrays = draw(st.sampled_from([True, False, False]), label="only arrays")
+    n_items = len(shape) if only_arrays else draw(st.integers(1, len(shape)), label="items")
+    mask_axis = draw(st.integers(0, n_items - 1), label="mask axis")
+    items: list[Any] = []
+    for axis, size in enumerate(shape[:n_items]):
+        # mostly matching masks, because one mismatch is enough to make the selection invalid
+        mask_shapes: list[tuple[int, ...]] = [(size,)] * 9 + [(0,), (size + 1,)]
+        if n_items > 1:
+            # `(mask,)` is the whole index, for which more dimensions are supported
+            mask_shapes.append((size, 1))
+        choices: list[st.SearchStrategy[Any]] = [
+            st.sampled_from(mask_shapes).flatmap(boolean_arrays)
+        ]
+        if axis != mask_axis:
+            if size > 0:
+                # repeated indices are left out because the order of writes is unspecified
+                choices.append(
+                    st.lists(st.integers(0, size - 1), min_size=1, unique=True).map(np.array)
+                )
+            if not only_arrays:
+                choices += [forward_slices(size)] * 2
+                if size > 0:
+                    choices.append(st.integers(-size, size - 1))
+        items.append(draw(st.one_of(choices)))
+    return tuple(items)
+
+
+def orthogonal_result(a: npt.NDArray[Any], selection: tuple[Any, ...]) -> npt.NDArray[Any]:
+    """Index each axis of `a` on its own. Going from last to first keeps axis numbers valid."""
+    for axis, item in reversed(list(enumerate(selection))):
+        a = a[(slice(None),) * axis + (item,)]
+    return a
+
+
+@settings(deadline=None)
+@pytest.mark.filterwarnings("ignore::zarr.core.dtype.common.UnstableSpecificationWarning")
+@given(data=st.data())
+def test_boolean_array_in_tuple_is_orthogonal_or_raises(data: st.DataObject) -> None:
+    """
+    `z[...]` with a Boolean array in a tuple selects orthogonally or raises `IndexError`.
+
+    An empty Boolean array is stricter: it raises if NumPy reads the selection differently.
+
+    Which one it does is worked out here from the selection, so that neither a supported
+    selection that starts to fail nor an unsupported one that starts to succeed goes unnoticed.
+
+    Only values with exactly the selected shape are written. The orthogonal setter does not
+    check the shape of the value, so others can be truncated without an error.
+    """
+    # Zero-length axes have rules of their own, so they get their own arm.
+    zarray = data.draw(boolean_index_arrays() | simple_arrays(shapes=shapes_with_a_zero()))
+    nparray = zarray[:]
+    selection = data.draw(boolean_arrays_in_tuples(shape=nparray.shape))
+
+    masks = [
+        (item, size)
+        for item, size in zip(selection, nparray.shape, strict=False)
+        if isinstance(item, np.ndarray) and item.dtype == np.bool_
+    ]
+    n_arrays = sum(isinstance(item, np.ndarray) for item in selection)
+    lengths_match = all(mask.shape == (size,) for mask, size in masks)
+    # an empty mask beside slices selects nothing, whatever the length of its axis
+    empty_beside_slices = (
+        n_arrays == 1
+        and masks[0][0].shape == (0,)
+        and not any(isinstance(item, int) for item in selection)
+    )
+    only_arrays = n_arrays == len(selection) == nparray.ndim
+    supported = empty_beside_slices or (lengths_match and (n_arrays == 1 or only_arrays))
+    if supported and any(mask.shape == (0,) for mask, _ in masks):
+        # with an empty mask, only selections that NumPy reads the same way are supported
+        supported = (
+            n_arrays == 1
+            and nparray[selection].shape == orthogonal_result(nparray, selection).shape
+        )
+    event(
+        f"{'supported' if supported else 'unsupported'}, {min(n_arrays, 2)}{'+' * (n_arrays > 1)} "
+        f"arrays, masks {'match' if lengths_match else 'do not match'}"
+    )
+
+    if not supported:
+        with pytest.raises(IndexError):
+            zarray[selection]
+        with pytest.raises(IndexError):
+            zarray[selection] = np.zeros((), dtype=nparray.dtype)
+        assert_array_equal(nparray, zarray[:])
+        return
+
+    expected = orthogonal_result(nparray, selection)
+    actual = zarray[selection]
+    assert actual.shape == expected.shape
+    assert actual.dtype == expected.dtype
+    assert_array_equal(expected, actual)
+
+    new_data = distinct_elements(expected.shape, nparray.dtype, start=41)
+    positions = orthogonal_result(np.arange(nparray.size).reshape(nparray.shape), selection)
+    nparray.reshape(-1)[positions] = new_data
+    zarray[selection] = new_data
     assert_array_equal(nparray, zarray[:])
 
 
