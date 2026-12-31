@@ -11,7 +11,10 @@ from operator import getitem
 
 import pytest
 
+from tests.benchmarks.common import Layout
 from zarr import create_array
+from zarr.core.chunk_grids import ChunkGrid
+from zarr.core.indexing import BasicIndexer, BlockIndexer
 
 indexers = (
     (0,) * 3,
@@ -50,6 +53,30 @@ def test_slice_indexing(
 
     data[:] = 1
     benchmark(getitem, data, indexer)
+
+
+projection_layouts = (
+    Layout(shape=(100, 100, 100), chunks=(50, 50, 50), shards=None),  # 8 chunks
+    Layout(shape=(100_000,), chunks=(10,), shards=None),  # 10,000 chunks
+    Layout(shape=(100, 100, 100), chunks=(4, 4, 4), shards=None),  # 15,625 chunks
+)
+
+
+@pytest.mark.parametrize("indexer_cls", [BasicIndexer, BlockIndexer], ids=["basic", "block"])
+@pytest.mark.parametrize("layout", projection_layouts, ids=str)
+def test_chunk_projection_iteration(
+    indexer_cls: type[BasicIndexer | BlockIndexer],
+    layout: Layout,
+    benchmark: BenchmarkFixture,
+) -> None:
+    """Benchmark iterating the chunk projections of a full selection, with no I/O.
+
+    This is the per-chunk cost of turning a selection into chunk coordinates, chunk
+    and output selections, and completeness flags, which every read and write pays.
+    """
+    grid = ChunkGrid.from_sizes(layout.shape, layout.chunks)
+    indexer = indexer_cls((slice(None),) * len(layout.shape), layout.shape, grid)
+    benchmark(list, indexer)
 
 
 # Benchmark for Morton order optimization with power-of-2 shards
