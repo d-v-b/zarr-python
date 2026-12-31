@@ -22,9 +22,10 @@ missing `data_type` and a chunk length of 0 along a dimension that is not empty.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import math
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal, TypeAlias, TypedDict, cast
 
@@ -35,6 +36,7 @@ from zarr_metadata._common import (
 )
 from zarr_metadata._json import (
     JSON_DEPTH,
+    ValidationProblem,
     is_json_object,
     is_list_or_tuple,
     is_object,
@@ -49,15 +51,19 @@ from zarr_metadata.definition._definition import (
     resolve,
 )
 from zarr_metadata.model._group_v2 import (
+    ZarrV2ConsolidatedMetadata,
     ZarrV2ConsolidatedMetadataSafeParseResult,
+    ZarrV2NodeMetadata,
     ZarrV2NodeMetadataSafeParseResult,
     safe_parse_consolidated_metadata_v2,
     safe_parse_node_metadata_v2,
 )
 from zarr_metadata.model._group_v3 import (
+    ZarrV3NodeMetadata,
     ZarrV3NodeMetadataSafeParseResult,
     safe_parse_node_metadata_v3,
 )
+from zarr_metadata.model._shared import SafeParseResult
 from zarr_metadata.v2._context import ZarrV2Context
 from zarr_metadata.v2._definition import ZarrV2DataTypeDefinition
 from zarr_metadata.v2.array import ZARR_V2_ARRAY_METADATA_STORE_KEY
@@ -375,17 +381,34 @@ def _consolidated(
 
 
 @dataclass(frozen=True, slots=True)
-class ZarrV3RepairedNodeMetadataSafeParseResult:
-    """A v3 `zarr.json` document read after its known writer bugs were undone."""
+class ZarrV3RepairedNodeMetadataSafeParseResult(SafeParseResult["ZarrV3NodeMetadata"]):
+    """A v3 `zarr.json` document read after its known writer bugs were undone.
 
-    safe_parse_result: ZarrV3NodeMetadataSafeParseResult
-    """The reading of the repaired document, from `safe_parse_node_metadata_v3`.
-
-    Its problems are those of the repaired document. Its model is present when
-    there are no problems.
+    `problems` and `metadata` are those of `safe_parse_result`, the result of the
+    repaired document.
     """
-    repairs: tuple[Repair, ...]
+
+    problems: tuple[ValidationProblem, ...]
+    """Every problem of the repaired document."""
+    metadata: ZarrV3NodeMetadata | None = None
+    """The model of the repaired document when `problems` is empty, None otherwise."""
+    safe_parse_result: ZarrV3NodeMetadataSafeParseResult = dataclasses.field(kw_only=True)
+    """The result of the repaired document, from `safe_parse_node_metadata_v3`.
+
+    It holds what the result class of the document holds, such as the declarations.
+    """
+    repairs: tuple[Repair, ...] = dataclasses.field(kw_only=True)
     """The changes that produced the document that was read."""
+
+    def declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
+        """Yield every declaration that `safe_parse_result` yields.
+
+        Yields
+        ------
+        tuple of (Loc, ResolvedDeclaration)
+            The location of a declaration, and the declaration as the context read it.
+        """
+        return self.safe_parse_result.declarations()
 
 
 def safe_parse_repaired_node_metadata_v3(
@@ -417,8 +440,12 @@ def safe_parse_repaired_node_metadata_v3(
     """
     require_context(context, ZarrV3Context)
     repaired, repairs = repair_node_metadata_v3(value, context=context)
+    result = safe_parse_node_metadata_v3(repaired, context=context)
     return ZarrV3RepairedNodeMetadataSafeParseResult(
-        safe_parse_node_metadata_v3(repaired, context=context), repairs
+        problems=result.problems,
+        metadata=result.metadata,
+        safe_parse_result=result,
+        repairs=repairs,
     )
 
 
@@ -742,17 +769,34 @@ def _written_by_name(before: object, after: object, loc: Loc, found: list[Repair
 
 
 @dataclass(frozen=True, slots=True)
-class ZarrV2RepairedNodeMetadataSafeParseResult:
-    """The files of a v2 node read after their known writer bugs were undone."""
+class ZarrV2RepairedNodeMetadataSafeParseResult(SafeParseResult["ZarrV2NodeMetadata"]):
+    """The files of a v2 node read after their known writer bugs were undone.
 
-    safe_parse_result: ZarrV2NodeMetadataSafeParseResult
-    """The reading of the repaired files, from `safe_parse_node_metadata_v2`.
-
-    Its problems are those of the repaired files. Its model is present when there
-    are no problems.
+    `problems` and `metadata` are those of `safe_parse_result`, the result of the
+    repaired files.
     """
-    repairs: tuple[Repair, ...]
+
+    problems: tuple[ValidationProblem, ...]
+    """Every problem of the repaired files."""
+    metadata: ZarrV2NodeMetadata | None = None
+    """The model of the repaired files when `problems` is empty, None otherwise."""
+    safe_parse_result: ZarrV2NodeMetadataSafeParseResult = dataclasses.field(kw_only=True)
+    """The result of the repaired files, from `safe_parse_node_metadata_v2`.
+
+    It holds what the result class of the files holds, such as the declarations.
+    """
+    repairs: tuple[Repair, ...] = dataclasses.field(kw_only=True)
     """The changes that produced the files that were read."""
+
+    def declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
+        """Yield every declaration that `safe_parse_result` yields.
+
+        Yields
+        ------
+        tuple of (Loc, ResolvedDeclaration)
+            The location of a declaration, and the declaration as the context read it.
+        """
+        return self.safe_parse_result.declarations()
 
 
 def safe_parse_repaired_node_metadata_v2(
@@ -783,23 +827,46 @@ def safe_parse_repaired_node_metadata_v2(
     """
     require_context(context, ZarrV2Context)
     repaired, repairs = repair_node_metadata_v2(files, context=context)
+    result = safe_parse_node_metadata_v2(repaired, context=context)
     return ZarrV2RepairedNodeMetadataSafeParseResult(
-        safe_parse_node_metadata_v2(repaired, context=context), repairs
+        problems=result.problems,
+        metadata=result.metadata,
+        safe_parse_result=result,
+        repairs=repairs,
     )
 
 
 @dataclass(frozen=True, slots=True)
-class ZarrV2RepairedConsolidatedMetadataSafeParseResult:
-    """A v2 `.zmetadata` document read after its known writer bugs were undone."""
+class ZarrV2RepairedConsolidatedMetadataSafeParseResult(
+    SafeParseResult["ZarrV2ConsolidatedMetadata"]
+):
+    """A v2 `.zmetadata` document read after its known writer bugs were undone.
 
-    safe_parse_result: ZarrV2ConsolidatedMetadataSafeParseResult
-    """The reading of the repaired document, from `safe_parse_consolidated_metadata_v2`.
-
-    Its problems are those of the repaired document. Its model is present when
-    there are no problems.
+    `problems` and `metadata` are those of `safe_parse_result`, the result of the
+    repaired document.
     """
-    repairs: tuple[Repair, ...]
+
+    problems: tuple[ValidationProblem, ...]
+    """Every problem of the repaired document."""
+    metadata: ZarrV2ConsolidatedMetadata | None = None
+    """The model of the repaired document when `problems` is empty, None otherwise."""
+    safe_parse_result: ZarrV2ConsolidatedMetadataSafeParseResult = dataclasses.field(kw_only=True)
+    """The result of the repaired document, from `safe_parse_consolidated_metadata_v2`.
+
+    It holds what the result class of the document holds, such as the declarations.
+    """
+    repairs: tuple[Repair, ...] = dataclasses.field(kw_only=True)
     """The changes that produced the document that was read."""
+
+    def declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
+        """Yield every declaration that `safe_parse_result` yields.
+
+        Yields
+        ------
+        tuple of (Loc, ResolvedDeclaration)
+            The location of a declaration, and the declaration as the context read it.
+        """
+        return self.safe_parse_result.declarations()
 
 
 def safe_parse_repaired_consolidated_metadata_v2(
@@ -834,8 +901,12 @@ def safe_parse_repaired_consolidated_metadata_v2(
     """
     require_context(context, ZarrV2Context)
     repaired, repairs = repair_consolidated_metadata_v2(value, context=context)
+    result = safe_parse_consolidated_metadata_v2(repaired, context=context)
     return ZarrV2RepairedConsolidatedMetadataSafeParseResult(
-        safe_parse_consolidated_metadata_v2(repaired, context=context), repairs
+        problems=result.problems,
+        metadata=result.metadata,
+        safe_parse_result=result,
+        repairs=repairs,
     )
 
 

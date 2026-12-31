@@ -74,8 +74,11 @@ DIRECT: list[tuple[Parser, Any]] = [
     (safe_parse_consolidated_metadata_v2, CONSOLIDATED_V2),
     (safe_parse_node_metadata_v2, {".zarray": ARRAY_V2}),
     (safe_parse_node_metadata_v2, {".zgroup": GROUP_V2}),
+    (safe_parse_repaired_node_metadata_v3, ARRAY_V3),
+    (safe_parse_repaired_node_metadata_v2, {".zarray": ARRAY_V2}),
+    (safe_parse_repaired_consolidated_metadata_v2, CONSOLIDATED_V2),
 ]
-"""Each function that returns a result directly, with an input it accepts."""
+"""Each `safe_parse_*` function, with an input it accepts."""
 
 NOT_A_DOCUMENT = "not a document"
 
@@ -90,8 +93,11 @@ REJECTED: list[tuple[Parser, Any]] = [
     (safe_parse_consolidated_metadata_v2, NOT_A_DOCUMENT),
     (safe_parse_node_metadata_v2, {}),
     (safe_parse_node_metadata_v2, {".zarray": NOT_A_DOCUMENT}),
+    (safe_parse_repaired_node_metadata_v3, NOT_A_DOCUMENT),
+    (safe_parse_repaired_node_metadata_v2, {}),
+    (safe_parse_repaired_consolidated_metadata_v2, NOT_A_DOCUMENT),
 ]
-"""Each function that returns a result directly, with an input it rejects."""
+"""Each `safe_parse_*` function, with an input it rejects."""
 
 
 def _name(case: tuple[Parser, Any]) -> str:
@@ -202,10 +208,12 @@ def test_a_repaired_result_holds_the_result_of_the_repaired_input(
     | ZarrV2RepairedConsolidatedMetadataSafeParseResult,
     strict: SafeParseResult[object],
 ) -> None:
-    """Each `safe_parse_repaired_*` function returns the repairs and, as `safe_parse_result`, the `SafeParseResult` of the repaired input. For an input that needs no repair, that is the result of the strict function."""
+    """Each `safe_parse_repaired_*` function returns a `SafeParseResult` that also holds the repairs and, as `safe_parse_result`, the result of the repaired input. Its `problems`, `metadata` and declarations are those of that result. For an input that needs no repair, that is the result of the strict function."""
     assert repaired.repairs == ()
-    assert isinstance(repaired.safe_parse_result, SafeParseResult)
     assert repaired.safe_parse_result == strict
+    assert repaired.problems == strict.problems
+    assert repaired.metadata == strict.metadata
+    assert list(repaired.declarations()) == list(strict.declarations())
     assert not hasattr(repaired, "reading")
 
 
