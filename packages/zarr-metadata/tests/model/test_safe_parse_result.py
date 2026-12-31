@@ -207,3 +207,9 @@ def test_a_repaired_result_holds_the_result_of_the_repaired_input(
     assert isinstance(repaired.safe_parse_result, SafeParseResult)
     assert repaired.safe_parse_result == strict
     assert not hasattr(repaired, "reading")
+
+
+def test_error_the_base_class_cannot_be_built() -> None:
+    """`SafeParseResult` is abstract. Building it raises `TypeError`, because only the result class of a document knows its declarations."""
+    with pytest.raises(TypeError, match="abstract"):
+        SafeParseResult(problems=())  # pyright: ignore[reportAbstractUsage]

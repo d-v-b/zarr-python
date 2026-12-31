@@ -10,6 +10,7 @@ from __future__ import annotations
 import dataclasses
 import functools
 import json
+from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from itertools import repeat
 from typing import TYPE_CHECKING, Any, Generic, Protocol, TypeGuard, TypeVar, cast
@@ -612,13 +613,14 @@ ResultT_co = TypeVar("ResultT_co", covariant=True)
 
 
 @dataclass(frozen=True, slots=True)
-class SafeParseResult(Generic[ModelT_co]):
+class SafeParseResult(ABC, Generic[ModelT_co]):
     """What a `safe_parse_*` function returns instead of raising.
 
     It holds every problem found, and the model when there are no problems. Each
     `safe_parse_*` function returns a subclass named after its model, such as
     `ZarrV3ArrayMetadataSafeParseResult`. A subclass can hold more, such as the
-    declarations of the document. An instance is frozen.
+    declarations of the document. An instance is frozen. This class is abstract, and
+    only a subclass can be built.
     """
 
     problems: tuple[ValidationProblem, ...]
@@ -626,17 +628,15 @@ class SafeParseResult(Generic[ModelT_co]):
     metadata: ModelT_co | None = None
     """The model when `problems` is empty, None otherwise."""
 
+    @abstractmethod
     def declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
         """Yield every declaration in the input with its location.
-
-        Each subclass overrides this method.
 
         Yields
         ------
         tuple of (Loc, ResolvedDeclaration)
             The location of a declaration, and the declaration as the context read it.
         """
-        raise NotImplementedError
 
 
 class _HoldsSafeParseResult(Protocol[ResultT_co]):
