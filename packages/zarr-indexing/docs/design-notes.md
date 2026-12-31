@@ -54,11 +54,12 @@ about the deliberately matching semantics:
   component containing index-array edges as an index-array set
   ([source](https://github.com/google/tensorstore/blob/66b2ce5290fa2ec5c8019682391421062ce767a2/tensorstore/internal/grid_partition.h#L58-L67)).
 
-Four deliberate differences:
+Five deliberate differences:
 
 | | TensorStore | `zarr-indexing` |
 | --- | --- | --- |
 | Dialect | Coordinate indices are literal; negative coordinates do not wrap | The algebra keeps that dialect; each public boundary picks its own. [`LazyArray`](api/lazy_array.md) speaks positional NumPy, `IndexTransform` speaks literal. [`zarr_indexing.boundary`](api/boundary.md) is the translation |
+| Boolean masks | A mask is shorthand for its `numpy.nonzero` positions, read as literal coordinates, and its length is not checked: on the domain `[2, 6)`, `[False, False, True, True]` selects coordinates 2 and 3 | A mask must have the shape of the dimensions it covers and lines up with their cells, in `IndexTransform` as in `LazyArray`: the same mask selects coordinates 4 and 5 |
 | Scheduling | An internal C++ scheduler owns concurrency and chunk ordering | [`parts()`](api/lazy_array.md) exposes the partition structure so the caller's own scheduler — dask, a thread pool, a task queue — drives it |
 | Wire format | [Documented JSON schema](https://google.github.io/tensorstore/index_space.html#index-transform) | [ndsel](ndsel.md) is spec-first, with a vendored conformance corpus exercised by this implementation |
 | Backends | A driver ecosystem (zarr, N5, neuroglancer, GCS, …) built into the library | No drivers. The default reader needs `shape`, `dtype`, basic integer/slice indexing, and selected slabs convertible to NumPy system memory; other backends use explicit custom readers. A device reader owns transfer into the supplied system-memory output |

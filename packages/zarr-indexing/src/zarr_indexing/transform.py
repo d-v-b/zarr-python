@@ -38,7 +38,7 @@ import numpy as np
 from zarr_indexing._affine import checked_affine
 from zarr_indexing._labels import carried_labels, flattened_dimension
 from zarr_indexing._selector import as_scalar_index, require_index
-from zarr_indexing.boundary import validate_advanced_selection
+from zarr_indexing.boundary import masks_to_coordinates
 from zarr_indexing.domain import IndexDomain
 from zarr_indexing.errors import BoundsCheckError, VindexInvalidSelectionError
 from zarr_indexing.output_map import (
@@ -630,7 +630,9 @@ class IndexTransform:
         """Accessor for the orthogonal (outer-product) indexing dialect.
 
         `transform.oindex[sel]` applies each index array independently per
-        dimension and returns a new transform.
+        dimension and returns a new transform. Integers are literal domain
+        coordinates. Entry `i` of a boolean mask selects the `i`-th cell of its
+        dimension, whose coordinate is `inclusive_min + i`.
         """
         return _OIndexHelper(self)
 
@@ -639,7 +641,9 @@ class IndexTransform:
         """Accessor for the vectorized (coordinate/mask) indexing dialect.
 
         `transform.vindex[sel]` broadcasts all index arrays together, NumPy
-        fancy-indexing style, and returns a new transform.
+        fancy-indexing style, and returns a new transform. Integers are literal
+        domain coordinates. A boolean mask has the shape of the dimensions it
+        covers, and each entry selects the cell at the same position in them.
         """
         return _VIndexHelper(self)
 
@@ -1548,12 +1552,9 @@ class _OIndexHelper:
 
 
 def _normalize_oindex_selection(
-    selection: Any, ndim: int
+    selection: tuple[Any, ...], ndim: int
 ) -> tuple[np.ndarray[Any, np.dtype[np.intp]] | slice, ...]:
-    """Normalize an oindex selection: arrays, slices, booleans, integers."""
-    if not isinstance(selection, tuple):
-        selection = (selection,)
-
+    """Normalize `masks_to_coordinates` output: arrays, slices, integers."""
     # Expand ellipsis
     has_ellipsis = any(s is Ellipsis for s in selection)
     n_ellipsis = 1 if has_ellipsis else 0
@@ -1564,10 +1565,6 @@ def _normalize_oindex_selection(
         if sel is Ellipsis:
             num_missing = ndim - n_real
             result.extend([slice(None)] * num_missing)
-        elif isinstance(sel, np.ndarray) and sel.dtype == np.bool_:
-            # Boolean array -> integer indices
-            (indices,) = np.nonzero(sel)
-            result.append(indices.astype(np.intp))
         elif isinstance(sel, np.ndarray):
             result.append(checked_affine(0, 1, sel))
         elif isinstance(sel, slice):
@@ -1575,15 +1572,6 @@ def _normalize_oindex_selection(
         elif (scalar := as_scalar_index(sel)) is not None:
             # Convert integer scalars to 1-element arrays for orthogonal indexing
             result.append(np.array([scalar], dtype=np.intp))
-        elif isinstance(sel, (list, tuple)):
-            array = np.asarray(sel)
-            if array.dtype == np.bool_:
-                (indices,) = np.nonzero(array)
-                result.append(indices.astype(np.intp))
-            else:
-                # Advanced selection validation has already checked the element types.
-                integer_array = cast("npt.NDArray[np.integer[Any]]", array)
-                result.append(checked_affine(0, 1, integer_array))
         else:
             result.append(sel)
 
@@ -1604,10 +1592,10 @@ def _apply_oindex(transform: IndexTransform, selection: Any) -> IndexTransform:
     selection may land on any axis — including axes an existing array merely
     broadcasts along.
     """
-    validate_advanced_selection(selection, transform.domain, "orthogonal")
     if any(isinstance(m, ArrayMap) for m in transform.output):
         return _compose_selection(transform, selection, "orthogonal")
-    normalized = _normalize_oindex_selection(selection, transform.domain.ndim)
+    literal = masks_to_coordinates(selection, transform.domain, "orthogonal")
+    normalized = _normalize_oindex_selection(literal, transform.domain.ndim)
 
     new_inclusive_min: list[int] = []
     new_exclusive_max: list[int] = []
@@ -1719,22 +1707,6 @@ def _broadcast_insertion_point(array_dims: Sequence[int], slice_dims: Sequence[i
     return sum(1 for d in slice_dims if d < first)
 
 
-def _as_boolean_index_array(selection: Any) -> np.ndarray[Any, np.dtype[np.bool_]] | None:
-    """Return an array-like boolean index as an ndarray, else None."""
-    if not isinstance(selection, (np.ndarray, list, tuple)):
-        return None
-    array = np.asarray(selection)
-    if array.dtype != np.bool_:
-        return None
-    return array
-
-
-def _selection_axis_count(selection: Any) -> int:
-    """Return how many input axes one vectorized selection entry consumes."""
-    boolean_array = _as_boolean_index_array(selection)
-    return boolean_array.ndim if boolean_array is not None else 1
-
-
 def _apply_vindex(transform: IndexTransform, selection: Any) -> IndexTransform:
     """Apply vectorized indexing to an IndexTransform.
 
@@ -1746,43 +1718,30 @@ def _apply_vindex(transform: IndexTransform, selection: Any) -> IndexTransform:
     (`_compose_selection`) instead of being rewritten in place; see
     `_apply_oindex`.
     """
-    validate_advanced_selection(selection, transform.domain, "vectorized")
     if any(isinstance(m, ArrayMap) for m in transform.output):
         return _compose_selection(transform, selection, "vectorized")
-    if not isinstance(selection, tuple):
-        selection = (selection,)
+    literal = masks_to_coordinates(selection, transform.domain, "vectorized")
 
-    # Expand ellipsis and count consumed dimensions. Boolean masks consume one
-    # input axis per mask dimension, whether spelled as an ndarray or a list.
-    n_consumed = sum(_selection_axis_count(s) for s in selection if s is not Ellipsis)
+    # Expand ellipsis. Every other entry consumes one dimension, because masks
+    # are already coordinate arrays.
+    n_consumed = sum(1 for s in literal if s is not Ellipsis)
     ndim = transform.domain.ndim
 
     expanded: list[Any] = []
-    for sel in selection:
+    for sel in literal:
         if sel is Ellipsis:
             num_missing = ndim - n_consumed
             expanded.extend([slice(None)] * num_missing)
         else:
             expanded.append(sel)
-    # Count dimensions already consumed by expanded entries
-    n_expanded_dims = sum(_selection_axis_count(sel) for sel in expanded)
-    while n_expanded_dims < ndim:
+    while len(expanded) < ndim:
         expanded.append(slice(None))
-        n_expanded_dims += 1
 
-    # Convert booleans, lists, ints to integer arrays
+    # Convert ints to integer arrays
     processed: list[np.ndarray[Any, np.dtype[np.intp]] | slice] = []
     for sel in expanded:
-        boolean_array = _as_boolean_index_array(sel)
-        if boolean_array is not None:
-            indices_tuple = np.nonzero(boolean_array)
-            processed.extend(indices.astype(np.intp) for indices in indices_tuple)
-        elif isinstance(sel, np.ndarray):
+        if isinstance(sel, np.ndarray):
             processed.append(checked_affine(0, 1, sel))
-        elif isinstance(sel, (list, tuple)):
-            # Advanced selection validation has already checked the element types.
-            integer_array = cast("npt.NDArray[np.integer[Any]]", np.asarray(sel))
-            processed.append(checked_affine(0, 1, integer_array))
         elif (scalar := as_scalar_index(sel)) is not None:
             processed.append(np.array([scalar], dtype=np.intp))
         else:

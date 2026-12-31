@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from typing import cast
+import itertools
+from typing import Any, cast
 
 import numpy as np
 import pytest
@@ -796,11 +797,112 @@ def test_direct_advanced_index_rejects_float_arrays(mode: str) -> None:
         helper[np.array([1.9, 3.2])]
 
 
+# (name, transform, selection, selected cells); both accessors agree on each.
+MASK_CASES: list[tuple[str, IndexTransform, Any, list[tuple[int, ...]]]] = [
+    ("zero-origin", IndexTransform.from_shape((4,)), np.array([1, 0, 0, 1], bool), [(0,), (3,)]),
+    ("origin-2", IndexTransform.from_shape((6,))[2:], np.array([0, 0, 1, 1], bool), [(4,), (5,)]),
+    ("first-cell", IndexTransform.from_shape((6,))[2:], np.array([1, 0, 0, 0], bool), [(2,)]),
+    ("list", IndexTransform.from_shape((6,))[2:], [True, False, False, True], [(2,), (5,)]),
+    ("all-false", IndexTransform.from_shape((6,))[2:], np.zeros(4, bool), []),
+    (
+        "negative-origin",
+        IndexTransform.from_shape((4,)).translate_domain_to((-2,)),
+        np.array([1, 0, 0, 1], bool),
+        [(0,), (3,)],
+    ),
+    # Domain [1, 4) over storage cells 3, 5 and 7.
+    ("strided", IndexTransform.from_shape((10,))[3:9:2], np.array([1, 0, 1], bool), [(3,), (7,)]),
+    (
+        "mask-per-axis",
+        IndexTransform.from_shape((3, 4))[1:, 2:],
+        (np.array([0, 1], bool), np.array([1, 1], bool)),
+        [(2, 2), (2, 3)],
+    ),
+    (
+        "mask-after-ellipsis",
+        # The ellipsis covers two axes, so the mask's axis is not its position in the key.
+        IndexTransform.from_shape((2, 3, 6))[1:, 2:, 3:],
+        (..., np.array([0, 1, 1], bool)),
+        [(1, 2, 4), (1, 2, 5)],
+    ),
+    # The integer array holds a literal coordinate; only the mask is aligned.
+    (
+        "mask-and-coordinate",
+        IndexTransform.from_shape((3, 4))[1:, 2:],
+        (np.array([2]), np.array([0, 1], bool)),
+        [(2, 3)],
+    ),
+    # Axis 0 already carries an index array, so this takes the composition path.
+    (
+        "composed",
+        IndexTransform.from_shape((5, 6)).oindex[np.array([4, 0]), 2:],
+        (np.array([1]), np.array([0, 0, 1, 1], bool)),
+        [(0, 4), (0, 5)],
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("mode", "transform", "selection", "expected"),
+    [
+        pytest.param(mode, *case, id=f"{mode}-{name}")
+        for mode in ("oindex", "vindex")
+        for name, *case in MASK_CASES
+    ]
+    + [
+        # An orthogonal mask covers one axis, so only `vindex` takes this one.
+        pytest.param(
+            "vindex",
+            IndexTransform.from_shape((3, 4))[1:, 2:],
+            np.array([[0, 1], [1, 0]], bool),
+            [(1, 3), (2, 2)],
+            id="vindex-multidimensional",
+        ),
+        pytest.param(
+            "vindex",
+            IndexTransform.from_shape((2, 3, 6))[1:, 2:, 3:],
+            (np.array([[1]], bool), np.array([0, 1, 0], bool)),
+            [(1, 2, 4)],
+            id="vindex-multidimensional-then-mask",
+        ),
+    ],
+)
+def test_direct_advanced_index_aligns_mask_with_domain(
+    mode: str, transform: IndexTransform, selection: Any, expected: list[tuple[int, ...]]
+) -> None:
+    """Mask entry `i` selects coordinate `inclusive_min + i`, whatever the origin."""
+    result = getattr(transform, mode)[selection]
+    points = itertools.product(
+        *map(range, result.domain.inclusive_min, result.domain.exclusive_max)
+    )
+    assert [result.apply(point) for point in points] == expected
+
+
 @pytest.mark.parametrize("mode", ["oindex", "vindex"])
-def test_direct_advanced_index_rejects_wrong_length_boolean_mask(mode: str) -> None:
-    helper = getattr(IndexTransform.from_shape((5,)), mode)
-    with pytest.raises(IndexError, match="boolean index.*dimension 5"):
-        helper[np.array([True, False])]
+@pytest.mark.parametrize(
+    ("transform", "mask", "size"),
+    [
+        pytest.param(IndexTransform.from_shape((5,)), [True, False], 5, id="zero-origin"),
+        # TensorStore reads mask positions as coordinates, so there this length works.
+        pytest.param(
+            IndexTransform.from_shape((6,))[2:], [False] * 5 + [True], 4, id="nonzero-origin"
+        ),
+    ],
+)
+def test_direct_advanced_index_rejects_wrong_length_boolean_mask(
+    mode: str, transform: IndexTransform, mask: list[bool], size: int
+) -> None:
+    with pytest.raises(IndexError, match=f"boolean index.*dimension {size}"):
+        getattr(transform, mode)[np.array(mask)]
+
+
+@pytest.mark.parametrize("mode", ["oindex", "vindex"])
+def test_direct_advanced_index_rejects_mask_coordinate_overflow(mode: str) -> None:
+    """A masked coordinate that `np.intp` cannot hold raises instead of wrapping."""
+    intp_max = int(np.iinfo(np.intp).max)
+    transform = IndexTransform.identity(IndexDomain((intp_max,), (intp_max + 2,)))
+    with pytest.raises(OverflowError, match="outside np.intp range"):
+        getattr(transform, mode)[np.array([False, True])]
 
 
 class TestSelectionToTransform:
