@@ -295,7 +295,7 @@ A data type, a chunk grid and a chunk key encoding may not.**
   reader does not accept the member in `codecs`.
 - The package does not check that a reader can safely ignore the
   declaration. The writer of the document is responsible for that.
-- `read_openable_node_metadata_v3` checks the document it is given. It
+- `safe_parse_openable_node_metadata_v3` checks the document it is given. It
   reports an unclaimed declaration at or inside a codec or storage
   transformer with `must_understand: false`. The caller has to supply a
   definition for it or leave the optional declaration out. To check a

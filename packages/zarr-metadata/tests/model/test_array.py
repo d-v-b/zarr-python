@@ -40,11 +40,11 @@ from zarr_metadata.definition._definition import declarations_of
 from zarr_metadata.model import (
     UNSET,
     ZarrV2ArrayMetadata,
-    ZarrV2ArrayMetadataReading,
+    ZarrV2ArrayMetadataSafeParseResult,
     ZarrV2ArrayMetadataUpdate,
     ZarrV2GroupMetadata,
     ZarrV3ArrayMetadata,
-    ZarrV3ArrayMetadataReading,
+    ZarrV3ArrayMetadataSafeParseResult,
     ZarrV3ArrayMetadataUpdate,
     ZarrV3ConsolidatedMetadata,
     ZarrV3GroupMetadata,
@@ -54,11 +54,11 @@ from zarr_metadata.model import (
     default_group_metadata_v3,
     is_node_name_v3,
     is_node_path_v3,
-    read_array_metadata_v2,
-    read_array_metadata_v3,
-    read_consolidated_metadata_v2,
-    read_group_metadata_v2,
-    read_group_metadata_v3,
+    safe_parse_array_metadata_v2,
+    safe_parse_array_metadata_v3,
+    safe_parse_consolidated_metadata_v2,
+    safe_parse_group_metadata_v2,
+    safe_parse_group_metadata_v3,
 )
 from zarr_metadata.problems import MetadataValidationError, ValidationProblem
 from zarr_metadata.v2.definition import CORE_V2_CONTEXT, ZarrV2Context
@@ -164,8 +164,8 @@ def test_validation_diagnostics_exported_from_package() -> None:
         assert name in zarr_metadata.problems.__all__
         assert name not in zarr_metadata.model.__all__
     for name in (
-        "read_array_metadata_v3",
-        "read_array_metadata_v2",
+        "safe_parse_array_metadata_v3",
+        "safe_parse_array_metadata_v2",
     ):
         assert name in zarr_metadata.model.__all__
         assert hasattr(zarr_metadata.model, name)
@@ -363,7 +363,7 @@ def test_v3_create_default_is_valid_empty_array() -> None:
     assert m.attributes == {}
     assert m.extra_fields == {}
     # the default document is structurally valid and round-trips
-    assert read_array_metadata_v3(m.to_json()).problems == ()
+    assert safe_parse_array_metadata_v3(m.to_json()).problems == ()
     assert ZarrV3ArrayMetadata.from_json(m.to_json()) == m
 
 
@@ -375,10 +375,10 @@ def _grid(*chunk_shape: int) -> dict[str, Any]:
 
 
 _BUILD_AND_READ: dict[object, tuple[Callable[..., Any], Callable[..., Any]]] = {
-    ZarrV3ArrayMetadata: (default_array_metadata_v3, read_array_metadata_v3),
-    ZarrV3GroupMetadata: (default_group_metadata_v3, read_group_metadata_v3),
-    ZarrV2ArrayMetadata: (default_array_metadata_v2, read_array_metadata_v2),
-    ZarrV2GroupMetadata: (default_group_metadata_v2, read_group_metadata_v2),
+    ZarrV3ArrayMetadata: (default_array_metadata_v3, safe_parse_array_metadata_v3),
+    ZarrV3GroupMetadata: (default_group_metadata_v3, safe_parse_group_metadata_v3),
+    ZarrV2ArrayMetadata: (default_array_metadata_v2, safe_parse_array_metadata_v2),
+    ZarrV2GroupMetadata: (default_group_metadata_v2, safe_parse_group_metadata_v2),
 }
 
 
@@ -813,7 +813,7 @@ def test_v2_create_default_is_valid_empty_array() -> None:
     assert m.filters is None
     assert m.attributes == {}
     assert "attributes" not in m.to_json()
-    assert read_array_metadata_v2(m.to_json()).problems == ()
+    assert safe_parse_array_metadata_v2(m.to_json()).problems == ()
     assert ZarrV2ArrayMetadata.from_json(m.to_json()) == m
 
 
@@ -1520,7 +1520,7 @@ def test_error_required_extension_points_reject_must_understand_false(field: str
     for declaration in ({"name": "optional"}, named):
         doc[field] = {**declaration, "must_understand": False}
         assert [
-            (problem.loc, problem.kind) for problem in read_array_metadata_v3(doc).problems
+            (problem.loc, problem.kind) for problem in safe_parse_array_metadata_v3(doc).problems
         ] == [((field, "must_understand"), "invalid_value")]
 
 
@@ -1528,9 +1528,9 @@ def test_v3_codecs_cannot_be_empty() -> None:
     """The core document requires at least one array-to-bytes codec."""
     doc: dict[str, object] = dict(ZarrV3ArrayMetadata.create_default().to_json())
     doc["codecs"] = ()
-    assert [(problem.loc, problem.kind) for problem in read_array_metadata_v3(doc).problems] == [
-        (("codecs",), "invalid_value")
-    ]
+    assert [
+        (problem.loc, problem.kind) for problem in safe_parse_array_metadata_v3(doc).problems
+    ] == [(("codecs",), "invalid_value")]
 
 
 def test_v2_roundtrip_with_compressor_and_filters() -> None:
@@ -1875,11 +1875,11 @@ V2_DOC_CASES: list[Expect[Callable[[], object], frozenset[tuple[str | int, ...]]
 
 ALL_DOC_CASES = [
     *(
-        pytest.param(read_array_metadata_v3, ZarrV3ArrayMetadata, c, id=f"v3-{c.id}")
+        pytest.param(safe_parse_array_metadata_v3, ZarrV3ArrayMetadata, c, id=f"v3-{c.id}")
         for c in V3_DOC_CASES
     ),
     *(
-        pytest.param(read_array_metadata_v2, ZarrV2ArrayMetadata, c, id=f"v2-{c.id}")
+        pytest.param(safe_parse_array_metadata_v2, ZarrV2ArrayMetadata, c, id=f"v2-{c.id}")
         for c in V2_DOC_CASES
     ),
 ]
@@ -1887,7 +1887,9 @@ ALL_DOC_CASES = [
 
 @pytest.mark.parametrize(("read", "model", "case"), ALL_DOC_CASES)
 def test_array_metadata_reader_and_model_agree(
-    read: Callable[[object], ZarrV2ArrayMetadataReading | ZarrV3ArrayMetadataReading],
+    read: Callable[
+        [object], ZarrV2ArrayMetadataSafeParseResult | ZarrV3ArrayMetadataSafeParseResult
+    ],
     model: type[ZarrV2ArrayMetadata | ZarrV3ArrayMetadata],
     case: Expect[Callable[[], object], frozenset[tuple[str | int, ...]]],
 ) -> None:
@@ -2050,7 +2052,7 @@ def test_prefix_prepends_loc_head() -> None:
 def test_v2_dtype_must_be_string_or_records() -> None:
     """A non-string, non-records v2 dtype is rejected with an invalid_type problem."""
     doc = dict(ZarrV2ArrayMetadata.create_default().to_json()) | {"dtype": 42}
-    problems = read_array_metadata_v2(doc).problems
+    problems = safe_parse_array_metadata_v2(doc).problems
     assert [(p.loc, p.kind) for p in problems] == [(("dtype",), "invalid_type")]
 
 
@@ -2058,32 +2060,32 @@ def test_v2_dtype_must_be_string_or_records() -> None:
     ("read", "document", "loc"),
     [
         (
-            read_array_metadata_v3,
+            safe_parse_array_metadata_v3,
             {**ZarrV3ArrayMetadata.create_default().to_json(), "codecs": b""},
             ("codecs",),
         ),
         (
-            read_array_metadata_v3,
+            safe_parse_array_metadata_v3,
             {**ZarrV3ArrayMetadata.create_default().to_json(), "storage_transformers": bytearray()},
             ("storage_transformers",),
         ),
         (
-            read_array_metadata_v3,
+            safe_parse_array_metadata_v3,
             {**ZarrV3ArrayMetadata.create_default(shape=()).to_json(), "dimension_names": b""},
             ("dimension_names",),
         ),
         (
-            read_array_metadata_v2,
+            safe_parse_array_metadata_v2,
             {**ZarrV2ArrayMetadata.create_default().to_json(), "dtype": b""},
             ("dtype",),
         ),
         (
-            read_array_metadata_v2,
+            safe_parse_array_metadata_v2,
             {**ZarrV2ArrayMetadata.create_default().to_json(), "dtype": (("f0", b""),)},
             ("dtype", 0, 1),
         ),
         (
-            read_array_metadata_v2,
+            safe_parse_array_metadata_v2,
             {**ZarrV2ArrayMetadata.create_default().to_json(), "filters": b""},
             ("filters",),
         ),
@@ -2091,7 +2093,9 @@ def test_v2_dtype_must_be_string_or_records() -> None:
     ids=["codecs", "storage-transformers", "dimension-names", "dtype", "dtype-record", "filters"],
 )
 def test_error_bytes_are_not_an_array(
-    read: Callable[[object], ZarrV2ArrayMetadataReading | ZarrV3ArrayMetadataReading],
+    read: Callable[
+        [object], ZarrV2ArrayMetadataSafeParseResult | ZarrV3ArrayMetadataSafeParseResult
+    ],
     document: dict[str, object],
     loc: tuple[str | int, ...],
 ) -> None:
@@ -2107,34 +2111,34 @@ def test_v2_structured_dtype_records_accepted() -> None:
         "dtype": dtype,
         "fill_value": None,
     }
-    assert read_array_metadata_v2(doc).problems == ()
+    assert safe_parse_array_metadata_v2(doc).problems == ()
 
 
 def test_v2_structured_dtype_malformed_record_rejected() -> None:
     """A field record with the wrong arity is rejected, at the record."""
     doc = dict(ZarrV2ArrayMetadata.create_default().to_json()) | {"dtype": (("a",),)}
-    problems = read_array_metadata_v2(doc).problems
+    problems = safe_parse_array_metadata_v2(doc).problems
     assert [p.loc for p in problems] == [("dtype", 0)]
 
 
 def test_v2_order_literal_enforced() -> None:
     """An order other than 'C' or 'F' is rejected with an invalid_value problem."""
     doc = dict(ZarrV2ArrayMetadata.create_default().to_json()) | {"order": "Q"}
-    problems = read_array_metadata_v2(doc).problems
+    problems = safe_parse_array_metadata_v2(doc).problems
     assert [(p.loc, p.kind) for p in problems] == [(("order",), "invalid_value")]
 
 
 def test_v2_compressor_must_be_codec_or_none() -> None:
     """A compressor that is not null or a codec config mapping is rejected."""
     doc = dict(ZarrV2ArrayMetadata.create_default().to_json()) | {"compressor": "zlib"}
-    problems = read_array_metadata_v2(doc).problems
+    problems = safe_parse_array_metadata_v2(doc).problems
     assert [(p.loc, p.kind) for p in problems] == [(("compressor",), "invalid_type")]
 
 
 def test_v2_compressor_requires_string_id() -> None:
     """A compressor mapping without a string id is rejected, at the id."""
     doc = dict(ZarrV2ArrayMetadata.create_default().to_json()) | {"compressor": {"level": 3}}
-    problems = read_array_metadata_v2(doc).problems
+    problems = safe_parse_array_metadata_v2(doc).problems
     assert [p.loc for p in problems] == [("compressor", "id")]
 
 
@@ -2142,7 +2146,7 @@ def test_v2_filters_must_be_codec_sequence_or_none() -> None:
     """Filters that are not null or a sequence of codec configs are rejected. An item that is not a codec is reported at the item, and anything else at the field."""
     for bad, at in ((7, ("filters",)), ((5,), ("filters", 0)), ("gzip", ("filters",))):
         doc = dict(ZarrV2ArrayMetadata.create_default().to_json()) | {"filters": bad}
-        problems = read_array_metadata_v2(doc).problems
+        problems = safe_parse_array_metadata_v2(doc).problems
         assert [(p.loc, p.kind) for p in problems] == [(at, "invalid_type")], bad
 
 
@@ -2151,7 +2155,7 @@ def test_v2_shape_and_chunks_must_have_equal_rank() -> None:
     doc = dict(ZarrV2ArrayMetadata.create_default(shape=(2, 3)).to_json())
     doc["chunks"] = (1,)
 
-    assert [(p.loc, p.kind) for p in read_array_metadata_v2(doc).problems] == [
+    assert [(p.loc, p.kind) for p in safe_parse_array_metadata_v2(doc).problems] == [
         (("chunks",), "invalid_value")
     ]
     with pytest.raises(MetadataValidationError, match="same number of dimensions"):
@@ -2164,7 +2168,7 @@ def test_v3_dimension_names_must_name_each_dimension() -> None:
         **ZarrV3ArrayMetadata.create_default(shape=(2, 3)).to_json(),
         "dimension_names": ("x",),
     }
-    (problem,) = read_array_metadata_v3(doc).problems
+    (problem,) = safe_parse_array_metadata_v3(doc).problems
     assert (problem.loc, problem.kind) == (("dimension_names",), "invalid_value")
     assert problem.message == "expected one name per dimension of shape"
 
@@ -2177,28 +2181,28 @@ def test_v2_filters_may_be_empty() -> None:
     doc = dict(ZarrV2ArrayMetadata.create_default().to_json())
     doc["filters"] = ()
 
-    assert read_array_metadata_v2(doc).problems == ()
+    assert safe_parse_array_metadata_v2(doc).problems == ()
     assert ZarrV2ArrayMetadata.from_key_value({".zarray": json.dumps(doc).encode()}).filters == ()
 
 
 def test_v2_dimension_separator_literal_enforced() -> None:
     """A dimension_separator other than '.' or '/' is rejected."""
     doc = dict(ZarrV2ArrayMetadata.create_default().to_json()) | {"dimension_separator": "-"}
-    problems = read_array_metadata_v2(doc).problems
+    problems = safe_parse_array_metadata_v2(doc).problems
     assert [(p.loc, p.kind) for p in problems] == [(("dimension_separator",), "invalid_value")]
 
 
 def test_v2_zarr_format_literal_enforced() -> None:
     """A v2 document claiming zarr_format 3 is rejected with an invalid_value problem."""
     doc = dict(ZarrV2ArrayMetadata.create_default().to_json()) | {"zarr_format": 3}
-    problems = read_array_metadata_v2(doc).problems
+    problems = safe_parse_array_metadata_v2(doc).problems
     assert [(p.loc, p.kind) for p in problems] == [(("zarr_format",), "invalid_value")]
 
 
 def test_v3_zarr_format_literal_enforced() -> None:
     """A v3 document claiming zarr_format 2 is rejected with an invalid_value problem."""
     doc = dict(ZarrV3ArrayMetadata.create_default().to_json()) | {"zarr_format": 2}
-    problems = read_array_metadata_v3(doc).problems
+    problems = safe_parse_array_metadata_v3(doc).problems
     assert [(p.loc, p.kind) for p in problems] == [(("zarr_format",), "invalid_value")]
 
 
@@ -2207,19 +2211,21 @@ def test_v3_zarr_format_literal_enforced() -> None:
     [
         pytest.param(
             dict(ZarrV2ArrayMetadata.create_default().to_json()) | {"zarr_format": 2.0},
-            read_array_metadata_v2,
+            safe_parse_array_metadata_v2,
             id="v2",
         ),
         pytest.param(
             dict(ZarrV3ArrayMetadata.create_default().to_json()) | {"zarr_format": 3.0},
-            read_array_metadata_v3,
+            safe_parse_array_metadata_v3,
             id="v3",
         ),
     ],
 )
 def test_array_zarr_format_rejects_float(
     document: object,
-    read: Callable[[object], ZarrV2ArrayMetadataReading | ZarrV3ArrayMetadataReading],
+    read: Callable[
+        [object], ZarrV2ArrayMetadataSafeParseResult | ZarrV3ArrayMetadataSafeParseResult
+    ],
 ) -> None:
     """Integer-valued floats do not satisfy integer format literals. The float is the wrong type, as `4.0` is in `shape` and `1.0` in a codec's integer literal."""
     problems = read(document).problems
@@ -2233,7 +2239,7 @@ def test_array_v2_keeps_an_unknown_document_member() -> None:
     """
     doc = dict(ZarrV2ArrayMetadata.create_default().to_json()) | {"unexpected": 1}
 
-    assert read_array_metadata_v2(doc).problems == ()
+    assert safe_parse_array_metadata_v2(doc).problems == ()
     model = ZarrV2ArrayMetadata.from_json(doc)
     assert model.to_json()["unexpected"] == 1
     assert model.extra_fields == {"unexpected": 1}
@@ -2252,7 +2258,7 @@ def test_error_array_v2_unknown_member_that_is_not_json(member: object, kind: st
     """Ignored does not mean unchecked: an unknown member must be a JSON value, as in v3."""
     doc = dict(ZarrV2ArrayMetadata.create_default().to_json()) | {"unexpected": member}
 
-    assert [(p.loc, p.kind) for p in read_array_metadata_v2(doc).problems] == [
+    assert [(p.loc, p.kind) for p in safe_parse_array_metadata_v2(doc).problems] == [
         (("unexpected",), kind)
     ]
 
@@ -2262,10 +2268,10 @@ def test_an_unknown_member_may_hold_a_non_finite_number_in_either_format() -> No
     v2 = dict(ZarrV2ArrayMetadata.create_default().to_json()) | {"unexpected": math.nan}
     v3 = dict(ZarrV3ArrayMetadata.create_default().to_json()) | {"unexpected": math.nan}
     zmetadata = {"zarr_consolidated_format": 1, "metadata": {"a/.zarray": v2}}
-    assert read_array_metadata_v2(v2).problems == ()
-    assert read_array_metadata_v3(v3).problems == ()
-    assert read_consolidated_metadata_v2(zmetadata).problems == ()
-    model = read_array_metadata_v2(v2).metadata
+    assert safe_parse_array_metadata_v2(v2).problems == ()
+    assert safe_parse_array_metadata_v3(v3).problems == ()
+    assert safe_parse_consolidated_metadata_v2(zmetadata).problems == ()
+    model = safe_parse_array_metadata_v2(v2).metadata
     assert model is not None
     assert math.isnan(cast("float", model.extra_fields["unexpected"]))
 
@@ -2275,7 +2281,9 @@ def test_error_array_v2_key_that_is_not_a_string(key: object) -> None:
     """A document's keys must be strings. Previously, the v2 parser returned a document like this one."""
     doc: dict[object, object] = {**ZarrV2ArrayMetadata.create_default().to_json(), key: "x"}
 
-    assert [(p.loc, p.kind) for p in read_array_metadata_v2(doc).problems] == [((), "invalid_type")]
+    assert [(p.loc, p.kind) for p in safe_parse_array_metadata_v2(doc).problems] == [
+        ((), "invalid_type")
+    ]
 
 
 def test_array_v3_from_json_materializes_abstract_containers() -> None:
@@ -2417,7 +2425,7 @@ def test_a_codec_that_is_not_json_is_placed_by_the_definition_that_claims_its_na
         **ZarrV3ArrayMetadata.create_default().to_json(),
         "codecs": [{"name": "gzip", "configuration": {"level": b"5"}}],
     }
-    reading = read_array_metadata_v3(document)
+    reading = safe_parse_array_metadata_v3(document)
     assert [(p.loc, p.kind) for p in reading.problems] == [
         (("codecs", 0, "configuration", "level"), "invalid_type"),
     ]
@@ -2452,7 +2460,7 @@ def test_a_shard_nested_as_deep_as_a_reader_walks_is_read_and_written() -> None:
     deepest = (JSON_DEPTH - 4) // 3
     codecs = nested(deepest)
     document = {**ZarrV3ArrayMetadata.create_default(shape=(2,)).to_json(), "codecs": codecs}
-    assert read_array_metadata_v3(document).problems == ()
+    assert safe_parse_array_metadata_v3(document).problems == ()
     model = ZarrV3ArrayMetadata.from_json(document)
     assert json_text(model.to_json()) == json_text(cast("JSONValue", document))
     assert ZarrV3ArrayMetadata.from_key_value(model.to_key_value()) == model
@@ -2463,7 +2471,7 @@ def test_a_shard_nested_as_deep_as_a_reader_walks_is_read_and_written() -> None:
     assert json_text(canonical_of(shard, ())) == json_text(cast("JSONValue", codecs[0]))
     # Each level has a shard and its index codec, plus the innermost codec.
     assert len(list(with_problems(declarations_of(shard), ()))) == 2 * deepest + 1
-    problems = read_array_metadata_v3({**document, "codecs": nested(deepest + 1)}).problems
+    problems = safe_parse_array_metadata_v3({**document, "codecs": nested(deepest + 1)}).problems
     assert {(problem.kind, len(problem.loc), problem.message) for problem in problems} == {
         ("invalid_value", JSON_DEPTH, f"nested deeper than the {JSON_DEPTH} levels a reader walks")
     }
@@ -2518,11 +2526,11 @@ def test_a_v2_dtype_of_nested_records_is_read_to_the_levels_a_reader_walks() -> 
         "dtype": records(deepest),
         "fill_value": None,
     }
-    assert read_array_metadata_v2(document).problems == ()
+    assert safe_parse_array_metadata_v2(document).problems == ()
     model = ZarrV2ArrayMetadata.from_json(document)
     assert json_text(model.to_json()) == json_text(cast("JSONValue", document))
     for levels in (deepest + 1, 1000):
-        problems = read_array_metadata_v2({**document, "dtype": records(levels)}).problems
+        problems = safe_parse_array_metadata_v2({**document, "dtype": records(levels)}).problems
         assert [(problem.kind, len(problem.loc)) for problem in problems] == [
             ("invalid_value", JSON_DEPTH)
         ]
@@ -2544,7 +2552,7 @@ def test_a_v2_dtype_of_nested_records_with_a_subarray_shape_is_read_one_level_sh
     """Records nested one level short of the deepest a reader walks are read with a subarray shape. The deepest records with one are still JSON within the levels a reader walks: the shape sits at the last level."""
     deepest = (JSON_DEPTH - 2) // 2
     document = _records_with_a_subarray(deepest - 1)
-    assert read_array_metadata_v2(document).problems == ()
+    assert safe_parse_array_metadata_v2(document).problems == ()
     model = ZarrV2ArrayMetadata.from_json(document)
     assert json_text(model.to_json()) == json_text(cast("JSONValue", document))
     assert validate_json(_records_with_a_subarray(deepest)) == ()
@@ -2555,7 +2563,8 @@ def test_error_a_v2_dtype_of_records_nested_deeper_than_a_reader_walks_is_refuse
     document = _records_with_a_subarray((JSON_DEPTH - 2) // 2 + 1)
     assert len(validate_json(document)) != 0
     assert [
-        (problem.kind, len(problem.loc)) for problem in read_array_metadata_v2(document).problems
+        (problem.kind, len(problem.loc))
+        for problem in safe_parse_array_metadata_v2(document).problems
     ] == [("invalid_value", JSON_DEPTH)]
 
 
@@ -2578,7 +2587,7 @@ def test_a_v2_dtype_of_nested_records_with_a_subarray_shape_is_read_to_the_level
     in its configuration.
     """
     document = _records_with_a_subarray((JSON_DEPTH - 2) // 2)
-    assert read_array_metadata_v2(document).problems == ()
+    assert safe_parse_array_metadata_v2(document).problems == ()
 
 
 def test_a_v2_document_nested_as_deep_as_a_reader_walks_is_read_and_written() -> None:
@@ -2591,14 +2600,14 @@ def test_a_v2_document_nested_as_deep_as_a_reader_walks_is_read_and_written() ->
         **ZarrV2ArrayMetadata.create_default(shape=(2,), dtype="|O").to_json(),
         "fill_value": fill_value,
     }
-    assert read_array_metadata_v2(document).problems == ()
+    assert safe_parse_array_metadata_v2(document).problems == ()
     model = ZarrV2ArrayMetadata.from_json(document)
     assert json_text(model.to_json()) == json_text(cast("JSONValue", document))
     assert ZarrV2ArrayMetadata.from_key_value(model.to_key_value()) == model
     assert hash(model) == hash(ZarrV2ArrayMetadata.from_json(document))
     assert pickle.loads(pickle.dumps(model)) == model
     assert copy.deepcopy(model) == model
-    problems = read_array_metadata_v2({**document, "fill_value": {"x": fill_value}}).problems
+    problems = safe_parse_array_metadata_v2({**document, "fill_value": {"x": fill_value}}).problems
     assert [(problem.kind, len(problem.loc)) for problem in problems] == [
         ("invalid_value", JSON_DEPTH)
     ]
@@ -2607,7 +2616,7 @@ def test_a_v2_document_nested_as_deep_as_a_reader_walks_is_read_and_written() ->
 def test_v3_node_type_literal_enforced() -> None:
     """A v3 array document claiming node_type 'group' is rejected."""
     doc = dict(ZarrV3ArrayMetadata.create_default().to_json()) | {"node_type": "group"}
-    problems = read_array_metadata_v3(doc).problems
+    problems = safe_parse_array_metadata_v3(doc).problems
     assert [(p.loc, p.kind) for p in problems] == [(("node_type",), "invalid_value")]
 
 
@@ -2615,7 +2624,7 @@ def test_missing_key_kind_is_machine_readable() -> None:
     """A missing required key is distinguishable by kind, without message matching."""
     doc = dict(ZarrV3ArrayMetadata.create_default().to_json())
     del doc["chunk_key_encoding"]
-    problems = read_array_metadata_v3(doc).problems
+    problems = safe_parse_array_metadata_v3(doc).problems
     assert problems == (
         ValidationProblem(
             ("chunk_key_encoding",), "missing required key 'chunk_key_encoding'", "missing_key"
@@ -2665,19 +2674,22 @@ def test_shape_rejects_json_booleans() -> None:
     """JSON booleans are not integers: shape/chunks containing true/false are
     rejected (bool is an int subclass in Python, so isinstance alone passes)."""
     v3 = dict(ZarrV3ArrayMetadata.create_default().to_json()) | {"shape": (True, True)}
-    assert [p.loc for p in read_array_metadata_v3(v3).problems] == [("shape", 0), ("shape", 1)]
+    assert [p.loc for p in safe_parse_array_metadata_v3(v3).problems] == [
+        ("shape", 0),
+        ("shape", 1),
+    ]
     v2 = dict(ZarrV2ArrayMetadata.create_default().to_json()) | {"chunks": (True,)}
-    assert [p.loc for p in read_array_metadata_v2(v2).problems] == [("chunks", 0)]
+    assert [p.loc for p in safe_parse_array_metadata_v2(v2).problems] == [("chunks", 0)]
 
 
 def test_shape_rejects_negative_dimensions() -> None:
     """Dimension lengths must be non-negative; a negative entry is invalid_value."""
     v3 = dict(ZarrV3ArrayMetadata.create_default().to_json()) | {"shape": (-1,)}
-    assert [(p.loc, p.kind) for p in read_array_metadata_v3(v3).problems] == [
+    assert [(p.loc, p.kind) for p in safe_parse_array_metadata_v3(v3).problems] == [
         (("shape", 0), "invalid_value")
     ]
     v2 = dict(ZarrV2ArrayMetadata.create_default().to_json()) | {"chunks": (-5,)}
-    assert [(p.loc, p.kind) for p in read_array_metadata_v2(v2).problems] == [
+    assert [(p.loc, p.kind) for p in safe_parse_array_metadata_v2(v2).problems] == [
         (("chunks", 0), "invalid_value")
     ]
 
@@ -2687,7 +2699,7 @@ def test_dimension_names_length_must_match_shape() -> None:
     doc = dict(ZarrV3ArrayMetadata.create_default(shape=(10,)).to_json()) | {
         "dimension_names": ("x", "y", "z")
     }
-    assert [(p.loc, p.kind) for p in read_array_metadata_v3(doc).problems] == [
+    assert [(p.loc, p.kind) for p in safe_parse_array_metadata_v3(doc).problems] == [
         (("dimension_names",), "invalid_value")
     ]
 
@@ -2696,7 +2708,7 @@ def test_attributes_values_must_be_json() -> None:
     """Attribute values are JSON-checked recursively (like fill_value), so a
     non-serializable value is a validation problem, not a later TypeError."""
     doc = dict(ZarrV3ArrayMetadata.create_default().to_json()) | {"attributes": {"a": {1, 2}}}
-    problems = read_array_metadata_v3(doc).problems
+    problems = safe_parse_array_metadata_v3(doc).problems
     assert [(p.loc, p.kind) for p in problems] == [(("attributes", "a"), "invalid_type")]
 
 
@@ -2706,7 +2718,7 @@ def test_configuration_values_must_be_json() -> None:
     doc = dict(ZarrV3ArrayMetadata.create_default().to_json()) | {
         "chunk_grid": {"name": "regular", "configuration": {"chunk_shape": {1: 2}}}
     }
-    problems = read_array_metadata_v3(doc).problems
+    problems = safe_parse_array_metadata_v3(doc).problems
     assert [(p.loc, p.kind) for p in problems] == [
         (("chunk_grid", "configuration", "chunk_shape"), "invalid_type")
     ]
@@ -2716,25 +2728,25 @@ def test_v3_extension_keys_must_be_strings() -> None:
     """A non-string top-level key cannot be represented by a v3 document type."""
     doc: dict[object, object] = {**ZarrV3ArrayMetadata.create_default().to_json()}
     doc[1] = {"must_understand": False}
-    assert [(problem.loc, problem.kind) for problem in read_array_metadata_v3(doc).problems] == [
-        ((), "invalid_type")
-    ]
+    assert [
+        (problem.loc, problem.kind) for problem in safe_parse_array_metadata_v3(doc).problems
+    ] == [((), "invalid_type")]
 
 
 def test_v3_extension_values_must_be_json() -> None:
     """Extension payloads are JSON-checked before a model is constructed."""
     doc = dict(ZarrV3ArrayMetadata.create_default().to_json())
     doc["ext"] = {"must_understand": False, "payload": object()}
-    assert [(problem.loc, problem.kind) for problem in read_array_metadata_v3(doc).problems] == [
-        (("ext", "payload"), "invalid_type")
-    ]
+    assert [
+        (problem.loc, problem.kind) for problem in safe_parse_array_metadata_v3(doc).problems
+    ] == [(("ext", "payload"), "invalid_type")]
 
 
 def test_v3_json_extension_without_waiver_is_preserved_as_must_understand() -> None:
     """A JSON extension without an explicit false waiver remains must-understand."""
     doc = dict(ZarrV3ArrayMetadata.create_default().to_json())
     doc["ext"] = 1
-    assert read_array_metadata_v3(doc).problems == ()
+    assert safe_parse_array_metadata_v3(doc).problems == ()
     model = ZarrV3ArrayMetadata.from_json(doc)
     assert model.extra_fields["ext"].to_json() == {"ext": 1}
     assert model.must_understand_fields == {"ext": 1}
@@ -2749,7 +2761,7 @@ def test_v2_codec_configuration_values_must_be_json() -> None:
         doc = dict(ZarrV2ArrayMetadata.create_default().to_json())
         doc[field] = value
         assert [
-            (problem.loc, problem.kind) for problem in read_array_metadata_v2(doc).problems
+            (problem.loc, problem.kind) for problem in safe_parse_array_metadata_v2(doc).problems
         ] == [(expected_loc, "invalid_type")]
 
 
@@ -2757,12 +2769,12 @@ def test_dimension_sequences_reject_binary_values() -> None:
     """Binary buffers are not JSON arrays even though they are integer sequences."""
     v3 = dict(ZarrV3ArrayMetadata.create_default().to_json()) | {"shape": b"\x02"}
     v2 = dict(ZarrV2ArrayMetadata.create_default().to_json()) | {"chunks": b"\x02"}
-    assert [(problem.loc, problem.kind) for problem in read_array_metadata_v3(v3).problems] == [
-        (("shape",), "invalid_type")
-    ]
-    assert [(problem.loc, problem.kind) for problem in read_array_metadata_v2(v2).problems] == [
-        (("chunks",), "invalid_type")
-    ]
+    assert [
+        (problem.loc, problem.kind) for problem in safe_parse_array_metadata_v3(v3).problems
+    ] == [(("shape",), "invalid_type")]
+    assert [
+        (problem.loc, problem.kind) for problem in safe_parse_array_metadata_v2(v2).problems
+    ] == [(("chunks",), "invalid_type")]
 
 
 def test_array_models_write_json_lists_as_tuples() -> None:
@@ -2770,8 +2782,8 @@ def test_array_models_write_json_lists_as_tuples() -> None:
     v3_raw = json.loads(json.dumps(ZarrV3ArrayMetadata.create_default(shape=(2,)).to_json()))
     v2_raw = json.loads(json.dumps(ZarrV2ArrayMetadata.create_default(shape=(2,)).to_json()))
 
-    assert read_array_metadata_v3(v3_raw).problems == ()
-    assert read_array_metadata_v2(v2_raw).problems == ()
+    assert safe_parse_array_metadata_v3(v3_raw).problems == ()
+    assert safe_parse_array_metadata_v2(v2_raw).problems == ()
 
     v3_written = ZarrV3ArrayMetadata.from_json(v3_raw).to_json()
     v2_written = ZarrV2ArrayMetadata.from_json(v2_raw).to_json()
@@ -2835,7 +2847,7 @@ def test_dimension_names_null_field_rejected() -> None:
     https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/core/index.rst#L635-L638
     """
     doc = dict(ZarrV3ArrayMetadata.create_default().to_json()) | {"dimension_names": None}
-    problems = read_array_metadata_v3(doc).problems
+    problems = safe_parse_array_metadata_v3(doc).problems
     assert [(p.loc, p.kind) for p in problems] == [(("dimension_names",), "invalid_type")]
     # and the model's own UNSET spelling correctly maps to key absence
     model = ZarrV3ArrayMetadata.create_default()
@@ -2896,7 +2908,7 @@ def test_v3_create_default_zero_length_dimensions() -> None:
         "name": "regular",
         "configuration": {"chunk_shape": (1, 3)},
     }
-    assert read_array_metadata_v3(model.to_json()).problems == ()
+    assert safe_parse_array_metadata_v3(model.to_json()).problems == ()
 
 
 # --- v2 dimension_separator default (roborev job 426) -------------------------
@@ -2937,7 +2949,7 @@ def test_v2_null_dimension_separator_rejected() -> None:
     """dimension_separator may be absent, '.', or '/' — never null: the
     document grammar has no null spelling for this field."""
     doc = dict(ZarrV2ArrayMetadata.create_default().to_json()) | {"dimension_separator": None}
-    problems = read_array_metadata_v2(doc).problems
+    problems = safe_parse_array_metadata_v2(doc).problems
     assert [(p.loc, p.kind) for p in problems] == [(("dimension_separator",), "invalid_type")]
 
 
@@ -2964,14 +2976,14 @@ def test_dimension_names_absent_and_all_null_are_distinct() -> None:
 @pytest.mark.parametrize(
     ("read", "document", "member", "value", "kind"),
     [
-        (read_array_metadata_v3, ZarrV3ArrayMetadata, "zarr_format", "3", "invalid_type"),
-        (read_array_metadata_v3, ZarrV3ArrayMetadata, "zarr_format", 2, "invalid_value"),
-        (read_array_metadata_v3, ZarrV3ArrayMetadata, "node_type", 5, "invalid_type"),
-        (read_array_metadata_v3, ZarrV3ArrayMetadata, "node_type", "group", "invalid_value"),
-        (read_array_metadata_v2, ZarrV2ArrayMetadata, "order", 1, "invalid_type"),
-        (read_array_metadata_v2, ZarrV2ArrayMetadata, "order", "Q", "invalid_value"),
+        (safe_parse_array_metadata_v3, ZarrV3ArrayMetadata, "zarr_format", "3", "invalid_type"),
+        (safe_parse_array_metadata_v3, ZarrV3ArrayMetadata, "zarr_format", 2, "invalid_value"),
+        (safe_parse_array_metadata_v3, ZarrV3ArrayMetadata, "node_type", 5, "invalid_type"),
+        (safe_parse_array_metadata_v3, ZarrV3ArrayMetadata, "node_type", "group", "invalid_value"),
+        (safe_parse_array_metadata_v2, ZarrV2ArrayMetadata, "order", 1, "invalid_type"),
+        (safe_parse_array_metadata_v2, ZarrV2ArrayMetadata, "order", "Q", "invalid_value"),
         (
-            read_array_metadata_v2,
+            safe_parse_array_metadata_v2,
             ZarrV2ArrayMetadata,
             "dimension_separator",
             ":",
@@ -2980,7 +2992,9 @@ def test_dimension_names_absent_and_all_null_are_distinct() -> None:
     ],
 )
 def test_error_a_member_outside_the_values_it_takes(
-    read: Callable[[object], ZarrV2ArrayMetadataReading | ZarrV3ArrayMetadataReading],
+    read: Callable[
+        [object], ZarrV2ArrayMetadataSafeParseResult | ZarrV3ArrayMetadataSafeParseResult
+    ],
     document: type[ZarrV3ArrayMetadata | ZarrV2ArrayMetadata],
     member: str,
     value: object,
@@ -3000,13 +3014,13 @@ def test_error_a_document_nested_deeper_than_a_reader_walks_is_a_problem() -> No
     for _ in range(2_000):
         deep = {"a": deep}
     document = {**ZarrV3ArrayMetadata.create_default().to_json(), "attributes": deep}
-    problems = read_array_metadata_v3(document).problems
+    problems = safe_parse_array_metadata_v3(document).problems
     assert [(len(p.loc), p.kind) for p in problems] == [(JSON_DEPTH, "invalid_value")]
     assert problems[0].loc[:2] == ("attributes", "a")
     assert not is_json(document)
-    assert read_group_metadata_v3(document).problems != ()
-    assert read_array_metadata_v2(document).problems != ()
-    assert read_group_metadata_v2(document).problems != ()
+    assert safe_parse_group_metadata_v3(document).problems != ()
+    assert safe_parse_array_metadata_v2(document).problems != ()
+    assert safe_parse_group_metadata_v2(document).problems != ()
     with pytest.raises(MetadataValidationError):
         ZarrV3ArrayMetadata.from_json(document)
 
@@ -3023,7 +3037,7 @@ def test_error_a_declaration_object_in_a_document_is_not_json() -> None:
         **ZarrV3ArrayMetadata.create_default(shape=(2,)).to_json(),
         "codecs": [{"name": "bytes", "configuration": {"endian": "little"}}, smuggled],
     }
-    assert [(p.loc, p.kind) for p in read_array_metadata_v3(document).problems] == [
+    assert [(p.loc, p.kind) for p in safe_parse_array_metadata_v3(document).problems] == [
         (("codecs", 1), "invalid_type")
     ]
     with pytest.raises(MetadataValidationError):
@@ -3046,7 +3060,7 @@ def test_a_problem_shows_an_integer_too_long_to_write_by_its_size(
         {**ZarrV3ArrayMetadata.create_default().to_json(), "zarr_format": 10**5000},
     )
     for document, read in zip(
-        documents, (read_array_metadata_v2, read_array_metadata_v3), strict=True
+        documents, (safe_parse_array_metadata_v2, safe_parse_array_metadata_v3), strict=True
     ):
         (problem,) = read(document).problems
         assert (problem.loc, problem.message) == (
@@ -3063,7 +3077,7 @@ def test_a_problem_shows_an_integer_too_long_to_write_by_its_size(
     # No TypedDict types the `zarr_consolidated_format` of a v2 listing. The reader
     # compares it with its one value, and the message shows the integer by its size.
     listing = {"zarr_consolidated_format": 10**5000, "metadata": {}}
-    (problem,) = read_consolidated_metadata_v2(listing).problems
+    (problem,) = safe_parse_consolidated_metadata_v2(listing).problems
     assert (problem.loc, problem.message) == (
         ("zarr_consolidated_format",),
         f"expected 1, got an integer of {(10**5000).bit_length()} bits",
@@ -3072,7 +3086,7 @@ def test_a_problem_shows_an_integer_too_long_to_write_by_its_size(
     # message says the interpreter will not write the value.
     for held in ([10**5000], [10**5000, object()]):
         document = {**ZarrV2ArrayMetadata.create_default().to_json(), "zarr_format": held}
-        (problem,) = read_array_metadata_v2(document).problems
+        (problem,) = safe_parse_array_metadata_v2(document).problems
         assert (
             problem.message == "expected 2, got a value of type list the interpreter will not write"
         )
@@ -3083,7 +3097,7 @@ def test_a_problem_shows_an_integer_too_long_to_write_by_its_size(
     # The same applies to a value that `refine_json` reports as not JSON at
     # all: a set holding such an integer.
     document = {**ZarrV3ArrayMetadata.create_default().to_json(), "attributes": {"a": {10**5000}}}
-    (problem,) = read_array_metadata_v3(document).problems
+    (problem,) = safe_parse_array_metadata_v3(document).problems
     assert (problem.loc, problem.message) == (
         ("attributes", "a"),
         "not a JSON-serializable value: a value of type set the interpreter will not write",
@@ -3106,12 +3120,12 @@ def test_a_problem_shows_a_value_nested_too_deep_to_write_by_saying_so() -> None
     # so the depth rule does not also check it.
     assert [
         (problem.loc, problem.kind, problem.message)
-        for problem in read_array_metadata_v2(document).problems
+        for problem in safe_parse_array_metadata_v2(document).problems
     ] == [(("zarr_format",), "invalid_type", "expected 2, got a value nested too deep to show")]
     # A v3 document's `zarr_format` is refused the same way.
     assert [
         (problem.loc, problem.kind, problem.message)
-        for problem in read_array_metadata_v3(
+        for problem in safe_parse_array_metadata_v3(
             {**ZarrV3ArrayMetadata.create_default().to_json(), "zarr_format": deep}
         ).problems
     ] == [(("zarr_format",), "invalid_type", "expected 3, got a value nested too deep to show")]

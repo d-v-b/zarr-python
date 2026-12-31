@@ -30,7 +30,7 @@ The deprecated names `CORE` and `CORE_AND_EXTENSIONS` return `CORE_CONTEXT` and
 `CORE_AND_EXTENSIONS_CONTEXT` with a `DeprecationWarning`.
 
 **Documents.** A `ZarrV3Context` reads whole documents as well as declarations.
-`read_array_metadata_v3(value, context=context)`, from `zarr_metadata.model`, reads each
+`safe_parse_array_metadata_v3(value, context=context)`, from `zarr_metadata.model`, reads each
 extension point of a v3 array document through the definitions in `context`. The
 model's `from_json` and `from_key_value` do the same. The fill value is checked by the
 definition of the data type it names. The chunk grid is checked against the shape by

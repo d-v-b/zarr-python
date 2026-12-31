@@ -45,7 +45,7 @@ ProblemKind = Literal[
   the same object.
 - `unclaimed_declaration`: a declaration that nothing in the context claims. A reader
   must understand it to open the node, or decide whether to omit the optional
-  declaration that holds it. Only `read_openable_node_metadata_v3` reports it. The other
+  declaration that holds it. Only `safe_parse_openable_node_metadata_v3` reports it. The other
   readers accept an unclaimed declaration.
 """
 

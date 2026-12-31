@@ -17,8 +17,8 @@ from zarr_metadata.model import (
     ZarrV3GroupMetadata,
     ZarrV3NodeMetadataInput,
     default_group_metadata_v3,
-    read_consolidated_metadata_v3,
-    read_group_metadata_v3,
+    safe_parse_consolidated_metadata_v3,
+    safe_parse_group_metadata_v3,
 )
 from zarr_metadata.problems import MetadataValidationError
 from zarr_metadata.v3.codec.gzip import GZIP_CODEC
@@ -100,7 +100,7 @@ def test_a_model_is_accepted_as_a_consolidated_entry_when_it_refines_into_the_co
     group = ZarrV3GroupMetadata.create_default(context=context, consolidated_metadata=held)
     document = group.to_json()
     assert is_canonical_json(document)
-    assert read_group_metadata_v3(document).problems == ()
+    assert safe_parse_group_metadata_v3(document).problems == ()
 
 
 def _documents(value: object) -> object:
@@ -160,8 +160,8 @@ def test_error_a_gain_that_surfaces_a_problem_is_reported_at_the_problem() -> No
 
 
 def test_the_reader_sees_models_as_the_constructor_does() -> None:
-    """Given a member that lists models, `read_consolidated_metadata_v3` reads them the same way the constructor does, and holds the adopted model."""
-    reading = read_consolidated_metadata_v3(
+    """Given a member that lists models, `safe_parse_consolidated_metadata_v3` reads them the same way the constructor does, and holds the adopted model."""
+    reading = safe_parse_consolidated_metadata_v3(
         {**INLINE, "metadata": {"a": ZarrV3ArrayMetadata(ARRAY)}}
     )
     assert reading.problems == ()
@@ -170,9 +170,9 @@ def test_the_reader_sees_models_as_the_constructor_does() -> None:
 
 
 def test_error_the_reader_reports_a_conflicting_model_as_the_constructor_does() -> None:
-    """Given a member that lists a model which conflicts with the context, `read_consolidated_metadata_v3` reports the conflict at the entry's path, as the constructor refuses it."""
+    """Given a member that lists a model which conflicts with the context, `safe_parse_consolidated_metadata_v3` reports the conflict at the entry's path, as the constructor refuses it."""
     member = {**INLINE, "metadata": {"a": ZarrV3ArrayMetadata(ARRAY, context=PRIVATE)}}
-    reading = read_consolidated_metadata_v3(member)
+    reading = safe_parse_consolidated_metadata_v3(member)
     assert [problem.loc for problem in reading.problems] == [("metadata", "a", "codecs", 0)]
     assert reading.metadata is None
 
@@ -233,7 +233,9 @@ def test_a_listed_group_s_listing_is_read_only_where_the_context_claims_it(
 ) -> None:
     """A listed group's own `consolidated_metadata` is a listing only in a context that claims the member. In a context that leaves it unclaimed, the listed group keeps it as written, so the reader does not read it either, whatever it holds."""
     group = {"zarr_format": 3, "node_type": "group", "consolidated_metadata": {"garbage": 1}}
-    reading = read_consolidated_metadata_v3({**INLINE, "metadata": {"g": group}}, context=context)
+    reading = safe_parse_consolidated_metadata_v3(
+        {**INLINE, "metadata": {"g": group}}, context=context
+    )
     assert [problem.loc for problem in reading.problems if problem.kind == "unknown_key"] == found
 
 
@@ -286,7 +288,9 @@ def test_children_of_different_contexts_consolidate_in_their_union() -> None:
 def test_error_a_model_inside_a_listed_document_is_not_json() -> None:
     """Node models are taken only as the entries of consolidated metadata. A model inside a listed group's own listing is a value that is not JSON, and is refused there."""
     listed = _group_document(x=ZarrV3ArrayMetadata(ARRAY))
-    reading = read_consolidated_metadata_v3({**INLINE, "metadata": {"a": listed, "a/x": ARRAY}})
+    reading = safe_parse_consolidated_metadata_v3(
+        {**INLINE, "metadata": {"a": listed, "a/x": ARRAY}}
+    )
     assert [(problem.loc, problem.kind) for problem in reading.problems] == [
         (("metadata", "a", "consolidated_metadata", "metadata", "x"), "invalid_type")
     ]
@@ -299,14 +303,14 @@ def test_error_a_model_listed_too_deep_is_refused_where_it_sits() -> None:
         deep = [deep]
     child = ZarrV3ArrayMetadata({**ARRAY, "attributes": {"x": deep}})
     member = {**INLINE, "metadata": {"a": child}}
-    reading = read_consolidated_metadata_v3(member)
+    reading = safe_parse_consolidated_metadata_v3(member)
     assert [problem.loc[:3] for problem in reading.problems] == [("metadata", "a", "attributes")]
     assert reading.metadata is None
     with pytest.raises(MetadataValidationError):
         ZarrV3ConsolidatedMetadata(member)
     assert [
         problem.loc[:4]
-        for problem in read_group_metadata_v3(_group_document(a=child.to_json())).problems
+        for problem in safe_parse_group_metadata_v3(_group_document(a=child.to_json())).problems
     ] == [("consolidated_metadata", "metadata", "a", "attributes")]
 
 

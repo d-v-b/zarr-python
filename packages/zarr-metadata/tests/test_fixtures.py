@@ -21,12 +21,12 @@ from zarr_metadata.definition import (
 )
 from zarr_metadata.definition._definition import declarations_of
 from zarr_metadata.model import (
-    read_array_metadata_v2,
-    read_array_metadata_v3,
-    read_consolidated_metadata_v2,
-    read_consolidated_metadata_v3,
-    read_group_metadata_v2,
-    read_group_metadata_v3,
+    safe_parse_array_metadata_v2,
+    safe_parse_array_metadata_v3,
+    safe_parse_consolidated_metadata_v2,
+    safe_parse_consolidated_metadata_v3,
+    safe_parse_group_metadata_v2,
+    safe_parse_group_metadata_v3,
 )
 from zarr_metadata.v3.definition import (
     CORE_AND_EXTENSIONS_CONTEXT,
@@ -46,12 +46,12 @@ TESTS = Path(__file__).parent
 
 # The reader of the documents in each directory, one document per file.
 READERS = {
-    "v2/array": read_array_metadata_v2,
-    "v2/consolidated": read_consolidated_metadata_v2,
-    "v2/group": read_group_metadata_v2,
-    "v3/array": read_array_metadata_v3,
-    "v3/consolidated": read_consolidated_metadata_v3,
-    "v3/group": read_group_metadata_v3,
+    "v2/array": safe_parse_array_metadata_v2,
+    "v2/consolidated": safe_parse_consolidated_metadata_v2,
+    "v2/group": safe_parse_group_metadata_v2,
+    "v3/array": safe_parse_array_metadata_v3,
+    "v3/consolidated": safe_parse_consolidated_metadata_v3,
+    "v3/group": safe_parse_group_metadata_v3,
 }
 
 # The kind of the declarations in each directory's `*/cases.json`, which maps a case name to a declaration.

@@ -153,7 +153,7 @@ class ArrayMembersV2:
 
 
 @dataclass(frozen=True, slots=True)
-class ZarrV2ArrayMetadataReading:
+class ZarrV2ArrayMetadataSafeParseResult:
     """The reading of a v2 array document in a context, valid or not.
 
     It holds the dtype, compressor and filter declarations, every problem the read
@@ -161,7 +161,7 @@ class ZarrV2ArrayMetadataReading:
     `chunks`, `order`, `fill_value`, the attributes) are available only on `metadata`.
 
     Each problem and each declaration is located in what was read. That is the
-    document, or the documents of a node that `read_node_metadata_v2` reads, where
+    document, or the documents of a node that `safe_parse_node_metadata_v2` reads, where
     `at` is `(".zarray",)`.
     """
 
@@ -228,17 +228,17 @@ class ZarrV2ArrayMetadataReading:
                 yield from declarations_of(entry, (*self.at, "filters", index))
 
 
-def _reading_at(model: ZarrV2ArrayMetadata, at: Loc) -> ZarrV2ArrayMetadataReading:
+def _reading_at(model: ZarrV2ArrayMetadata, at: Loc) -> ZarrV2ArrayMetadataSafeParseResult:
     """Return the reading that `model` holds, with its declarations at `at`.
 
     Unpickling a reading that held a model rebuilds it with this function.
     """
-    return dataclasses.replace(cast("ZarrV2ArrayMetadataReading", reading_of(model)), at=at)
+    return dataclasses.replace(cast("ZarrV2ArrayMetadataSafeParseResult", reading_of(model)), at=at)
 
 
 def read_array_v2(
     value: object, context: ZarrV2Context
-) -> tuple[ZarrV2ArrayMetadataReading, ArrayMembersV2 | None]:
+) -> tuple[ZarrV2ArrayMetadataSafeParseResult, ArrayMembersV2 | None]:
     """Read a v2 array document once in a context, without building its model.
 
     A dtype or codec that `context` refuses is a problem. One that `context` does
@@ -255,13 +255,13 @@ def read_array_v2(
 
     Returns
     -------
-    tuple of (ZarrV2ArrayMetadataReading, ArrayMembersV2 or None)
+    tuple of (ZarrV2ArrayMetadataSafeParseResult, ArrayMembersV2 or None)
         The reading, without a model, and the other members, refined. The members
         are None when the document has a problem. The problems are located in the
         document.
     """
     if not is_object(value):
-        return ZarrV2ArrayMetadataReading(problems=not_an_object(value)), None
+        return ZarrV2ArrayMetadataSafeParseResult(problems=not_an_object(value)), None
     # The document is read in the two steps of a v3 document. First its
     # TypedDict types each member. Then what the annotations cannot say is
     # checked: each declaration as the context reads it, and then each
@@ -289,7 +289,7 @@ def read_array_v2(
     document = typed.document
     if document is not None and "dtype" in declared:
         problems.extend(compare_members_v2(document, declared["dtype"]))
-    reading = ZarrV2ArrayMetadataReading(
+    reading = ZarrV2ArrayMetadataSafeParseResult(
         dtype=declared.get("dtype", UNSET),
         compressor=declared.get("compressor", UNSET),
         filters=declared.get("filters", UNSET),
@@ -490,7 +490,7 @@ def node_document_v2(
 
 def read_array_node_v2(
     files: Mapping[str, object], context: ZarrV2Context
-) -> ZarrV2ArrayMetadataReading:
+) -> ZarrV2ArrayMetadataSafeParseResult:
     """Read the v2 array node whose decoded documents are `files`.
 
     Parameters
@@ -503,7 +503,7 @@ def read_array_node_v2(
 
     Returns
     -------
-    ZarrV2ArrayMetadataReading
+    ZarrV2ArrayMetadataSafeParseResult
         The reading, with `at` set to `(".zarray",)`. Each problem and each
         declaration is located under the store key of the document that holds it.
 
@@ -515,7 +515,7 @@ def read_array_node_v2(
     document, problems = node_document_v2(
         files, ZARR_V2_ARRAY_METADATA_STORE_KEY, ARRAY_FILE_ATTRIBUTES
     )
-    reading = read_array_metadata_v2(document, context=context)
+    reading = safe_parse_array_metadata_v2(document, context=context)
     problems = (*problems, *in_files(reading.problems, ZARR_V2_ARRAY_METADATA_STORE_KEY, files))
     return dataclasses.replace(
         reading,
@@ -588,9 +588,9 @@ kind is `invalid_value`, not `unknown_key`.
 """
 
 
-def read_array_metadata_v2(
+def safe_parse_array_metadata_v2(
     value: object, *, context: ZarrV2Context = CORE_V2_CONTEXT
-) -> ZarrV2ArrayMetadataReading:
+) -> ZarrV2ArrayMetadataSafeParseResult:
     """Read a v2 array document in a context, without raising for an invalid document.
 
     The reading holds the dtype, the compressor and each filter as `context` read
@@ -612,7 +612,7 @@ def read_array_metadata_v2(
 
     Returns
     -------
-    ZarrV2ArrayMetadataReading
+    ZarrV2ArrayMetadataSafeParseResult
         The declarations, every problem, and the model when there are no problems.
 
     Raises
@@ -763,7 +763,7 @@ class ZarrV2ArrayMetadata(Keyed):
         cls,
         document: dict[str, JSONValue],
         context: ZarrV2Context,
-        reading: ZarrV2ArrayMetadataReading,
+        reading: ZarrV2ArrayMetadataSafeParseResult,
         members: ArrayMembersV2,
     ) -> ZarrV2ArrayMetadata:
         """Build a model from a reading that found no problems, without reading again.
@@ -779,7 +779,7 @@ class ZarrV2ArrayMetadata(Keyed):
         self,
         document: dict[str, JSONValue],
         context: ZarrV2Context,
-        reading: ZarrV2ArrayMetadataReading,
+        reading: ZarrV2ArrayMetadataSafeParseResult,
         members: ArrayMembersV2,
     ) -> None:
         self._document = document
@@ -804,7 +804,7 @@ class ZarrV2ArrayMetadata(Keyed):
         return self._context
 
     @property
-    def reading(self) -> ZarrV2ArrayMetadataReading:
+    def reading(self) -> ZarrV2ArrayMetadataSafeParseResult:
         """The reading this model was built from.
 
         It holds the dtype, the compressor and each filter as the context read them. It
@@ -1226,7 +1226,7 @@ class ZarrV2ArrayMetadata(Keyed):
         """Return the model of a decoded v2 array document.
 
         Equivalent to `ZarrV2ArrayMetadata(data, context)`. To get the problems of an
-        invalid document without raising, use `read_array_metadata_v2`.
+        invalid document without raising, use `safe_parse_array_metadata_v2`.
 
         Parameters
         ----------

@@ -53,7 +53,9 @@ def _accepts(read: Callable[..., object]) -> Callable[[Context], bool]:
 
 
 ENTRY_POINTS: dict[str, Callable[..., object]] = {
-    "read_array_metadata_v2": lambda context: zm.read_array_metadata_v2(BAD, context=context),
+    "safe_parse_array_metadata_v2": lambda context: zm.safe_parse_array_metadata_v2(
+        BAD, context=context
+    ),
     "ZarrV2ArrayMetadata": lambda context: zm.ZarrV2ArrayMetadata(BAD, context=context),
     "ZarrV2ArrayMetadata.from_json": lambda context: zm.ZarrV2ArrayMetadata.from_json(
         BAD, context=context
@@ -89,17 +91,21 @@ ENTRY_POINTS: dict[str, Callable[..., object]] = {
     "ZarrV2ConsolidatedMetadata.from_key_value": (
         lambda context: zm.ZarrV2ConsolidatedMetadata.from_key_value(STORE_C, context=context)
     ),
-    "read_repaired_consolidated_metadata_v2": (
-        lambda context: zm.read_repaired_consolidated_metadata_v2(CONSOLIDATED, context=context)
+    "safe_parse_repaired_consolidated_metadata_v2": (
+        lambda context: zm.safe_parse_repaired_consolidated_metadata_v2(
+            CONSOLIDATED, context=context
+        )
     ),
-    "read_repaired_node_metadata_v2": lambda context: zm.read_repaired_node_metadata_v2(
+    "safe_parse_repaired_node_metadata_v2": lambda context: zm.safe_parse_repaired_node_metadata_v2(
         {".zarray": BAD}, context=context
     ),
-    "read_group_metadata_v2": lambda context: zm.read_group_metadata_v2(GROUP, context=context),
-    "read_consolidated_metadata_v2": lambda context: zm.read_consolidated_metadata_v2(
+    "safe_parse_group_metadata_v2": lambda context: zm.safe_parse_group_metadata_v2(
+        GROUP, context=context
+    ),
+    "safe_parse_consolidated_metadata_v2": lambda context: zm.safe_parse_consolidated_metadata_v2(
         CONSOLIDATED, context=context
     ),
-    "read_node_metadata_v2": lambda context: zm.read_node_metadata_v2(
+    "safe_parse_node_metadata_v2": lambda context: zm.safe_parse_node_metadata_v2(
         {".zarray": BAD}, context=context
     ),
     "node_metadata_from_key_value_v2": lambda context: zm.node_metadata_from_key_value_v2(

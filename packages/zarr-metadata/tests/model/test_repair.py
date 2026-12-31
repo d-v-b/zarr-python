@@ -20,15 +20,15 @@ from zarr_metadata.model import (
     ZarrV2GroupMetadata,
     ZarrV3ArrayMetadata,
     ZarrV3GroupMetadata,
-    read_consolidated_metadata_v2,
-    read_node_metadata_v2,
-    read_node_metadata_v3,
-    read_repaired_consolidated_metadata_v2,
-    read_repaired_node_metadata_v2,
-    read_repaired_node_metadata_v3,
     repair_consolidated_metadata_v2,
     repair_node_metadata_v2,
     repair_node_metadata_v3,
+    safe_parse_consolidated_metadata_v2,
+    safe_parse_node_metadata_v2,
+    safe_parse_node_metadata_v3,
+    safe_parse_repaired_consolidated_metadata_v2,
+    safe_parse_repaired_node_metadata_v2,
+    safe_parse_repaired_node_metadata_v3,
 )
 from zarr_metadata.problems import MetadataValidationError
 from zarr_metadata.v2.data_type.scalar import FLOAT_DATA_TYPE_V2
@@ -210,17 +210,17 @@ def test_repair_undoes_each_known_writer_bug(
     ids=["zero-chunk", "null-consolidated", "valid"],
 )
 def test_read_repaired_reads_what_the_strict_read_refuses(value: object, model: object) -> None:
-    """A document made invalid by a writer bug is refused by `read_node_metadata_v3`. `read_repaired_node_metadata_v3` reads it, with the same result as a strict read of the repaired document. A valid document reads the same either way."""
-    repaired = read_repaired_node_metadata_v3(value)
+    """A document made invalid by a writer bug is refused by `safe_parse_node_metadata_v3`. `safe_parse_repaired_node_metadata_v3` reads it, with the same result as a strict read of the repaired document. A valid document reads the same either way."""
+    repaired = safe_parse_repaired_node_metadata_v3(value)
     assert repaired.reading.problems == ()
     assert repaired.reading.metadata == model
-    assert (len(read_node_metadata_v3(value).problems) == 0) is (len(repaired.repairs) == 0)
+    assert (len(safe_parse_node_metadata_v3(value).problems) == 0) is (len(repaired.repairs) == 0)
 
 
 def test_read_repaired_reports_what_no_repair_applies_to() -> None:
     """A problem that no repair fixes is reported the same way the strict read reports it, alongside the repairs that were made."""
     value = {key: item for key, item in ZERO_CHUNK.items() if key != "data_type"}
-    repaired = read_repaired_node_metadata_v3(value)
+    repaired = safe_parse_repaired_node_metadata_v3(value)
     assert [repair.kind for repair in repaired.repairs] == ["zero_chunk_length"]
     assert [(problem.loc, problem.kind) for problem in repaired.reading.problems] == [
         (("data_type",), "missing_key")
@@ -424,7 +424,7 @@ def test_repair_writes_what_the_data_type_in_its_context_names(
     assert [(repair.loc, repair.kind) for repair in made] == [
         ((*root, *loc), "non_finite_fill_value") for loc in at
     ]
-    assert read_repaired_node_metadata_v3(value, context=acme).repairs == made
+    assert safe_parse_repaired_node_metadata_v3(value, context=acme).repairs == made
 
 
 def _named_raising(configuration: object, nested: object, value: object) -> JSONValue:
@@ -438,8 +438,8 @@ def test_repair_runs_no_named_spelling_for_a_fill_value_the_strict_read_accepts(
     for definition, fill_value in ((raising, 1.0), (allowing, math.nan)):
         acme = CORE_AND_EXTENSIONS_CONTEXT.union(ZarrV3Context(data_types=[definition]))
         value = _consolidated(a={**ARRAY, "data_type": "acme.half", "fill_value": fill_value})
-        assert read_node_metadata_v3(value, context=acme).problems == ()
-        assert read_repaired_node_metadata_v3(value, context=acme).repairs == ()
+        assert safe_parse_node_metadata_v3(value, context=acme).problems == ()
+        assert safe_parse_repaired_node_metadata_v3(value, context=acme).repairs == ()
 
 
 def _rules_raising(configuration: object, nested: object, value: object) -> Iterator[Any]:
@@ -523,10 +523,10 @@ def test_repair_reads_the_dtype_in_the_context_it_is_given() -> None:
     zmetadata = {"zarr_consolidated_format": 1, "metadata": {"a/.zarray": NAN_ZARRAY}}
     assert repair_node_metadata_v2(files)[1] != ()
     assert repair_node_metadata_v2(files, context=no_floats)[1] == ()
-    assert read_repaired_node_metadata_v2(files, context=no_floats).repairs == ()
+    assert safe_parse_repaired_node_metadata_v2(files, context=no_floats).repairs == ()
     assert repair_consolidated_metadata_v2(zmetadata)[1] != ()
     assert repair_consolidated_metadata_v2(zmetadata, context=no_floats)[1] == ()
-    assert read_repaired_consolidated_metadata_v2(zmetadata, context=no_floats).repairs == ()
+    assert safe_parse_repaired_consolidated_metadata_v2(zmetadata, context=no_floats).repairs == ()
     acme = _consolidated(a={**ARRAY, "data_type": "acme.half", "fill_value": math.nan})
     assert repair_node_metadata_v3(acme) == (acme, ())
 
@@ -552,10 +552,10 @@ def test_repair_reads_the_dtype_in_the_context_it_is_given() -> None:
 def test_read_repaired_v2_node_reads_what_the_strict_read_refuses(
     files: dict[str, object], model: object, repaired_at: list[tuple[str | int, ...]]
 ) -> None:
-    """The strict `read_node_metadata_v2` refuses the `.zarray` that zarr-python 3.0.0 to 3.0.6 wrote for a non-finite float or complex fill value, at each non-finite number. `read_repaired_node_metadata_v2` reads the repaired files, with the same result as a strict read of them, and lists a repair at each place the strict read refused. A valid node reads the same either way."""
+    """The strict `safe_parse_node_metadata_v2` refuses the `.zarray` that zarr-python 3.0.0 to 3.0.6 wrote for a non-finite float or complex fill value, at each non-finite number. `safe_parse_repaired_node_metadata_v2` reads the repaired files, with the same result as a strict read of them, and lists a repair at each place the strict read refused. A valid node reads the same either way."""
     at = [(".zarray", *loc) for loc in repaired_at]
-    assert [p.loc for p in read_node_metadata_v2(files).problems] == at
-    repaired = read_repaired_node_metadata_v2(files)
+    assert [p.loc for p in safe_parse_node_metadata_v2(files).problems] == at
+    repaired = safe_parse_repaired_node_metadata_v2(files)
     assert repaired.reading.problems == ()
     assert repaired.reading.metadata == model
     assert [(r.loc, r.kind) for r in repaired.repairs] == [
@@ -566,7 +566,7 @@ def test_read_repaired_v2_node_reads_what_the_strict_read_refuses(
 def test_read_repaired_v2_node_reports_what_no_repair_applies_to() -> None:
     """A problem that no repair fixes is reported the same way the strict read reports it, alongside the repairs that were made."""
     files = {".zarray": {**NAN_ZARRAY, "order": "X"}}
-    repaired = read_repaired_node_metadata_v2(files)
+    repaired = safe_parse_repaired_node_metadata_v2(files)
     assert [r.kind for r in repaired.repairs] == ["non_finite_fill_value"]
     assert [(p.loc, p.kind) for p in repaired.reading.problems] == [
         ((".zarray", "order"), "invalid_value")
@@ -658,18 +658,18 @@ def test_repair_v2_undoes_the_consolidated_metadata_zarr_3_writes_into_a_zgroup_
 
 
 def test_read_repaired_consolidated_v2_reads_what_the_strict_read_refuses() -> None:
-    """The strict `ZarrV2ConsolidatedMetadata` refuses the `.zmetadata` that zarr-python 3.x writes, reporting the problem at the entry's member. `read_repaired_consolidated_metadata_v2` returns the strict reading of the repaired document, as `read_consolidated_metadata_v2` reads it, and the repairs, as the node repair readers do. A problem that no repair fixes is in that reading, which then holds no model."""
+    """The strict `ZarrV2ConsolidatedMetadata` refuses the `.zmetadata` that zarr-python 3.x writes, reporting the problem at the entry's member. `safe_parse_repaired_consolidated_metadata_v2` returns the strict reading of the repaired document, as `safe_parse_consolidated_metadata_v2` reads it, and the repairs, as the node repair readers do. A problem that no repair fixes is in that reading, which then holds no model."""
     with pytest.raises(MetadataValidationError) as raised:
         ZarrV2ConsolidatedMetadata(ZMETADATA_FROM_ZARR3)
     assert [p.loc for p in raised.value.problems] == [
         ("metadata", "b/.zgroup", "consolidated_metadata")
     ]
-    repaired = read_repaired_consolidated_metadata_v2(ZMETADATA_FROM_ZARR3)
-    assert repaired.reading == read_consolidated_metadata_v2(ZMETADATA_CLEAN)
+    repaired = safe_parse_repaired_consolidated_metadata_v2(ZMETADATA_FROM_ZARR3)
+    assert repaired.reading == safe_parse_consolidated_metadata_v2(ZMETADATA_CLEAN)
     assert repaired.reading.problems == ()
     assert repaired.reading.metadata == ZarrV2ConsolidatedMetadata(ZMETADATA_CLEAN)
     assert [r.kind for r in repaired.repairs] == ["consolidated_metadata_in_zgroup_entry"]
-    broken = read_repaired_consolidated_metadata_v2(
+    broken = safe_parse_repaired_consolidated_metadata_v2(
         {
             **ZMETADATA_FROM_ZARR3,
             "metadata": {**ZMETADATA_FROM_ZARR3["metadata"], "b/.zattrs": {1: "x"}},
@@ -681,7 +681,7 @@ def test_read_repaired_consolidated_v2_reads_what_the_strict_read_refuses() -> N
 
 
 def test_read_repaired_consolidated_v2_writes_a_bare_non_finite_fill_value_by_name() -> None:
-    """A `.zarray` entry of a `.zmetadata` with a bare NaN fill value, as zarr-python 3.0.0 to 3.0.6 wrote it, is refused by the strict read and read by `read_repaired_consolidated_metadata_v2`, after the same repair as for a `.zarray` file."""
+    """A `.zarray` entry of a `.zmetadata` with a bare NaN fill value, as zarr-python 3.0.0 to 3.0.6 wrote it, is refused by the strict read and read by `safe_parse_repaired_consolidated_metadata_v2`, after the same repair as for a `.zarray` file."""
     value = {
         **ZMETADATA_CLEAN,
         "metadata": {**ZMETADATA_CLEAN["metadata"], "b/a/.zarray": NAN_ZARRAY},
@@ -689,7 +689,7 @@ def test_read_repaired_consolidated_v2_writes_a_bare_non_finite_fill_value_by_na
     with pytest.raises(MetadataValidationError) as raised:
         ZarrV2ConsolidatedMetadata(value)
     assert [p.loc for p in raised.value.problems] == [("metadata", "b/a/.zarray", "fill_value")]
-    repaired = read_repaired_consolidated_metadata_v2(value)
+    repaired = safe_parse_repaired_consolidated_metadata_v2(value)
     assert repaired.reading.problems == ()
     assert repaired.reading.metadata is not None
     assert repaired.reading.metadata.metadata["b/a"] == ZarrV2ArrayMetadata(NAMED_ZARRAY)
@@ -723,7 +723,7 @@ def test_repair_v3_zero_chunk_length_respects_sharding_inner_chunk_shape() -> No
             }
         ],
     }
-    repaired = read_repaired_node_metadata_v3(sharded)
+    repaired = safe_parse_repaired_node_metadata_v3(sharded)
     assert repaired.reading.problems == ()
     assert isinstance(repaired.reading.metadata, ZarrV3ArrayMetadata)
     assert repaired.reading.metadata.to_json()["chunk_grid"] == {
@@ -744,7 +744,7 @@ def test_repair_consolidated_v2_removes_null_consolidated_metadata() -> None:
             "b/.zgroup": {"zarr_format": 2, "consolidated_metadata": None},
         },
     }
-    repaired = read_repaired_consolidated_metadata_v2(with_null)
+    repaired = safe_parse_repaired_consolidated_metadata_v2(with_null)
     assert repaired.reading.problems == ()
     assert [(r.loc, r.kind) for r in repaired.repairs] == [
         (

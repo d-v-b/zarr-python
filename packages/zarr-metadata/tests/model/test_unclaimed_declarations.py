@@ -17,8 +17,8 @@ from zarr_metadata.model import (
     ZarrV3ArrayMetadata,
     ZarrV3GroupMetadata,
     ZarrV3NodeMetadata,
-    read_node_metadata_v3,
-    read_openable_node_metadata_v3,
+    safe_parse_node_metadata_v3,
+    safe_parse_openable_node_metadata_v3,
 )
 from zarr_metadata.model._shared import assess_metadata
 from zarr_metadata.v3 import CORE_CONTEXT
@@ -334,9 +334,9 @@ def test_read_openable_node_metadata_v3_reports_what_a_reader_must_understand(
     unclaimed: set[tuple[str | int, ...]],
     problems: set[tuple[str | int, ...]],
 ) -> None:
-    """`read_openable_node_metadata_v3` keeps every problem `read_node_metadata_v3` finds and adds one of kind `unclaimed_declaration` at the location of each declaration `unclaimed_declarations` lists, with what the document writes there as its input, whether or not the document has other problems. It gives a model exactly when there are no problems, and the model is the one `read_node_metadata_v3` gives."""
-    plain = read_node_metadata_v3(document, context=context)
-    reading = read_openable_node_metadata_v3(document, context=context)
+    """`safe_parse_openable_node_metadata_v3` keeps every problem `safe_parse_node_metadata_v3` finds and adds one of kind `unclaimed_declaration` at the location of each declaration `unclaimed_declarations` lists, with what the document writes there as its input, whether or not the document has other problems. It gives a model exactly when there are no problems, and the model is the one `safe_parse_node_metadata_v3` gives."""
+    plain = safe_parse_node_metadata_v3(document, context=context)
+    reading = safe_parse_openable_node_metadata_v3(document, context=context)
     assert reading.problems[: len(plain.problems)] == plain.problems
     assert {problem.loc for problem in plain.problems} == problems
     added = reading.problems[len(plain.problems) :]
@@ -389,14 +389,14 @@ def test_openable_reader_checks_the_pipeline_as_supplied(
     model_unclaimed: set[tuple[str | int, ...]],
 ) -> None:
     document = {**ARRAY, "codecs": codecs}
-    plain = read_node_metadata_v3(document, context=CORE_CONTEXT)
+    plain = safe_parse_node_metadata_v3(document, context=CORE_CONTEXT)
     assert [problem.kind for problem in plain.problems] == (
         [] if plain_kind is None else [plain_kind]
     )
     if plain.metadata is not None:
         assert set(plain.metadata.unclaimed_declarations) == model_unclaimed
 
-    reading = read_openable_node_metadata_v3(document, context=CORE_CONTEXT)
+    reading = safe_parse_openable_node_metadata_v3(document, context=CORE_CONTEXT)
     assert reading.problems[: len(plain.problems)] == plain.problems
     added = reading.problems[len(plain.problems) :]
     assert [problem.kind for problem in added] == ["unclaimed_declaration"] * len(unresolved)
@@ -428,7 +428,7 @@ def test_assessment_retains_all_optional_locations(outer_flag: bool) -> None:
     }
     location = ("storage_transformers", 0, "configuration", "codecs", 0)
     document = {**ARRAY, "storage_transformers": (wrapper,)}
-    plain = read_node_metadata_v3(document, context=WRAPPING)
+    plain = safe_parse_node_metadata_v3(document, context=WRAPPING)
     assessment = assess_metadata(plain.declarations(), plain.problems)
     assert assessment.problems == ()
     (item,) = assessment.unresolved
@@ -438,7 +438,7 @@ def test_assessment_retains_all_optional_locations(outer_flag: bool) -> None:
         (location,) if outer_flag else (("storage_transformers", 0), location)
     )
 
-    reading = read_openable_node_metadata_v3(document, context=WRAPPING)
+    reading = safe_parse_openable_node_metadata_v3(document, context=WRAPPING)
     (problem,) = reading.problems
     assert problem.loc == location
     assert problem.input == ACME_X
@@ -447,7 +447,7 @@ def test_assessment_retains_all_optional_locations(outer_flag: bool) -> None:
 
     if not outer_flag:
         proposed = {**ARRAY, "storage_transformers": ()}
-        assert read_openable_node_metadata_v3(proposed, context=WRAPPING).metadata is not None
+        assert safe_parse_openable_node_metadata_v3(proposed, context=WRAPPING).metadata is not None
 
 
 def test_error_caller_omits_the_only_codec_inside_a_transformer() -> None:
@@ -457,7 +457,7 @@ def test_error_caller_omits_the_only_codec_inside_a_transformer() -> None:
             {"name": "acme.wrap", **IGNORED, "configuration": {"codecs": ()}},
         ),
     }
-    reading = read_openable_node_metadata_v3(document, context=WRAPPING)
+    reading = safe_parse_openable_node_metadata_v3(document, context=WRAPPING)
     (problem,) = reading.problems
     assert problem.loc == ("storage_transformers", 0, "configuration", "codecs")
     assert problem.kind == "invalid_value"
@@ -467,7 +467,9 @@ def test_error_caller_omits_the_only_codec_inside_a_transformer() -> None:
 
 def test_error_caller_omits_the_only_possible_encoder() -> None:
     gzip = {"name": "gzip", "configuration": {"level": 1}}
-    reading = read_openable_node_metadata_v3({**ARRAY, "codecs": (gzip,)}, context=CORE_CONTEXT)
+    reading = safe_parse_openable_node_metadata_v3(
+        {**ARRAY, "codecs": (gzip,)}, context=CORE_CONTEXT
+    )
     (problem,) = reading.problems
     assert (problem.loc, problem.message) == (
         ("codecs",),
@@ -494,7 +496,7 @@ UNION_CONTEXT = CORE_CONTEXT.union(
 
 def test_error_caller_omission_changes_the_kind_of_a_remaining_declaration() -> None:
     before = {**GROUP, "acme.union": {"items": (ACME_X, "uint8")}}
-    original = read_openable_node_metadata_v3(before, context=UNION_CONTEXT)
+    original = safe_parse_openable_node_metadata_v3(before, context=UNION_CONTEXT)
     (unresolved,) = original.problems
     assert unresolved.loc == ("acme.union", "items", 0)
     assert unresolved.ctx == {"optional_at": (("acme.union", "items", 0),)}
@@ -504,7 +506,7 @@ def test_error_caller_omission_changes_the_kind_of_a_remaining_declaration() -> 
     )
 
     after = {**GROUP, "acme.union": {"items": ("uint8",)}}
-    reading = read_openable_node_metadata_v3(after, context=UNION_CONTEXT)
+    reading = safe_parse_openable_node_metadata_v3(after, context=UNION_CONTEXT)
     (problem,) = reading.problems
     assert problem.loc == ("acme.union", "items", 0)
     assert problem.kind == "unclaimed_declaration"
@@ -518,12 +520,12 @@ def test_error_caller_omission_changes_the_kind_of_a_remaining_declaration() -> 
 def test_error_assessment_retains_the_optional_location_of_a_refused_holder() -> None:
     configuration = {**SHARD["configuration"], "chunk_shape": ("x",)}
     document = {**ARRAY, "codecs": ({**IGNORABLE_SHARD, "configuration": configuration},)}
-    plain = read_node_metadata_v3(document, context=CORE_CONTEXT)
+    plain = safe_parse_node_metadata_v3(document, context=CORE_CONTEXT)
     assert [problem.loc for problem in plain.problems] == [
         ("codecs", 0, "configuration", "chunk_shape", 0)
     ]
 
-    reading = read_openable_node_metadata_v3(document, context=CORE_CONTEXT)
+    reading = safe_parse_openable_node_metadata_v3(document, context=CORE_CONTEXT)
     assert reading.problems[:1] == plain.problems
     (unresolved,) = reading.problems[1:]
     assert unresolved.loc == ("codecs", 0, "configuration", "codecs", 1)
@@ -535,12 +537,12 @@ def test_error_assessment_retains_the_optional_location_of_a_refused_holder() ->
 def test_error_an_extra_field_that_is_not_json_must_be_understood() -> None:
     member = {"codec": ZSTD, "must_understand": False, "junk": b"not JSON"}
     document = {**ARRAY, "acme.mirror": member}
-    plain = read_node_metadata_v3(document, context=MIRRORING)
+    plain = safe_parse_node_metadata_v3(document, context=MIRRORING)
     holder = dict(plain.declarations())[("acme.mirror",)]
     assert holder.json is UNSET
     assert holder.must_understand
 
-    reading = read_openable_node_metadata_v3(document, context=MIRRORING)
+    reading = safe_parse_openable_node_metadata_v3(document, context=MIRRORING)
     assert reading.problems[: len(plain.problems)] == plain.problems
     (unresolved,) = reading.problems[len(plain.problems) :]
     assert unresolved.loc == ("acme.mirror", "codec")
@@ -552,13 +554,13 @@ def test_error_an_extra_field_that_is_not_json_must_be_understood() -> None:
 def test_error_a_holder_that_is_not_json_must_be_understood(flag: object) -> None:
     wrapper = {**IGNORABLE_SHARD, "must_understand": flag, "junk": b"not JSON"}
     document = {**ARRAY, "codecs": (wrapper,)}
-    plain = read_node_metadata_v3(document, context=CORE_CONTEXT)
+    plain = safe_parse_node_metadata_v3(document, context=CORE_CONTEXT)
     assert plain.problems
     holder = dict(plain.declarations())[("codecs", 0)]
     assert holder.json is UNSET
     assert holder.must_understand
 
-    reading = read_openable_node_metadata_v3(document, context=CORE_CONTEXT)
+    reading = safe_parse_openable_node_metadata_v3(document, context=CORE_CONTEXT)
     assert reading.problems[: len(plain.problems)] == plain.problems
     (unresolved,) = reading.problems[len(plain.problems) :]
     assert unresolved.loc == ("codecs", 0, "configuration", "codecs", 1)

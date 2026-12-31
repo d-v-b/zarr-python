@@ -37,14 +37,14 @@ from typing import TYPE_CHECKING, Final, Literal
 import pytest
 
 from zarr_metadata.model import (
-    read_array_metadata_v2,
-    read_array_metadata_v3,
-    read_consolidated_metadata_v2,
-    read_consolidated_metadata_v3,
-    read_group_metadata_v2,
-    read_group_metadata_v3,
-    read_node_metadata_v2,
-    read_node_metadata_v3,
+    safe_parse_array_metadata_v2,
+    safe_parse_array_metadata_v3,
+    safe_parse_consolidated_metadata_v2,
+    safe_parse_consolidated_metadata_v3,
+    safe_parse_group_metadata_v2,
+    safe_parse_group_metadata_v3,
+    safe_parse_node_metadata_v2,
+    safe_parse_node_metadata_v3,
 )
 from zarr_metadata.v2.array import ZarrV2ArrayMetadataJSON
 from zarr_metadata.v2.group import ZarrV2GroupMetadataJSON
@@ -255,11 +255,11 @@ def from_files(problems: Sequence[Found], kind: str) -> list[Found]:
 
 
 def v3_array(document: Document) -> list[Found]:
-    return found(read_array_metadata_v3(document).problems)
+    return found(safe_parse_array_metadata_v3(document).problems)
 
 
 def v3_array_as_a_node(document: Document) -> list[Found]:
-    return found(read_node_metadata_v3(document).problems)
+    return found(safe_parse_node_metadata_v3(document).problems)
 
 
 def v3_listing(document: Document, *, broken: bool = False) -> list[Found]:
@@ -267,7 +267,7 @@ def v3_listing(document: Document, *, broken: bool = False) -> list[Found]:
     listing: Document = {"kind": "inline", "must_understand": False, "metadata": {"a": document}}
     if broken:
         listing["extra"] = 1
-    problems = read_consolidated_metadata_v3(listing).problems
+    problems = safe_parse_consolidated_metadata_v3(listing).problems
     return found([problem for problem in problems if problem.loc != ("extra",)], ("metadata", "a"))
 
 
@@ -280,19 +280,19 @@ def v3_array_in_a_broken_listing(document: Document) -> list[Found]:
 
 
 def v3_group(document: Document) -> list[Found]:
-    return found(read_group_metadata_v3(document).problems)
+    return found(safe_parse_group_metadata_v3(document).problems)
 
 
 def v3_group_as_a_node(document: Document) -> list[Found]:
-    return found(read_node_metadata_v3(document).problems)
+    return found(safe_parse_node_metadata_v3(document).problems)
 
 
 def v2_array(document: Document) -> list[Found]:
-    return found(read_array_metadata_v2(document).problems)
+    return found(safe_parse_array_metadata_v2(document).problems)
 
 
 def v2_array_as_a_node(document: Document) -> list[Found]:
-    problems = read_node_metadata_v2(v2_files(document, ".zarray")).problems
+    problems = safe_parse_node_metadata_v2(v2_files(document, ".zarray")).problems
     return from_files(found(problems), ".zarray")
 
 
@@ -305,7 +305,7 @@ def v2_listing(document: Document, kind: str, *, broken: bool = False) -> list[F
     }
     if broken:
         listing["extra"] = 1
-    problems = read_consolidated_metadata_v2(listing).problems
+    problems = safe_parse_consolidated_metadata_v2(listing).problems
     inside = [
         (("metadata", str(problem.loc[1])[2:], *problem.loc[2:]), problem.kind, problem.message)
         for problem in problems
@@ -332,11 +332,11 @@ def v2_array_in_a_broken_listing(document: Document) -> list[Found]:
 
 
 def v2_group(document: Document) -> list[Found]:
-    return found(read_group_metadata_v2(document).problems)
+    return found(safe_parse_group_metadata_v2(document).problems)
 
 
 def v2_group_as_a_node(document: Document) -> list[Found]:
-    problems = read_node_metadata_v2(v2_files(document, ".zgroup")).problems
+    problems = safe_parse_node_metadata_v2(v2_files(document, ".zgroup")).problems
     return from_files(found(problems), ".zgroup")
 
 

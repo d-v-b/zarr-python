@@ -5,9 +5,9 @@ readers report problems.
 
 The repair readers in `zarr_metadata.model` handle these documents:
 
-- `read_repaired_node_metadata_v3`
-- `read_repaired_node_metadata_v2`
-- `read_repaired_consolidated_metadata_v2`
+- `safe_parse_repaired_node_metadata_v3`
+- `safe_parse_repaired_node_metadata_v2`
+- `safe_parse_repaired_consolidated_metadata_v2`
 
 Each one works in three steps:
 

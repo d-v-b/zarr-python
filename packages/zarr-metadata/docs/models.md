@@ -17,7 +17,7 @@ Every document type has a reader in `zarr_metadata.model`. A reader does
 one read and returns a **reading**. A reading holds everything the read
 found, as values. Nothing is raised.
 
-`read_array_metadata_v3` returns:
+`safe_parse_array_metadata_v3` returns:
 
 - Each declaration as the context read it, with its location and the kind
   it was read as. The declaration is one of:
@@ -50,14 +50,14 @@ spelling of each declaration, read alone.
 
 ```python test="true" session="models"
 import json
-from zarr_metadata.model import read_array_metadata_v3
+from zarr_metadata.model import safe_parse_array_metadata_v3
 from zarr_metadata.definition import canonical_of, with_problems
 from zarr_metadata.v3.definition import CORE_CONTEXT
 
 with open("zarr.json", "rb") as f:
     raw = json.load(f)
 
-reading = read_array_metadata_v3(raw)
+reading = safe_parse_array_metadata_v3(raw)
 beyond_core = [
     loc
     for loc, declaration in reading.declarations()
@@ -72,14 +72,14 @@ metadata = reading.metadata  # None when reading.problems is not empty
 
 The other v3 readers work the same way:
 
-- `read_group_metadata_v3` reads a group. It checks the envelope of the
+- `safe_parse_group_metadata_v3` reads a group. It checks the envelope of the
   group's `consolidated_metadata`. It does not read the documents that
   member lists. See [Consolidated metadata](consolidated-metadata.md).
-- `read_node_metadata_v3` reads a `zarr.json` of either kind. It picks the
+- `safe_parse_node_metadata_v3` reads a `zarr.json` of either kind. It picks the
   kind from the document's
   [`node_type`](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/core/index.html#node-type).
   If `node_type` names neither kind, the reading is a
-  `ZarrV3UnknownNodeMetadataReading` with the problems. Only `zarr_format`
+  `ZarrV3UnknownNodeMetadataSafeParseResult` with the problems. Only `zarr_format`
   is read in that case, so a document of another format is reported as
   not v3.
 - `node_metadata_from_json_v3` and `node_metadata_from_key_value_v3` build
@@ -92,16 +92,16 @@ declarations each member holds. Then the members are compared with each
 other, on a document that meets the conditions in
 [Checks across the document](validation-rules.md#checks-across-the-document).
 
-- `read_array_metadata_v2` reads an array document with its attributes
+- `safe_parse_array_metadata_v2` reads an array document with its attributes
   under `attributes`. Its declarations are the `dtype`, the `compressor`
   and each entry of `filters`. In the reading, a `compressor` or
   `filters` that the document writes as `null` is `None`. A `compressor`
   is `UNSET` when the document does not have it, or when it is neither an
   object nor `null`. A `filters` is `UNSET` when the document does not
   have it, or when it is neither an array nor `null`.
-- `read_group_metadata_v2` reads a group document. A group has no
+- `safe_parse_group_metadata_v2` reads a group document. A group has no
   declarations, and no member that depends on another.
-- `read_node_metadata_v2` reads the files of a node, each as decoded
+- `safe_parse_node_metadata_v2` reads the files of a node, each as decoded
   JSON: a `.zarray` or a `.zgroup`, and a `.zattrs` when there is one. A
   v2 document has no `node_type`, so the file says which kind the node
   is. Each problem is located in the file that holds it.
@@ -301,7 +301,7 @@ A model has two lists of what its context does not recognize:
   empty, every unclaimed declaration has `"must_understand": false` or is
   inside a declaration that has it. To check a document with such a
   declaration left out, pass the revised document to
-  `read_openable_node_metadata_v3`.
+  `safe_parse_openable_node_metadata_v3`.
 
 ## Equality
 

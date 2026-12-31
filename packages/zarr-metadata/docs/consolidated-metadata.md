@@ -80,11 +80,11 @@ envelope.
 A reader can use the member as a source of child documents, in place of
 the store. There are two ways:
 
-- Read one document with `read_node_metadata_v3` when that node is opened.
+- Read one document with `safe_parse_node_metadata_v3` when that node is opened.
 - Read all of them at once, with one of:
     - the group's `consolidated()`,
     - `ZarrV3ConsolidatedMetadata`,
-    - `read_consolidated_metadata_v3`, which returns problems instead of
+    - `safe_parse_consolidated_metadata_v3`, which returns problems instead of
       raising them.
 
 Either way, a document with a problem fails only when it is read.
@@ -129,7 +129,7 @@ The format comes from zarr-python
 specification defines it.
 
 `ZarrV2ConsolidatedMetadata` reads such a document.
-`read_consolidated_metadata_v2` does the same, but returns problems instead
+`safe_parse_consolidated_metadata_v2` does the same, but returns problems instead
 of raising them. Both take a `context`. The default is `CORE_V2_CONTEXT`.
 
 How the members of `metadata` are read:
@@ -142,5 +142,5 @@ How the members of `metadata` are read:
 `to_json` returns the documents as written, each under its store key.
 
 The `.zmetadata` that zarr-python 3 writes for a v2 hierarchy has a known
-bug. `read_repaired_consolidated_metadata_v2` undoes it. See
+bug. `safe_parse_repaired_consolidated_metadata_v2` undoes it. See
 [Repairing known writer bugs](repair.md).

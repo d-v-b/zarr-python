@@ -53,7 +53,9 @@ def _accepts(read: Callable[..., object]) -> Callable[[Context], bool]:
 
 
 ENTRY_POINTS: dict[str, Callable[..., object]] = {
-    "read_array_metadata_v3": lambda context: zm.read_array_metadata_v3(BAD, context=context),
+    "safe_parse_array_metadata_v3": lambda context: zm.safe_parse_array_metadata_v3(
+        BAD, context=context
+    ),
     "ZarrV3ArrayMetadata": lambda context: zm.ZarrV3ArrayMetadata(BAD, context=context),
     "ZarrV3ArrayMetadata.from_json": lambda context: zm.ZarrV3ArrayMetadata.from_json(
         BAD, context=context
@@ -70,17 +72,19 @@ ENTRY_POINTS: dict[str, Callable[..., object]] = {
     "ZarrV3ConsolidatedMetadata.from_json": lambda context: zm.ZarrV3ConsolidatedMetadata.from_json(
         GROUP["consolidated_metadata"], context=context
     ),
-    "read_consolidated_metadata_v3": lambda context: zm.read_consolidated_metadata_v3(
+    "safe_parse_consolidated_metadata_v3": lambda context: zm.safe_parse_consolidated_metadata_v3(
         GROUP["consolidated_metadata"], context=context
     ),
-    "read_node_metadata_v3": lambda context: zm.read_node_metadata_v3(BAD, context=context),
+    "safe_parse_node_metadata_v3": lambda context: zm.safe_parse_node_metadata_v3(
+        BAD, context=context
+    ),
     "node_metadata_from_json_v3": lambda context: zm.node_metadata_from_json_v3(
         BAD, context=context
     ),
     "node_metadata_from_key_value_v3": lambda context: zm.node_metadata_from_key_value_v3(
         STORE_A, context=context
     ),
-    "read_repaired_node_metadata_v3": lambda context: zm.read_repaired_node_metadata_v3(
+    "safe_parse_repaired_node_metadata_v3": lambda context: zm.safe_parse_repaired_node_metadata_v3(
         BAD, context=context
     ),
     "default_group_metadata_v3": lambda context: zm.default_group_metadata_v3(
@@ -93,7 +97,9 @@ ENTRY_POINTS: dict[str, Callable[..., object]] = {
 """Each entry point that reads `BAD`, as a document or as an entry of consolidated metadata."""
 
 GROUP_ENTRY_POINTS: dict[str, Callable[..., object]] = {
-    "read_group_metadata_v3": lambda context: zm.read_group_metadata_v3(GROUP, context=context),
+    "safe_parse_group_metadata_v3": lambda context: zm.safe_parse_group_metadata_v3(
+        GROUP, context=context
+    ),
     "ZarrV3GroupMetadata": lambda context: zm.ZarrV3GroupMetadata(GROUP, context=context),
     "ZarrV3GroupMetadata.from_json": lambda context: zm.ZarrV3GroupMetadata.from_json(
         GROUP, context=context
@@ -104,7 +110,9 @@ GROUP_ENTRY_POINTS: dict[str, Callable[..., object]] = {
     "ZarrV3GroupMetadata.create_default": lambda context: zm.ZarrV3GroupMetadata.create_default(
         consolidated_metadata=GROUP["consolidated_metadata"], context=context
     ),
-    "read_node_metadata_v3-group": lambda context: zm.read_node_metadata_v3(GROUP, context=context),
+    "safe_parse_node_metadata_v3-group": lambda context: zm.safe_parse_node_metadata_v3(
+        GROUP, context=context
+    ),
     "node_metadata_from_key_value_v3-group": lambda context: zm.node_metadata_from_key_value_v3(
         STORE_G, context=context
     ),

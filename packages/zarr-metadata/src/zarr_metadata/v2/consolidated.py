@@ -30,7 +30,7 @@ class ZarrV2ConsolidatedMetadataJSON(TypedDict):
     runtime to narrow the value.
 
     The document has exactly these two members. The type is not declared closed, but
-    `read_consolidated_metadata_v2` reports any other member as a problem.
+    `safe_parse_consolidated_metadata_v2` reports any other member as a problem.
     """
 
     zarr_consolidated_format: Literal[1]

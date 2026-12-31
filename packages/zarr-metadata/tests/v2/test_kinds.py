@@ -9,7 +9,7 @@ from typing_extensions import TypedDict
 
 from zarr_metadata.definition import AcceptedDeclaration, EmptyConfiguration
 from zarr_metadata.definition._definition import declaration_kind
-from zarr_metadata.model import ZarrV2ArrayMetadata, read_array_metadata_v2
+from zarr_metadata.model import ZarrV2ArrayMetadata, safe_parse_array_metadata_v2
 from zarr_metadata.v2 import definition as v2_definition
 from zarr_metadata.v2._definition import parse_typestr
 from zarr_metadata.v2.definition import (
@@ -217,7 +217,7 @@ def test_a_v2_codec_declaration_is_read_as_a_codec_wherever_its_alias_annotates_
     """`ZarrV2CodecDeclaration` annotates a member that holds a v2 codec, and a context reads what the member holds as a v2 codec. The members are a document's `compressor`, each entry of its `filters`, and a member of a codec's own parameters. The alias is public, beside `ZarrV2DataTypeDeclaration`."""
     assert declaration_kind(ZarrV2CodecDeclaration) is ZarrV2CodecDefinition
     assert {"ZarrV2CodecDeclaration", "ZarrV2DataTypeDeclaration"} <= set(v2_definition.__all__)
-    reading = read_array_metadata_v2(_WRAPPED, context=_WRAP_CONTEXT)
+    reading = safe_parse_array_metadata_v2(_WRAPPED, context=_WRAP_CONTEXT)
     assert reading.problems == ()
     assert [(loc, type(found), found.name) for loc, found in reading.declarations()] == [
         (("dtype",), AcceptedDeclaration, "|u1"),
@@ -231,5 +231,5 @@ def test_error_a_problem_in_a_v2_codec_that_a_codec_holds_is_located_where_it_is
     """A problem in a v2 codec that another codec's parameters hold is located in the document, through the member that holds it."""
     bad = {**_WRAPPED, "compressor": {"id": "acme_wrap", "inner": {"id": "zlib", "level": 99}}}
     assert [
-        (p.loc, p.kind) for p in read_array_metadata_v2(bad, context=_WRAP_CONTEXT).problems
+        (p.loc, p.kind) for p in safe_parse_array_metadata_v2(bad, context=_WRAP_CONTEXT).problems
     ] == [(("compressor", "inner", "level"), "invalid_value")]

@@ -61,14 +61,14 @@ its `nested` declarations as the context read them. `AcceptedDeclaration` and
 `configuration` and a `to_json()`, which returns the declaration as a document
 writes it. Two of them are equal when they read the same, however each was spelled.
 
-A whole v3 array document is read by `read_array_metadata_v3`, in
+A whole v3 array document is read by `safe_parse_array_metadata_v3`, in
 `zarr_metadata.model`. Its reading returns each declaration with its location in the
 document.
 
 **Problems.** A problem is a value, not an exception: `ValidationProblem(loc,
 message, kind)`. `kind` is one of `invalid_type`, `invalid_value`, `missing_key`,
 `unknown_key`, `invalid_json` and `unclaimed_declaration`. Only
-`read_openable_node_metadata_v3` reports `unclaimed_declaration`. A problem stores
+`safe_parse_openable_node_metadata_v3` reports `unclaimed_declaration`. A problem stores
 the content of its message as data. `input` is the value found at `loc`. `ctx` is
 what was expected, when that is more than a type: the bounds `{"ge": 0, "le": 9}`,
 or the values of a closed set. For an `unclaimed_declaration` problem it can hold

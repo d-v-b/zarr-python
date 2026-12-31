@@ -22,22 +22,22 @@ from zarr_metadata.model import (
     UNSET,
     ZarrV2ConsolidatedMetadata,
     ZarrV2GroupMetadata,
-    ZarrV2GroupMetadataReading,
+    ZarrV2GroupMetadataSafeParseResult,
     ZarrV2GroupMetadataUpdate,
     ZarrV3ArrayMetadata,
-    ZarrV3ArrayMetadataReading,
+    ZarrV3ArrayMetadataSafeParseResult,
     ZarrV3ArrayMetadataUpdate,
     ZarrV3ConsolidatedMetadata,
     ZarrV3GroupMetadata,
-    ZarrV3GroupMetadataReading,
+    ZarrV3GroupMetadataSafeParseResult,
     ZarrV3GroupMetadataUpdate,
-    ZarrV3UnknownNodeMetadataReading,
+    ZarrV3UnknownNodeMetadataSafeParseResult,
     node_metadata_from_json_v3,
     node_metadata_from_key_value_v3,
-    read_consolidated_metadata_v3,
-    read_group_metadata_v2,
-    read_group_metadata_v3,
-    read_node_metadata_v3,
+    safe_parse_consolidated_metadata_v3,
+    safe_parse_group_metadata_v2,
+    safe_parse_group_metadata_v3,
+    safe_parse_node_metadata_v3,
 )
 from zarr_metadata.model._group_v3 import GroupMembersV3
 from zarr_metadata.problems import MetadataValidationError, ValidationProblem
@@ -124,19 +124,21 @@ def test_group_v3_bad_attributes() -> None:
     [
         pytest.param(
             {"zarr_format": 2.0},
-            read_group_metadata_v2,
+            safe_parse_group_metadata_v2,
             id="v2",
         ),
         pytest.param(
             {"zarr_format": 3.0, "node_type": "group"},
-            read_group_metadata_v3,
+            safe_parse_group_metadata_v3,
             id="v3",
         ),
     ],
 )
 def test_group_zarr_format_rejects_float(
     document: object,
-    read: Callable[[object], ZarrV2GroupMetadataReading | ZarrV3GroupMetadataReading],
+    read: Callable[
+        [object], ZarrV2GroupMetadataSafeParseResult | ZarrV3GroupMetadataSafeParseResult
+    ],
 ) -> None:
     """Integer-valued floats do not satisfy integer format literals. The float is the wrong type, as `4.0` is in `shape` and `1.0` in a codec's integer literal."""
     problems = read(document).problems
@@ -161,7 +163,8 @@ def _v3_declaration_problems(declaration: object) -> list[tuple[tuple[str | int,
     [
         (
             lambda: [
-                (p.loc, p.kind) for p in read_group_metadata_v2({"zarr_format": 2, "x": 1}).problems
+                (p.loc, p.kind)
+                for p in safe_parse_group_metadata_v2({"zarr_format": 2, "x": 1}).problems
             ],
             [(("x",), "unknown_key")],
         ),
@@ -174,7 +177,7 @@ def _v3_declaration_problems(declaration: object) -> list[tuple[tuple[str | int,
         (
             lambda: [
                 (p.loc, p.kind)
-                for p in read_group_metadata_v3(
+                for p in safe_parse_group_metadata_v3(
                     _group(consolidated_metadata={**_inline(), "x": 1})
                 ).problems
             ],
@@ -252,9 +255,9 @@ def test_group_v3_extension_fields_are_validated() -> None:
         "node_type": "group",
         "ext": {"must_understand": False, "payload": object()},
     }
-    assert [(problem.loc, problem.kind) for problem in read_group_metadata_v3(doc).problems] == [
-        (("ext", "payload"), "invalid_type")
-    ]
+    assert [
+        (problem.loc, problem.kind) for problem in safe_parse_group_metadata_v3(doc).problems
+    ] == [(("ext", "payload"), "invalid_type")]
 
 
 def test_group_v3_key_value_roundtrip() -> None:
@@ -280,13 +283,13 @@ def test_a_v2_group_nested_as_deep_as_a_reader_walks_is_read_and_written() -> No
     for _ in range(JSON_DEPTH - 2):
         attributes = {"x": attributes}
     document = {"zarr_format": 2, "attributes": attributes}
-    assert read_group_metadata_v2(document).problems == ()
+    assert safe_parse_group_metadata_v2(document).problems == ()
     model = ZarrV2GroupMetadata.from_json(document)
     assert json_text(model.to_json()) == json_text(cast("JSONValue", document))
     assert ZarrV2GroupMetadata.from_key_value(model.to_key_value()) == model
     assert pickle.loads(pickle.dumps(model)) == model
     assert copy.deepcopy(model) == model
-    problems = read_group_metadata_v2({**document, "attributes": {"x": attributes}}).problems
+    problems = safe_parse_group_metadata_v2({**document, "attributes": {"x": attributes}}).problems
     assert [(problem.kind, len(problem.loc)) for problem in problems] == [
         ("invalid_value", JSON_DEPTH)
     ]
@@ -312,9 +315,9 @@ def test_a_chain_of_consolidated_groups_is_bounded_by_the_levels_a_reader_walks(
     """Each document is read from its location in the input document, so a chain is bounded like any other nesting: by a group, which refines its consolidated metadata without reading the documents, and by the consolidated metadata, which reads each document. Previously the reader used three stack frames per document with no bound, and a 20 KB chain overflowed."""
     depth = f"nested deeper than the {JSON_DEPTH} levels a reader walks"
     deepest = (JSON_DEPTH - 1) // 3
-    assert read_group_metadata_v3(_chain_of_groups(deepest)).problems == ()
+    assert safe_parse_group_metadata_v3(_chain_of_groups(deepest)).problems == ()
     member = _chain_of_groups(deepest)["consolidated_metadata"]
-    problems = read_consolidated_metadata_v3(member).problems
+    problems = safe_parse_consolidated_metadata_v3(member).problems
     assert all(len(problem.loc) < JSON_DEPTH - 1 for problem in problems)
     assert {problem.message for problem in problems} == {
         'expected a node the group lists, got "/a/a", which "/a" lists alone'
@@ -323,9 +326,9 @@ def test_a_chain_of_consolidated_groups_is_bounded_by_the_levels_a_reader_walks(
         chain = _chain_of_groups(documents)
         assert [
             (len(problem.loc), problem.message)
-            for problem in read_group_metadata_v3(chain).problems
+            for problem in safe_parse_group_metadata_v3(chain).problems
         ] == [(JSON_DEPTH, depth)]
-        problems = read_consolidated_metadata_v3(chain["consolidated_metadata"]).problems
+        problems = safe_parse_consolidated_metadata_v3(chain["consolidated_metadata"]).problems
         # Located in the member, one level below the group document.
         assert [
             (len(problem.loc) + 1, problem.message)
@@ -335,7 +338,7 @@ def test_a_chain_of_consolidated_groups_is_bounded_by_the_levels_a_reader_walks(
 
 
 def test_a_consolidated_document_is_read_from_where_it_sits() -> None:
-    """A consolidated document's levels are counted from the root of the input document. So a document that `read_node_metadata_v3` accepts on its own can be too deep when nested. A group refuses each container past the cap, and so does its consolidated metadata, read on its own, at the same place in each document."""
+    """A consolidated document's levels are counted from the root of the input document. So a document that `safe_parse_node_metadata_v3` accepts on its own can be too deep when nested. A group refuses each container past the cap, and so does its consolidated metadata, read on its own, at the same place in each document."""
     depth = f"nested deeper than the {JSON_DEPTH} levels a reader walks"
 
     def nested(levels: int) -> dict[str, object]:
@@ -361,17 +364,18 @@ def test_a_consolidated_document_is_read_from_where_it_sits() -> None:
             {"name": "acme.x", "configuration": {"y": nested(JSON_DEPTH - 6)}},
         ],
     }
-    assert read_node_metadata_v3(group).problems == ()
-    assert read_node_metadata_v3(array).problems == ()
+    assert safe_parse_node_metadata_v3(group).problems == ()
+    assert safe_parse_node_metadata_v3(array).problems == ()
     member = {"kind": "inline", "must_understand": False, "metadata": {"g": group, "h": array}}
     document = {"zarr_format": 3, "node_type": "group", "consolidated_metadata": member}
     assert [
-        (len(problem.loc), problem.message) for problem in read_group_metadata_v3(document).problems
+        (len(problem.loc), problem.message)
+        for problem in safe_parse_group_metadata_v3(document).problems
     ] == [(JSON_DEPTH, depth)] * 4
     # Located in the member, one level below the group document.
     assert [
         (problem.loc[:4], len(problem.loc) + 1)
-        for problem in read_consolidated_metadata_v3(member).problems
+        for problem in safe_parse_consolidated_metadata_v3(member).problems
     ] == [
         (("metadata", "g", "attributes", "a"), JSON_DEPTH),
         (("metadata", "g", "acme_extra", "a"), JSON_DEPTH),
@@ -398,7 +402,7 @@ def test_a_document_a_level_before_the_cap_holds_its_scalars_and_nothing_else() 
         return document
 
     scalars: dict[str, object] = {"zarr_format": 3, "node_type": "group"}
-    problems = read_group_metadata_v3(a_level_before_the_cap(scalars)).problems
+    problems = safe_parse_group_metadata_v3(a_level_before_the_cap(scalars)).problems
     assert all(len(problem.loc) < JSON_DEPTH for problem in problems)
     array = ZarrV3ArrayMetadata.create_default(shape=(2,)).to_json()
     for document in ({**scalars, "attributes": {"a": 1}}, dict(array)):
@@ -406,7 +410,7 @@ def test_a_document_a_level_before_the_cap_holds_its_scalars_and_nothing_else() 
             key for key, item in document.items() if isinstance(item, (dict, list, tuple))
         )
         assert len(containers) != 0
-        problems = read_group_metadata_v3(a_level_before_the_cap(document)).problems
+        problems = safe_parse_group_metadata_v3(a_level_before_the_cap(document)).problems
         assert sorted(
             (problem.loc[-1], len(problem.loc), problem.message)
             for problem in problems
@@ -418,7 +422,7 @@ def test_a_listing_key_too_long_to_write_is_shown_by_its_size(
     interpreter_writes_4300_digits: None,
 ) -> None:
     member = {"kind": "inline", "must_understand": False, "metadata": {10**5000: 1}}
-    (problem,) = read_consolidated_metadata_v3(member).problems
+    (problem,) = safe_parse_consolidated_metadata_v3(member).problems
     assert problem.message == f"non-string key an integer of {(10**5000).bit_length()} bits"
 
 
@@ -437,7 +441,7 @@ def test_a_group_reads_the_documents_it_holds_from_where_they_sit() -> None:
         "consolidated_metadata": {**_INLINE_ENVELOPE, "metadata": {"a": child.to_json()}},
     }
     depth = f"nested deeper than the {JSON_DEPTH} levels a reader walks"
-    assert [(len(p.loc), p.message) for p in read_group_metadata_v3(written).problems] == [
+    assert [(len(p.loc), p.message) for p in safe_parse_group_metadata_v3(written).problems] == [
         (JSON_DEPTH, depth)
     ]
     with pytest.raises(MetadataValidationError):
@@ -614,7 +618,7 @@ def test_consolidated_v3_not_a_mapping() -> None:
         ZarrV3ConsolidatedMetadata.from_json(5)
 
 
-# --- read_group_metadata_v3 ------------------------------------------------
+# --- safe_parse_group_metadata_v3 ------------------------------------------------
 
 LITTLE: ZarrV3NamedConfigJSON = {"name": "bytes", "configuration": {"endian": "little"}}
 GZIP_99 = {"name": "gzip", "configuration": {"level": 99}}
@@ -637,7 +641,7 @@ def _group(**members: object) -> dict[str, object]:
 
 def test_error_a_consolidated_envelope_reports_the_members_it_lacks_in_its_order() -> None:
     document = _group(consolidated_metadata={"kind": "inline"})
-    assert [(p.loc, p.kind) for p in read_group_metadata_v3(document).problems] == [
+    assert [(p.loc, p.kind) for p in safe_parse_group_metadata_v3(document).problems] == [
         (("consolidated_metadata", "must_understand"), "missing_key"),
         (("consolidated_metadata", "metadata"), "missing_key"),
     ]
@@ -714,8 +718,8 @@ def _declarations_of_an_array(*at: str | int) -> list[tuple[str | int, ...]]:
 def test_consolidated_metadata_reads_each_document_it_lists(
     member: dict[str, object], paths: list[str], locs: list[tuple[str | int, ...]]
 ) -> None:
-    """`read_consolidated_metadata_v3` reads each document a member lists as the node its `node_type` declares, and the reading's declarations are each listed array's declarations, located in the member. The model equals the one the constructor builds."""
-    reading = read_consolidated_metadata_v3(member)
+    """`safe_parse_consolidated_metadata_v3` reads each document a member lists as the node its `node_type` declares, and the reading's declarations are each listed array's declarations, located in the member. The model equals the one the constructor builds."""
+    reading = safe_parse_consolidated_metadata_v3(member)
     assert reading.problems == ()
     assert reading.metadata is not None
     assert list(reading.metadata.metadata) == paths
@@ -743,7 +747,7 @@ def test_error_a_document_in_consolidated_metadata_is_at_a_node_s_path_below_the
     # stores it. The group's own path, "/", and this path make the node's path.
     member = _inline(**{path: _group()})
     message = f"expected the path of a node below the group, got {json.dumps(path)}, which {fault}"
-    assert read_consolidated_metadata_v3(member).problems == (
+    assert safe_parse_consolidated_metadata_v3(member).problems == (
         ValidationProblem(("metadata", path), message, "invalid_value"),
     )
 
@@ -764,7 +768,7 @@ def test_error_no_document_in_consolidated_metadata_is_below_an_array(
     # names each node by its path in the hierarchy below the group.
     member = _inline(**documents)
     message = f'expected a node below a group, got "/{path}", below the array "/a"'
-    assert read_consolidated_metadata_v3(member).problems == (
+    assert safe_parse_consolidated_metadata_v3(member).problems == (
         ValidationProblem(("metadata", path), message, "invalid_value"),
     )
 
@@ -773,7 +777,7 @@ def test_a_document_of_no_node_type_is_taken_as_a_group_s() -> None:
     # The document's own problem is reported at its location, and the nodes
     # below it are not refused because of it.
     member = _inline(a={"zarr_format": 3, "node_type": "x"}, **{"a/b": _array()})
-    assert [(p.loc, p.kind) for p in read_consolidated_metadata_v3(member).problems] == [
+    assert [(p.loc, p.kind) for p in safe_parse_consolidated_metadata_v3(member).problems] == [
         ((*A, "node_type"), "invalid_value")
     ]
 
@@ -782,7 +786,9 @@ def test_error_consolidated_metadata_holds_the_group_holding_each_document() -> 
     # The nearest missing group above a node is reported once, with a count
     # of the missing groups above it, up to the group that holds the documents.
     member = _inline(**{"a/b/c": _array(), "a/b/d": _array()})
-    assert [(p.loc, p.message, p.kind) for p in read_consolidated_metadata_v3(member).problems] == [
+    assert [
+        (p.loc, p.message, p.kind) for p in safe_parse_consolidated_metadata_v3(member).problems
+    ] == [
         (
             ("metadata", "a/b"),
             'missing the group holding "/a/b/c", and 1 group above it',
@@ -794,7 +800,7 @@ def test_error_consolidated_metadata_holds_the_group_holding_each_document() -> 
 def test_error_a_consolidated_metadata_key_that_is_not_a_string() -> None:
     listing: dict[object, object] = {"a": _array(), 1: _array()}
     document = _group(consolidated_metadata={**_inline(), "metadata": listing})
-    assert [(p.loc, p.kind) for p in read_group_metadata_v3(document).problems] == [
+    assert [(p.loc, p.kind) for p in safe_parse_group_metadata_v3(document).problems] == [
         (("consolidated_metadata", "metadata"), "invalid_type")
     ]
 
@@ -856,9 +862,9 @@ def test_a_listed_group_s_own_listing_lists_what_the_group_lists(
 ) -> None:
     """A group listed in consolidated metadata may list nodes of its own, and each must be listed by the outer member too, with the same node type. A group holding the member does not read the listings, so it reads without problems."""
     member = _inline(g=_group(consolidated_metadata=_inline(**listed)), **flat)
-    problems = read_consolidated_metadata_v3(member).problems
+    problems = safe_parse_consolidated_metadata_v3(member).problems
     assert [(p.loc, p.message, p.kind) for p in problems] == expected
-    assert read_group_metadata_v3(_group(consolidated_metadata=member)).problems == ()
+    assert safe_parse_group_metadata_v3(_group(consolidated_metadata=member)).problems == ()
 
 
 def test_each_document_its_consolidated_metadata_holds_is_read_once() -> None:
@@ -882,10 +888,11 @@ def test_each_document_its_consolidated_metadata_holds_is_read_once() -> None:
     array = _array(codecs=[LITTLE, {"name": "gzip", "configuration": {"level": 5}}])
     member = _inline(a=array)
     assert (
-        read_group_metadata_v3(_group(consolidated_metadata=member), context=context).problems == ()
+        safe_parse_group_metadata_v3(_group(consolidated_metadata=member), context=context).problems
+        == ()
     )
     assert reads == []
-    assert read_consolidated_metadata_v3(member, context=context).problems == ()
+    assert safe_parse_consolidated_metadata_v3(member, context=context).problems == ()
     assert reads == [{"level": 5}]
     ZarrV3ConsolidatedMetadata(member, context=context)
     assert len(reads) == 2
@@ -893,12 +900,14 @@ def test_each_document_its_consolidated_metadata_holds_is_read_once() -> None:
 
 def test_error_a_group_document_that_is_not_an_object_reads_as_nothing() -> None:
     not_an_object = ValidationProblem((), "expected an object", "invalid_type")
-    assert read_group_metadata_v3([1]) == ZarrV3GroupMetadataReading(problems=(not_an_object,))
+    assert safe_parse_group_metadata_v3([1]) == ZarrV3GroupMetadataSafeParseResult(
+        problems=(not_an_object,)
+    )
 
 
 def test_error_a_group_document_with_a_problem_reads_as_no_model() -> None:
     """A group document with a problem of its own reads as its problems and no model."""
-    reading = read_group_metadata_v3(
+    reading = safe_parse_group_metadata_v3(
         _group(attributes=5, consolidated_metadata=_inline(a=_array()))
     )
     assert [(p.loc, p.kind) for p in reading.problems] == [(("attributes",), "invalid_type")]
@@ -921,35 +930,43 @@ def test_error_consolidated_metadata_with_a_problem_reads_as_no_model(
     member: dict[str, object], problems: list[tuple[tuple[str | int, ...], str]]
 ) -> None:
     """A problem in a listed document is a problem of the member, located at the document's path, and the reading holds no model. The group holding the member has no problem."""
-    reading = read_consolidated_metadata_v3(member)
+    reading = safe_parse_consolidated_metadata_v3(member)
     assert [(p.loc, p.kind) for p in reading.problems] == problems
     assert reading.metadata is None
-    assert read_group_metadata_v3(_group(consolidated_metadata=member)).problems == ()
+    assert safe_parse_group_metadata_v3(_group(consolidated_metadata=member)).problems == ()
 
 
-# --- read_node_metadata_v3 -------------------------------------------------
+# --- safe_parse_node_metadata_v3 -------------------------------------------------
 
 
 @pytest.mark.parametrize(
     ("document", "reading", "problems"),
     [
-        (_array(), ZarrV3ArrayMetadataReading, []),
-        (_group(attributes={"a": 1}), ZarrV3GroupMetadataReading, []),
-        (_array(fill_value=300), ZarrV3ArrayMetadataReading, [(("fill_value",), "invalid_value")]),
-        (_group(attributes=5), ZarrV3GroupMetadataReading, [(("attributes",), "invalid_type")]),
+        (_array(), ZarrV3ArrayMetadataSafeParseResult, []),
+        (_group(attributes={"a": 1}), ZarrV3GroupMetadataSafeParseResult, []),
+        (
+            _array(fill_value=300),
+            ZarrV3ArrayMetadataSafeParseResult,
+            [(("fill_value",), "invalid_value")],
+        ),
+        (
+            _group(attributes=5),
+            ZarrV3GroupMetadataSafeParseResult,
+            [(("attributes",), "invalid_type")],
+        ),
     ],
     ids=["array", "group", "array-with-a-problem", "group-with-a-problem"],
 )
 def test_a_node_is_read_as_the_node_its_node_type_says(
     document: dict[str, object],
-    reading: type[ZarrV3ArrayMetadataReading | ZarrV3GroupMetadataReading],
+    reading: type[ZarrV3ArrayMetadataSafeParseResult | ZarrV3GroupMetadataSafeParseResult],
     problems: list[tuple[tuple[str | int, ...], str]],
 ) -> None:
     """The node is read the same way its own read would read it, and it has a model only when it has no problem."""
-    read = read_node_metadata_v3(document)
+    read = safe_parse_node_metadata_v3(document)
     assert type(read) is reading
     assert [(p.loc, p.kind) for p in read.problems] == problems
-    assert [(p.loc, p.kind) for p in read_node_metadata_v3(document).problems] == problems
+    assert [(p.loc, p.kind) for p in safe_parse_node_metadata_v3(document).problems] == problems
     assert (read.metadata is not None) is (len(problems) == 0)
 
 
@@ -960,8 +977,8 @@ def test_a_node_is_read_as_the_node_its_node_type_says(
 )
 def test_error_a_node_type_the_spec_does_not_define(node_type: object, kind: str) -> None:
     """Only the document's `zarr_format` (3 here) is read, so nothing else is checked."""
-    read = read_node_metadata_v3({**_array(), "node_type": node_type, "shape": "not a shape"})
-    assert isinstance(read, ZarrV3UnknownNodeMetadataReading)
+    read = safe_parse_node_metadata_v3({**_array(), "node_type": node_type, "shape": "not a shape"})
+    assert isinstance(read, ZarrV3UnknownNodeMetadataSafeParseResult)
     assert [(p.loc, p.kind) for p in read.problems] == [(("node_type",), kind)]
     assert read.metadata is None
     assert list(read.declarations()) == []
@@ -969,8 +986,8 @@ def test_error_a_node_type_the_spec_does_not_define(node_type: object, kind: str
 
 def test_error_a_document_without_a_node_type() -> None:
     document = {key: value for key, value in _array().items() if key != "node_type"}
-    read = read_node_metadata_v3(document)
-    assert isinstance(read, ZarrV3UnknownNodeMetadataReading)
+    read = safe_parse_node_metadata_v3(document)
+    assert isinstance(read, ZarrV3UnknownNodeMetadataSafeParseResult)
     assert [(p.loc, p.kind) for p in read.problems] == [(("node_type",), "missing_key")]
 
 
@@ -1002,16 +1019,16 @@ def test_error_a_document_without_a_node_type() -> None:
 def test_error_a_document_of_another_format_says_so(
     document: dict[str, object], problems: list[tuple[tuple[str | int, ...], str]]
 ) -> None:
-    read = read_node_metadata_v3(document)
-    assert isinstance(read, ZarrV3UnknownNodeMetadataReading)
+    read = safe_parse_node_metadata_v3(document)
+    assert isinstance(read, ZarrV3UnknownNodeMetadataSafeParseResult)
     assert [(p.loc, p.kind) for p in read.problems] == problems
     # The validator reads a node's type as the reader does.
-    assert [(p.loc, p.kind) for p in read_node_metadata_v3(document).problems] == problems
+    assert [(p.loc, p.kind) for p in safe_parse_node_metadata_v3(document).problems] == problems
 
 
 def test_error_a_node_that_is_not_an_object() -> None:
-    read = read_node_metadata_v3([_array()])
-    assert isinstance(read, ZarrV3UnknownNodeMetadataReading)
+    read = safe_parse_node_metadata_v3([_array()])
+    assert isinstance(read, ZarrV3UnknownNodeMetadataSafeParseResult)
     assert [(p.loc, p.kind) for p in read.problems] == [((), "invalid_type")]
 
 
@@ -1180,13 +1197,13 @@ def test_group_v3_literals_enforced() -> None:
     """A v3 group doc with wrong zarr_format or node_type is rejected with invalid_value."""
     base = ZarrV3GroupMetadata.create_default().to_json()
     for key, bad in (("zarr_format", 2), ("node_type", "array")):
-        problems = read_group_metadata_v3(dict(base) | {key: bad}).problems
+        problems = safe_parse_group_metadata_v3(dict(base) | {key: bad}).problems
         assert [(p.loc, p.kind) for p in problems] == [((key,), "invalid_value")], key
 
 
 def test_group_v2_zarr_format_literal_enforced() -> None:
     """A v2 group doc claiming zarr_format 3 is rejected with invalid_value."""
-    problems = read_group_metadata_v2({"zarr_format": 3}).problems
+    problems = safe_parse_group_metadata_v2({"zarr_format": 3}).problems
     assert [(p.loc, p.kind) for p in problems] == [(("zarr_format",), "invalid_value")]
 
 
@@ -1216,7 +1233,7 @@ def test_group_v3_reader_agrees_with_from_json_on_consolidated() -> None:
         },
     )
     for doc in bad_docs:
-        assert read_group_metadata_v3(doc).problems != (), doc
+        assert safe_parse_group_metadata_v3(doc).problems != (), doc
         with pytest.raises(MetadataValidationError):
             ZarrV3GroupMetadata.from_json(doc)
 
@@ -1241,7 +1258,7 @@ def test_group_v3_valid_consolidated_passes_the_reader(listed: dict[str, object]
             "metadata": {"a": listed, "g": {"zarr_format": 3, "node_type": "group"}},
         },
     }
-    assert read_group_metadata_v3(doc).problems == ()
+    assert safe_parse_group_metadata_v3(doc).problems == ()
     assert ZarrV3GroupMetadata(doc).to_json() == arrays_to_tuples(doc)
 
 
@@ -1298,7 +1315,7 @@ def test_group_must_understand_fields_partition() -> None:
 def test_error_a_null_consolidated_metadata_is_a_value_the_document_wrote() -> None:
     """zarr-python 3.0 and 3.1 wrote `consolidated_metadata: null`. The spec requires an object, and the package treats nothing else as valid. A reader of those stores must remove the key first."""
     null_doc = {"zarr_format": 3, "node_type": "group", "consolidated_metadata": None}
-    assert [(p.loc, p.kind) for p in read_group_metadata_v3(null_doc).problems] == [
+    assert [(p.loc, p.kind) for p in safe_parse_group_metadata_v3(null_doc).problems] == [
         (("consolidated_metadata",), "invalid_type")
     ]
     with pytest.raises(MetadataValidationError):
@@ -1395,9 +1412,9 @@ def test_error_a_listed_group_s_own_listing_holds_the_documents_the_group_lists(
     same = _array(shape=(4,), attributes={"a": 1})
     other = _array(shape=(9,), attributes={"a": 1})
     agreed = _inline(b=_group(consolidated_metadata=_inline(c=same)), **{"b/c": same})
-    assert read_consolidated_metadata_v3(agreed).problems == ()
+    assert safe_parse_consolidated_metadata_v3(agreed).problems == ()
     contradicted = _inline(b=_group(consolidated_metadata=_inline(c=other)), **{"b/c": same})
-    found = read_consolidated_metadata_v3(contradicted).problems
+    found = safe_parse_consolidated_metadata_v3(contradicted).problems
     at = ("metadata", "b", "consolidated_metadata", "metadata", "c")
     assert [(p.loc, p.kind) for p in found] == [(at, "invalid_value")]
     assert "/b/c" in found[0].message
@@ -1428,7 +1445,7 @@ def test_error_a_listed_document_with_its_own_problem_is_reported_for_that_probl
     document = _inline(
         g=_group(consolidated_metadata=_inline(x=_group(**nested))), **{"g/x": _group(**outer)}
     )
-    found = read_consolidated_metadata_v3(document).problems
+    found = safe_parse_consolidated_metadata_v3(document).problems
     assert [(p.loc, p.kind) for p in found] == [(at, "invalid_type")]
 
 
@@ -1439,7 +1456,7 @@ def test_error_a_listed_document_with_only_an_unknown_key_is_still_compared() ->
     document = _inline(
         g=_group(consolidated_metadata=_inline(x=nested)), **{"g/x": _group(attributes={"a": 2})}
     )
-    found = read_consolidated_metadata_v3(document).problems
+    found = safe_parse_consolidated_metadata_v3(document).problems
     x = ("metadata", "g", "consolidated_metadata", "metadata", "x")
     assert [(p.loc, p.kind) for p in found] == [
         ((*x, "consolidated_metadata", "foo"), "unknown_key"),
@@ -1450,7 +1467,7 @@ def test_error_a_listed_document_with_only_an_unknown_key_is_still_compared() ->
 def test_error_a_model_inside_consolidated_metadata_is_not_json() -> None:
     """A group holds its consolidated metadata as JSON, so a node model inside the member is a value that is not JSON. `ZarrV3ConsolidatedMetadata` is the place that takes node models as entries."""
     member = _inline(a=ZarrV3ArrayMetadata.create_default())
-    problems = read_group_metadata_v3(_group(consolidated_metadata=member)).problems
+    problems = safe_parse_group_metadata_v3(_group(consolidated_metadata=member)).problems
     assert [(p.loc, p.kind) for p in problems] == [(("consolidated_metadata", *A), "invalid_type")]
     with pytest.raises(MetadataValidationError):
         ZarrV3GroupMetadata.create_default(consolidated_metadata=cast("Any", member))
@@ -1472,9 +1489,9 @@ def test_error_the_unset_sentinel_at_consolidated_metadata_is_not_an_absent_memb
         "attributes": {},
         "consolidated_metadata": UNSET,
     }
-    assert [(found.loc, found.kind) for found in read_group_metadata_v3(document).problems] == [
-        (("consolidated_metadata",), "invalid_type")
-    ]
+    assert [
+        (found.loc, found.kind) for found in safe_parse_group_metadata_v3(document).problems
+    ] == [(("consolidated_metadata",), "invalid_type")]
     with pytest.raises(MetadataValidationError):
         ZarrV3GroupMetadata(document)
 

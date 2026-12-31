@@ -57,13 +57,13 @@ from zarr_metadata.definition._definition import (
 from zarr_metadata.model._array_v3 import (
     ArrayMembersV3,
     ZarrV3ArrayMetadata,
-    ZarrV3ArrayMetadataReading,
+    ZarrV3ArrayMetadataSafeParseResult,
     array_key_of,
     must_understand_subset,
     no_extra_fields,
-    read_array_metadata_v3,
     read_array_v3,
     read_extra_fields_v3,
+    safe_parse_array_metadata_v3,
 )
 from zarr_metadata.model._json_writer import DEFAULT_JSON_WRITER, JSONWriter, JSONWriterLike
 from zarr_metadata.model._keyed import Keyed
@@ -235,17 +235,17 @@ class ZarrV3GroupMetadata(Keyed):
     -----
     A member the spec does not define is not a problem when nothing in the context
     claims it. `unclaimed_declarations` lists each such member a reader must
-    understand. `read_openable_node_metadata_v3` reports each one as a problem.
+    understand. `safe_parse_openable_node_metadata_v3` reports each one as a problem.
 
     `CORE_CONTEXT` reads a `consolidated_metadata` member as the envelope the core spec
     fixes. No definition reads the documents the member lists. They follow a
     convention of the reference implementation, not the core spec. To read them, call
     `consolidated()`, or pass the member to `ZarrV3ConsolidatedMetadata` or
-    `read_consolidated_metadata_v3`. `read_node_metadata_v3` reads one listed document.
+    `safe_parse_consolidated_metadata_v3`. `safe_parse_node_metadata_v3` reads one listed document.
 
     In a context that claims the member, a `consolidated_metadata` of `null` is a
     problem, because the spec requires an object. zarr-python 3.0 and 3.1 wrote that
-    value. Use `read_repaired_node_metadata_v3` to read such a document.
+    value. Use `safe_parse_repaired_node_metadata_v3` to read such a document.
     """
 
     __slots__ = ("_context", "_document", "_members", "_reading", "_shown")
@@ -275,7 +275,7 @@ class ZarrV3GroupMetadata(Keyed):
         cls,
         document: dict[str, JSONValue],
         context: ZarrV3Context,
-        reading: ZarrV3GroupMetadataReading,
+        reading: ZarrV3GroupMetadataSafeParseResult,
         members: GroupMembersV3,
     ) -> ZarrV3GroupMetadata:
         """Build the model of a document that a read found no problems with.
@@ -292,7 +292,7 @@ class ZarrV3GroupMetadata(Keyed):
         self,
         document: dict[str, JSONValue],
         context: ZarrV3Context,
-        reading: ZarrV3GroupMetadataReading,
+        reading: ZarrV3GroupMetadataSafeParseResult,
         members: GroupMembersV3,
     ) -> None:
         self._document = document
@@ -322,8 +322,8 @@ class ZarrV3GroupMetadata(Keyed):
         return self._context
 
     @property
-    def reading(self) -> ZarrV3GroupMetadataReading:
-        """The `ZarrV3GroupMetadataReading` of this document in `context`.
+    def reading(self) -> ZarrV3GroupMetadataSafeParseResult:
+        """The `ZarrV3GroupMetadataSafeParseResult` of this document in `context`.
 
         It holds the extra fields, no problems, and this model as `metadata`.
         """
@@ -425,7 +425,7 @@ class ZarrV3GroupMetadata(Keyed):
         leaves the member unclaimed.
 
         The documents the member lists are not read. `consolidated()` reads them
-        all, and `read_node_metadata_v3` reads one.
+        all, and `safe_parse_node_metadata_v3` reads one.
         """
         return self._shown[2]
 
@@ -460,7 +460,7 @@ class ZarrV3GroupMetadata(Keyed):
         understand, and the context is what the reader understands. The model only
         reports these declarations. Refusing to open is up to the reader. To check a
         document with such a declaration left out, pass the revised document to
-        `read_openable_node_metadata_v3`.
+        `safe_parse_openable_node_metadata_v3`.
 
         The declarations of the documents that `consolidated_metadata` lists are
         not included, because the group does not read those documents.
@@ -487,7 +487,7 @@ class ZarrV3GroupMetadata(Keyed):
             located in this group's document, under `consolidated_metadata`. A
             member that is not an object is such a problem. That includes
             `"consolidated_metadata": null`, which zarr-python 3.0 and 3.1 wrote.
-            `read_repaired_node_metadata_v3` removes it.
+            `safe_parse_repaired_node_metadata_v3` removes it.
         """
         if ZARR_V3_CONSOLIDATED_METADATA_KEY not in self._document:
             return None
@@ -969,12 +969,12 @@ class ZarrV3ConsolidatedMetadata(Keyed):
         self._metadata = metadata
 
     @property
-    def reading(self) -> ZarrV3ConsolidatedMetadataReading:
-        """The `ZarrV3ConsolidatedMetadataReading` of this member.
+    def reading(self) -> ZarrV3ConsolidatedMetadataSafeParseResult:
+        """The `ZarrV3ConsolidatedMetadataSafeParseResult` of this member.
 
         It holds no problems, and this model as `metadata`.
         """
-        return ZarrV3ConsolidatedMetadataReading(metadata=self)
+        return ZarrV3ConsolidatedMetadataSafeParseResult(metadata=self)
 
     @property
     def context(self) -> ZarrV3Context:
@@ -1185,7 +1185,7 @@ class ZarrV3ConsolidatedMetadata(Keyed):
 
 
 @dataclass(frozen=True, slots=True)
-class ZarrV3GroupMetadataReading:
+class ZarrV3GroupMetadataSafeParseResult:
     """The reading of a v3 group document in a context.
 
     It holds every problem, each extra field, and the model when there are no
@@ -1232,18 +1232,18 @@ class ZarrV3GroupMetadataReading:
 def _group_reading(
     problems: tuple[ValidationProblem, ...],
     extra_fields: dict[str, ResolvedDeclaration[GroupExtraFieldDefinition[Any]]],
-) -> ZarrV3GroupMetadataReading:
+) -> ZarrV3GroupMetadataSafeParseResult:
     """Rebuild a group reading that has no model, with read-only extra fields.
 
-    The arguments are the values `ZarrV3GroupMetadataReading.__reduce__` returns.
+    The arguments are the values `ZarrV3GroupMetadataSafeParseResult.__reduce__` returns.
     """
-    return ZarrV3GroupMetadataReading(
+    return ZarrV3GroupMetadataSafeParseResult(
         problems=problems, extra_fields=MappingProxyType(extra_fields)
     )
 
 
 @dataclass(frozen=True, slots=True)
-class ZarrV3ConsolidatedMetadataReading:
+class ZarrV3ConsolidatedMetadataSafeParseResult:
     """The reading of a group's `consolidated_metadata` member in a context.
 
     It holds every problem the read found, and the model when there are none.
@@ -1281,9 +1281,9 @@ class ZarrV3ConsolidatedMetadataReading:
         return object.__reduce__(self)
 
 
-def read_consolidated_metadata_v3(
+def safe_parse_consolidated_metadata_v3(
     value: object, *, context: ZarrV3Context = CORE_AND_EXTENSIONS_CONTEXT
-) -> ZarrV3ConsolidatedMetadataReading:
+) -> ZarrV3ConsolidatedMetadataSafeParseResult:
     """Read `value`, a group's `consolidated_metadata` member, in `context`.
 
     This is the form of `ZarrV3ConsolidatedMetadata(value, context)` that returns
@@ -1299,7 +1299,7 @@ def read_consolidated_metadata_v3(
 
     Returns
     -------
-    ZarrV3ConsolidatedMetadataReading
+    ZarrV3ConsolidatedMetadataSafeParseResult
         Every problem the read finds, and the model when there are none.
 
     Raises
@@ -1312,7 +1312,7 @@ def read_consolidated_metadata_v3(
         value, context, (ZARR_V3_CONSOLIDATED_METADATA_KEY,)
     )
     if len(problems) != 0 or document is None:
-        return ZarrV3ConsolidatedMetadataReading(problems=problems)
+        return ZarrV3ConsolidatedMetadataSafeParseResult(problems=problems)
     model = ZarrV3ConsolidatedMetadata._of(  # pyright: ignore[reportPrivateUsage]
         document, context, _nested_models(context, readings, members)
     )
@@ -1320,7 +1320,7 @@ def read_consolidated_metadata_v3(
 
 
 @dataclass(frozen=True, slots=True)
-class ZarrV3UnknownNodeMetadataReading:
+class ZarrV3UnknownNodeMetadataSafeParseResult:
     """The reading of a v3 document that is neither an array nor a group.
 
     The document's `node_type` is missing, or is neither `"array"` nor `"group"`, or
@@ -1354,23 +1354,25 @@ class ZarrV3UnknownNodeMetadataReading:
         return iter(())
 
 
-ZarrV3NodeMetadataReading = TypeAliasType(
-    "ZarrV3NodeMetadataReading",
-    ZarrV3ArrayMetadataReading | ZarrV3GroupMetadataReading | ZarrV3UnknownNodeMetadataReading,
+ZarrV3NodeMetadataSafeParseResult = TypeAliasType(
+    "ZarrV3NodeMetadataSafeParseResult",
+    ZarrV3ArrayMetadataSafeParseResult
+    | ZarrV3GroupMetadataSafeParseResult
+    | ZarrV3UnknownNodeMetadataSafeParseResult,
 )
-"""The reading of a v3 `zarr.json` that `read_node_metadata_v3` returns.
+"""The reading of a v3 `zarr.json` that `safe_parse_node_metadata_v3` returns.
 
 The document is read as the array or group its `node_type` declares, or as neither.
 """
 
 
-def read_node_metadata_v3(
+def safe_parse_node_metadata_v3(
     value: object, *, context: ZarrV3Context = CORE_AND_EXTENSIONS_CONTEXT
-) -> ZarrV3NodeMetadataReading:
+) -> ZarrV3NodeMetadataSafeParseResult:
     """Read `value`, a v3 `zarr.json`, in `context` as the node type it declares.
 
-    An array is read by `read_array_metadata_v3`, and a group by
-    `read_group_metadata_v3`. No caller has to read `node_type` from unvalidated JSON.
+    An array is read by `safe_parse_array_metadata_v3`, and a group by
+    `safe_parse_group_metadata_v3`. No caller has to read `node_type` from unvalidated JSON.
 
     Parameters
     ----------
@@ -1382,8 +1384,8 @@ def read_node_metadata_v3(
 
     Returns
     -------
-    ZarrV3NodeMetadataReading
-        The reading of the array or group. A `ZarrV3UnknownNodeMetadataReading` when
+    ZarrV3NodeMetadataSafeParseResult
+        The reading of the array or group. A `ZarrV3UnknownNodeMetadataSafeParseResult` when
         the document declares neither, or `value` is not an object. Its problems
         include any problem with `zarr_format`. A document in another format is then
         reported as not v3.
@@ -1396,22 +1398,22 @@ def read_node_metadata_v3(
     require_context(context, ZarrV3Context)
     node_type, problems = _node_type(value)
     if node_type == "array":
-        return read_array_metadata_v3(value, context=context)
+        return safe_parse_array_metadata_v3(value, context=context)
     if node_type == "group":
-        return read_group_metadata_v3(value, context=context)
-    return ZarrV3UnknownNodeMetadataReading(problems)
+        return safe_parse_group_metadata_v3(value, context=context)
+    return ZarrV3UnknownNodeMetadataSafeParseResult(problems)
 
 
-def read_openable_node_metadata_v3(
+def safe_parse_openable_node_metadata_v3(
     value: object, *, context: ZarrV3Context = CORE_AND_EXTENSIONS_CONTEXT
-) -> ZarrV3NodeMetadataReading:
+) -> ZarrV3NodeMetadataSafeParseResult:
     """Read `value`, a v3 `zarr.json`, and report the declarations `context` does not claim.
 
-    `value` is read in `context` as `read_node_metadata_v3` reads it, and the problems
+    `value` is read in `context` as `safe_parse_node_metadata_v3` reads it, and the problems
     of that reading are kept.
 
     The spec requires a reader to refuse a node with a declaration it does not
-    understand. `read_node_metadata_v3` accepts these as `UnclaimedDeclaration`s, to
+    understand. `safe_parse_node_metadata_v3` accepts these as `UnclaimedDeclaration`s, to
     keep the format open. This reader reports a problem of kind `unclaimed_declaration`
     at the location of each unclaimed declaration that a reader must understand. It
     reports another for each unclaimed declaration at or inside a codec or storage
@@ -1438,16 +1440,16 @@ def read_openable_node_metadata_v3(
 
     Returns
     -------
-    ZarrV3NodeMetadataReading
-        The reading of `read_node_metadata_v3`, with the added problems.
+    ZarrV3NodeMetadataSafeParseResult
+        The reading of `safe_parse_node_metadata_v3`, with the added problems.
 
     Raises
     ------
     TypeError
         If `context` is not a `ZarrV3Context`.
     """
-    reading = read_node_metadata_v3(value, context=context)
-    if isinstance(reading, ZarrV3UnknownNodeMetadataReading):
+    reading = safe_parse_node_metadata_v3(value, context=context)
+    if isinstance(reading, ZarrV3UnknownNodeMetadataSafeParseResult):
         return reading
 
     assessment = assess_metadata(reading.declarations(), reading.problems)
@@ -1506,13 +1508,13 @@ def node_metadata_from_json_v3(
     Raises
     ------
     MetadataValidationError
-        If `read_node_metadata_v3` finds a problem, including a `node_type` that is
+        If `safe_parse_node_metadata_v3` finds a problem, including a `node_type` that is
         neither array nor group. The error holds every problem.
     TypeError
         If `context` is not a `ZarrV3Context`.
     """
     require_context(context, ZarrV3Context)
-    reading = read_node_metadata_v3(data, context=context)
+    reading = safe_parse_node_metadata_v3(data, context=context)
     if reading.metadata is None:
         raise MetadataValidationError(reading.problems)
     return reading.metadata
@@ -1554,8 +1556,8 @@ def node_metadata_from_key_value_v3(
 
 def _read_node_v3(
     value: object, context: ZarrV3Context, at: tuple[str | int, ...] = ()
-) -> tuple[ZarrV3NodeMetadataReading, ArrayMembersV3 | GroupMembersV3 | None]:
-    """Read `value` as `read_node_metadata_v3` does, without building models.
+) -> tuple[ZarrV3NodeMetadataSafeParseResult, ArrayMembersV3 | GroupMembersV3 | None]:
+    """Read `value` as `safe_parse_node_metadata_v3` does, without building models.
 
     Parameters
     ----------
@@ -1576,13 +1578,13 @@ def _read_node_v3(
     """
     past = nested_past_the_levels(value, at)
     if past is not None:
-        return ZarrV3UnknownNodeMetadataReading(within((past,), at)), None
+        return ZarrV3UnknownNodeMetadataSafeParseResult(within((past,), at)), None
     node_type, problems = _node_type(value)
     if node_type == "array":
         return read_array_v3(value, context, at=at)
     if node_type == "group":
         return read_group_v3(value, context, at=at)
-    return ZarrV3UnknownNodeMetadataReading(problems), None
+    return ZarrV3UnknownNodeMetadataSafeParseResult(problems), None
 
 
 def _node_type(value: object) -> tuple[ZarrV3NodeType | None, tuple[ValidationProblem, ...]]:
@@ -1643,9 +1645,9 @@ class GroupMembersV3:
     """
 
 
-def read_group_metadata_v3(
+def safe_parse_group_metadata_v3(
     value: object, *, context: ZarrV3Context = CORE_AND_EXTENSIONS_CONTEXT
-) -> ZarrV3GroupMetadataReading:
+) -> ZarrV3GroupMetadataSafeParseResult:
     """Read `value`, a v3 group document, in `context`.
 
     This is the form of `ZarrV3GroupMetadata(value, context)` that returns problems
@@ -1654,11 +1656,11 @@ def read_group_metadata_v3(
     A member the spec does not define is allowed, and is read into `extra_fields`. A
     reader must understand each unclaimed one that does not say
     `"must_understand": false`. The model reports these as `must_understand_fields`,
-    and `read_openable_node_metadata_v3` reports each one as a problem.
+    and `safe_parse_openable_node_metadata_v3` reports each one as a problem.
 
     A `consolidated_metadata` member that `context` claims is checked against the
     envelope the core spec fixes. `CORE_CONTEXT` claims it. The documents it lists are
-    not read. `read_consolidated_metadata_v3` reads them.
+    not read. `safe_parse_consolidated_metadata_v3` reads them.
 
     Parameters
     ----------
@@ -1670,7 +1672,7 @@ def read_group_metadata_v3(
 
     Returns
     -------
-    ZarrV3GroupMetadataReading
+    ZarrV3GroupMetadataSafeParseResult
         Every problem, and the model when there are none.
 
     Raises
@@ -1687,7 +1689,7 @@ def read_group_metadata_v3(
 
 def read_group_v3(
     value: object, context: ZarrV3Context, *, at: tuple[str | int, ...] = ()
-) -> tuple[ZarrV3GroupMetadataReading, GroupMembersV3 | None]:
+) -> tuple[ZarrV3GroupMetadataSafeParseResult, GroupMembersV3 | None]:
     """Read `value`, a v3 group document, in `context`, without building a model.
 
     Each member the spec does not define is read as an extra field of the group, by
@@ -1710,7 +1712,7 @@ def read_group_v3(
         an object.
     """
     if not is_object(value):
-        return ZarrV3GroupMetadataReading(problems=not_an_object(value)), None
+        return ZarrV3GroupMetadataSafeParseResult(problems=not_an_object(value)), None
     # As for an array: the TypedDict types each member first, then each
     # member the spec does not define is read as the context reads it.
     typed = typed_document(value, ZarrV3GroupMetadataJSON, at)
@@ -1723,7 +1725,7 @@ def read_group_v3(
     attributes = None if typed_group is None else typed_group.get("attributes", {})
     member = extra_fields.get(ZARR_V3_CONSOLIDATED_METADATA_KEY)
     consolidated: dict[str, JSONValue] | UNSET = member if isinstance(member, dict) else UNSET
-    reading = ZarrV3GroupMetadataReading(
+    reading = ZarrV3GroupMetadataSafeParseResult(
         problems=with_input(found, value), extra_fields=MappingProxyType(extra)
     )
     # The document the model holds: each member as it was refined above,
@@ -1768,7 +1770,7 @@ def _envelope_problems(member: Mapping[object, object], at: Loc) -> tuple[Valida
 
 def _read_node_model(
     entry: ZarrV3ArrayMetadata | ZarrV3GroupMetadata, context: ZarrV3Context, at: Loc
-) -> tuple[ZarrV3NodeMetadataReading, ArrayMembersV3 | GroupMembersV3 | None]:
+) -> tuple[ZarrV3NodeMetadataSafeParseResult, ArrayMembersV3 | GroupMembersV3 | None]:
     """Read `entry`, a node model given in place of a listed document, in `context`.
 
     A model may join consolidated metadata when `context` reads each of its claims by
@@ -1864,13 +1866,15 @@ def _conflict_said(conflict: Conflict, written: str | None) -> str:
 
 
 def _with_problems(
-    reading: ZarrV3NodeMetadataReading, problems: tuple[ValidationProblem, ...]
-) -> ZarrV3NodeMetadataReading:
+    reading: ZarrV3NodeMetadataSafeParseResult, problems: tuple[ValidationProblem, ...]
+) -> ZarrV3NodeMetadataSafeParseResult:
     """Return `reading` with `problems` as its problems and no model.
 
     `reading` is a read of a document in the context of the consolidated metadata.
     """
-    if isinstance(reading, (ZarrV3GroupMetadataReading, ZarrV3ArrayMetadataReading)):
+    if isinstance(
+        reading, (ZarrV3GroupMetadataSafeParseResult, ZarrV3ArrayMetadataSafeParseResult)
+    ):
         return dataclasses.replace(reading, problems=problems, metadata=None)
     return dataclasses.replace(reading, problems=problems)
 
@@ -1883,14 +1887,14 @@ class _Listing:
     be built from. Both are keyed by path.
     """
 
-    readings: Mapping[str, ZarrV3NodeMetadataReading]
+    readings: Mapping[str, ZarrV3NodeMetadataSafeParseResult]
     members: Mapping[str, ArrayMembersV3 | GroupMembersV3]
 
 
 def _read_consolidated_v3(
     value: object, context: ZarrV3Context, at: tuple[str | int, ...] = ()
 ) -> tuple[
-    dict[str, ZarrV3NodeMetadataReading],
+    dict[str, ZarrV3NodeMetadataSafeParseResult],
     dict[str, ArrayMembersV3 | GroupMembersV3],
     dict[str, JSONValue] | None,
     tuple[ValidationProblem, ...],
@@ -1917,7 +1921,7 @@ def _read_consolidated_v3(
         Four values:
 
         - The reading of each listed document, by path. Each document is read once,
-          by the reader that `read_node_metadata_v3` uses.
+          by the reader that `safe_parse_node_metadata_v3` uses.
         - The members of each document that a model can be built from, by path.
         - The refined member, with each document as its read refined it. None when
           there are problems.
@@ -1935,7 +1939,7 @@ def _read_consolidated_v3(
         )
     env = value
     problems = list(_envelope_problems(env, at))
-    readings: dict[str, ZarrV3NodeMetadataReading] = {}
+    readings: dict[str, ZarrV3NodeMetadataSafeParseResult] = {}
     members: dict[str, ArrayMembersV3 | GroupMembersV3] = {}
     listings: dict[str, _Listing] = {}
     node_types: dict[str, NodeType | None] = {}
@@ -2054,7 +2058,7 @@ def _key_problems(key: str) -> list[ValidationProblem]:
 def _nested_listing_problems(
     key: str,
     listing: _Listing,
-    readings: Mapping[str, ZarrV3NodeMetadataReading],
+    readings: Mapping[str, ZarrV3NodeMetadataSafeParseResult],
     members: Mapping[str, ArrayMembersV3 | GroupMembersV3],
     node_types: Mapping[str, NodeType | None],
 ) -> list[ValidationProblem]:
@@ -2081,7 +2085,7 @@ def _nested_listing_problems(
         The path of the listed group in the outer listing.
     listing : _Listing
         The group's own consolidated listing, as read.
-    readings : Mapping of str to ZarrV3NodeMetadataReading
+    readings : Mapping of str to ZarrV3NodeMetadataSafeParseResult
         The reading of each document the outer group lists, by path.
     members : Mapping of str to ArrayMembersV3 or GroupMembersV3
         The members of each document the outer group lists, by path.
@@ -2136,7 +2140,7 @@ def _nested_listing_problems(
     return problems
 
 
-def _read_whole(reading: ZarrV3NodeMetadataReading) -> bool:
+def _read_whole(reading: ZarrV3NodeMetadataSafeParseResult) -> bool:
     """Return whether `reading` read every member of its document.
 
     True when its only problems are unknown keys. Those are reported and left out.
@@ -2145,9 +2149,9 @@ def _read_whole(reading: ZarrV3NodeMetadataReading) -> bool:
 
 
 def _read_alike(
-    reading: ZarrV3NodeMetadataReading,
+    reading: ZarrV3NodeMetadataSafeParseResult,
     members: ArrayMembersV3 | GroupMembersV3,
-    other: ZarrV3NodeMetadataReading,
+    other: ZarrV3NodeMetadataSafeParseResult,
     other_members: ArrayMembersV3 | GroupMembersV3,
 ) -> bool:
     """Return whether two documents of one node read the same.
@@ -2156,15 +2160,15 @@ def _read_alike(
     and extra fields only. Each group's listing is checked separately, at its own
     location.
     """
-    if isinstance(reading, ZarrV3ArrayMetadataReading) and isinstance(
-        other, ZarrV3ArrayMetadataReading
+    if isinstance(reading, ZarrV3ArrayMetadataSafeParseResult) and isinstance(
+        other, ZarrV3ArrayMetadataSafeParseResult
     ):
         if not isinstance(members, ArrayMembersV3) or not isinstance(other_members, ArrayMembersV3):
             return True
         return array_key_of(reading, members) == array_key_of(other, other_members)
     if (
-        isinstance(reading, ZarrV3GroupMetadataReading)
-        and isinstance(other, ZarrV3GroupMetadataReading)
+        isinstance(reading, ZarrV3GroupMetadataSafeParseResult)
+        and isinstance(other, ZarrV3GroupMetadataSafeParseResult)
         and isinstance(members, GroupMembersV3)
         and isinstance(other_members, GroupMembersV3)
     ):
@@ -2176,7 +2180,7 @@ def _read_alike(
 
 
 def _unlisted_declarations(
-    reading: ZarrV3GroupMetadataReading,
+    reading: ZarrV3GroupMetadataSafeParseResult,
 ) -> dict[str, ResolvedDeclaration[GroupExtraFieldDefinition[Any]]]:
     """Return the extra field declarations of a group reading, without its own listing."""
     return {
@@ -2215,14 +2219,14 @@ def _hierarchy_problems(node_types: Mapping[str, NodeType | None]) -> list[Valid
     ]
 
 
-def _node_type_of(reading: ZarrV3NodeMetadataReading) -> NodeType | None:
+def _node_type_of(reading: ZarrV3NodeMetadataSafeParseResult) -> NodeType | None:
     """Return the node type a document declares, as its reading shows.
 
     None when it declares none.
     """
-    if isinstance(reading, ZarrV3ArrayMetadataReading):
+    if isinstance(reading, ZarrV3ArrayMetadataSafeParseResult):
         return "array"
-    if isinstance(reading, ZarrV3GroupMetadataReading):
+    if isinstance(reading, ZarrV3GroupMetadataSafeParseResult):
         return "group"
     return None
 
@@ -2241,7 +2245,7 @@ def _below_faults(path: str) -> list[str]:
 
 def _nested_models(
     context: ZarrV3Context,
-    readings: Mapping[str, ZarrV3NodeMetadataReading],
+    readings: Mapping[str, ZarrV3NodeMetadataSafeParseResult],
     members: Mapping[str, ArrayMembersV3 | GroupMembersV3],
 ) -> dict[str, ZarrV3NodeMetadata]:
     """Return the model, in `context`, of each document a model can be built from.
@@ -2254,7 +2258,7 @@ def _nested_models(
     ----------
     context : ZarrV3Context
         The context the documents were read in.
-    readings : Mapping of str to ZarrV3NodeMetadataReading
+    readings : Mapping of str to ZarrV3NodeMetadataSafeParseResult
         The reading of each listed document, by path.
     members : Mapping of str to ArrayMembersV3 or GroupMembersV3
         The members of each listed document that a model can be built from, by path.
@@ -2271,12 +2275,14 @@ def _nested_models(
         if held is not None and held.context is context:
             models[path] = held
             continue
-        if isinstance(reading, ZarrV3ArrayMetadataReading) and isinstance(child, ArrayMembersV3):
+        if isinstance(reading, ZarrV3ArrayMetadataSafeParseResult) and isinstance(
+            child, ArrayMembersV3
+        ):
             models[path] = ZarrV3ArrayMetadata._of(  # pyright: ignore[reportPrivateUsage]
                 child.document, context, reading, child
             )
         elif (
-            isinstance(reading, ZarrV3GroupMetadataReading)
+            isinstance(reading, ZarrV3GroupMetadataSafeParseResult)
             and isinstance(child, GroupMembersV3)
             and child.document is not None
         ):

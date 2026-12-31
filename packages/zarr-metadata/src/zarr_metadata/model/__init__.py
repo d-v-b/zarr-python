@@ -19,17 +19,18 @@ read, every problem found in `problems` (a tuple of `ValidationProblem`, each wi
 machine-readable `kind`), and the model in `metadata` when there are no problems. A
 reader returns the problems that the model's constructor raises.
 
-- `read_array_metadata_v3`, `read_group_metadata_v3`, `read_consolidated_metadata_v3`,
-  `read_array_metadata_v2`, `read_group_metadata_v2` and
-  `read_consolidated_metadata_v2` each read one type of document. Each returns the
-  reading type named after its model, such as `ZarrV3ArrayMetadataReading`.
-- `read_node_metadata_v3` reads a node of either type from a `zarr.json` and its
-  `node_type`. `read_node_metadata_v2` reads one from the node's decoded `.zarray` or
+- `safe_parse_array_metadata_v3`, `safe_parse_group_metadata_v3`,
+  `safe_parse_consolidated_metadata_v3`, `safe_parse_array_metadata_v2`,
+  `safe_parse_group_metadata_v2` and `safe_parse_consolidated_metadata_v2` each read one
+  type of document. Each returns the result type named after its model, such as
+  `ZarrV3ArrayMetadataSafeParseResult`.
+- `safe_parse_node_metadata_v3` reads a node of either type from a `zarr.json` and its
+  `node_type`. `safe_parse_node_metadata_v2` reads one from the node's decoded `.zarray` or
   `.zgroup` and `.zattrs`, taken from a store or from a `.zmetadata`. Each returns a
-  `ZarrV3NodeMetadataReading` or `ZarrV2NodeMetadataReading`. That is an array
-  reading, a group reading, or a `ZarrV3UnknownNodeMetadataReading` or
-  `ZarrV2UnknownNodeMetadataReading` when the input is neither an array nor a group.
-- `read_openable_node_metadata_v3` reads as `read_node_metadata_v3` does. It also
+  `ZarrV3NodeMetadataSafeParseResult` or `ZarrV2NodeMetadataSafeParseResult`. That is an array
+  reading, a group reading, or a `ZarrV3UnknownNodeMetadataSafeParseResult` or
+  `ZarrV2UnknownNodeMetadataSafeParseResult` when the input is neither an array nor a group.
+- `safe_parse_openable_node_metadata_v3` reads as `safe_parse_node_metadata_v3` does. It also
   reports as a problem each unclaimed declaration that a reader must understand, and
   each unclaimed declaration at or inside an optional codec or storage transformer.
   The caller has to supply a definition for it or leave the optional declaration out,
@@ -84,12 +85,12 @@ indentation, the key order, ASCII escaping, a trailing newline, and whether a fl
 that is NaN or an infinity is written. The defaults are those of `json.dumps`.
 
 **Repair.** A store that another writer made with a known writer bug is read with
-`read_repaired_node_metadata_v3`, `read_repaired_node_metadata_v2` or
-`read_repaired_consolidated_metadata_v2`. Each undoes the bugs with
+`safe_parse_repaired_node_metadata_v3`, `safe_parse_repaired_node_metadata_v2` or
+`safe_parse_repaired_consolidated_metadata_v2`. Each undoes the bugs with
 `repair_node_metadata_v3`, `repair_node_metadata_v2` or
 `repair_consolidated_metadata_v2`, then reads strictly. Each returns a
-`ZarrV3RepairedNodeMetadataReading`, `ZarrV2RepairedNodeMetadataReading` or
-`ZarrV2RepairedConsolidatedMetadataReading`: the reading and the changes made, each
+`ZarrV3RepairedNodeMetadataSafeParseResult`, `ZarrV2RepairedNodeMetadataSafeParseResult` or
+`ZarrV2RepairedConsolidatedMetadataSafeParseResult`: the reading and the changes made, each
 a `Repair` with a `RepairKind`. v3 has no separate repair for consolidated metadata:
 `repair_node_metadata_v3` repairs each document that a group's
 `consolidated_metadata` lists.
@@ -97,10 +98,10 @@ a `Repair` with a `RepairKind`. v3 has no separate repair for consolidated metad
 **Consolidated metadata.** A v3 group reads its `consolidated_metadata` as an
 envelope and does not read the documents it lists. Consolidated metadata is a
 convention of the reference implementation, not core metadata.
-`ZarrV3ConsolidatedMetadata` and `read_consolidated_metadata_v3` read those
+`ZarrV3ConsolidatedMetadata` and `safe_parse_consolidated_metadata_v3` read those
 documents. The model also accepts node models as entries. An entry is accepted when
 its claims refine into the model's context. Otherwise it is refused with a problem
-at its path. `ZarrV2ConsolidatedMetadata` and `read_consolidated_metadata_v2` read a
+at its path. `ZarrV2ConsolidatedMetadata` and `safe_parse_consolidated_metadata_v2` read a
 v2 `.zmetadata`.
 
 **Node names and paths.** `validate_node_name_v3` and `validate_node_path_v3` return
@@ -116,65 +117,65 @@ with `zarr_metadata.definition.resolve`.
 from zarr_metadata._sentinel import UNSET
 from zarr_metadata.model._array_v2 import (
     ZarrV2ArrayMetadata,
-    ZarrV2ArrayMetadataReading,
+    ZarrV2ArrayMetadataSafeParseResult,
     ZarrV2ArrayMetadataUpdate,
     default_array_metadata_v2,
-    read_array_metadata_v2,
+    safe_parse_array_metadata_v2,
 )
 from zarr_metadata.model._array_v3 import (
     ZarrV3ArrayMetadata,
-    ZarrV3ArrayMetadataReading,
+    ZarrV3ArrayMetadataSafeParseResult,
     ZarrV3ArrayMetadataUpdate,
     default_array_metadata_v3,
-    read_array_metadata_v3,
+    safe_parse_array_metadata_v3,
 )
 from zarr_metadata.model._group_v2 import (
     ZarrV2ConsolidatedMetadata,
-    ZarrV2ConsolidatedMetadataReading,
+    ZarrV2ConsolidatedMetadataSafeParseResult,
     ZarrV2GroupMetadata,
-    ZarrV2GroupMetadataReading,
+    ZarrV2GroupMetadataSafeParseResult,
     ZarrV2GroupMetadataUpdate,
     ZarrV2NodeMetadata,
-    ZarrV2NodeMetadataReading,
-    ZarrV2UnknownNodeMetadataReading,
+    ZarrV2NodeMetadataSafeParseResult,
+    ZarrV2UnknownNodeMetadataSafeParseResult,
     default_group_metadata_v2,
     node_metadata_from_key_value_v2,
-    read_consolidated_metadata_v2,
-    read_group_metadata_v2,
-    read_node_metadata_v2,
+    safe_parse_consolidated_metadata_v2,
+    safe_parse_group_metadata_v2,
+    safe_parse_node_metadata_v2,
 )
 from zarr_metadata.model._group_v3 import (
     ZarrV3ConsolidatedMetadata,
     ZarrV3ConsolidatedMetadataInput,
-    ZarrV3ConsolidatedMetadataReading,
+    ZarrV3ConsolidatedMetadataSafeParseResult,
     ZarrV3GroupMetadata,
-    ZarrV3GroupMetadataReading,
+    ZarrV3GroupMetadataSafeParseResult,
     ZarrV3GroupMetadataUpdate,
     ZarrV3NodeMetadata,
     ZarrV3NodeMetadataInput,
-    ZarrV3NodeMetadataReading,
-    ZarrV3UnknownNodeMetadataReading,
+    ZarrV3NodeMetadataSafeParseResult,
+    ZarrV3UnknownNodeMetadataSafeParseResult,
     default_group_metadata_v3,
     node_metadata_from_json_v3,
     node_metadata_from_key_value_v3,
-    read_consolidated_metadata_v3,
-    read_group_metadata_v3,
-    read_node_metadata_v3,
-    read_openable_node_metadata_v3,
+    safe_parse_consolidated_metadata_v3,
+    safe_parse_group_metadata_v3,
+    safe_parse_node_metadata_v3,
+    safe_parse_openable_node_metadata_v3,
 )
 from zarr_metadata.model._json_writer import JSONWriter, JSONWriterLike, JSONWriterSchema
 from zarr_metadata.model._repair import (
     Repair,
     RepairKind,
-    ZarrV2RepairedConsolidatedMetadataReading,
-    ZarrV2RepairedNodeMetadataReading,
-    ZarrV3RepairedNodeMetadataReading,
-    read_repaired_consolidated_metadata_v2,
-    read_repaired_node_metadata_v2,
-    read_repaired_node_metadata_v3,
+    ZarrV2RepairedConsolidatedMetadataSafeParseResult,
+    ZarrV2RepairedNodeMetadataSafeParseResult,
+    ZarrV3RepairedNodeMetadataSafeParseResult,
     repair_consolidated_metadata_v2,
     repair_node_metadata_v2,
     repair_node_metadata_v3,
+    safe_parse_repaired_consolidated_metadata_v2,
+    safe_parse_repaired_node_metadata_v2,
+    safe_parse_repaired_node_metadata_v3,
 )
 from zarr_metadata.v3._hierarchy import (
     is_node_name_v3,
@@ -193,32 +194,32 @@ __all__ = [
     "Repair",
     "RepairKind",
     "ZarrV2ArrayMetadata",
-    "ZarrV2ArrayMetadataReading",
+    "ZarrV2ArrayMetadataSafeParseResult",
     "ZarrV2ArrayMetadataUpdate",
     "ZarrV2ConsolidatedMetadata",
-    "ZarrV2ConsolidatedMetadataReading",
+    "ZarrV2ConsolidatedMetadataSafeParseResult",
     "ZarrV2GroupMetadata",
-    "ZarrV2GroupMetadataReading",
+    "ZarrV2GroupMetadataSafeParseResult",
     "ZarrV2GroupMetadataUpdate",
     "ZarrV2NodeMetadata",
-    "ZarrV2NodeMetadataReading",
-    "ZarrV2RepairedConsolidatedMetadataReading",
-    "ZarrV2RepairedNodeMetadataReading",
-    "ZarrV2UnknownNodeMetadataReading",
+    "ZarrV2NodeMetadataSafeParseResult",
+    "ZarrV2RepairedConsolidatedMetadataSafeParseResult",
+    "ZarrV2RepairedNodeMetadataSafeParseResult",
+    "ZarrV2UnknownNodeMetadataSafeParseResult",
     "ZarrV3ArrayMetadata",
-    "ZarrV3ArrayMetadataReading",
+    "ZarrV3ArrayMetadataSafeParseResult",
     "ZarrV3ArrayMetadataUpdate",
     "ZarrV3ConsolidatedMetadata",
     "ZarrV3ConsolidatedMetadataInput",
-    "ZarrV3ConsolidatedMetadataReading",
+    "ZarrV3ConsolidatedMetadataSafeParseResult",
     "ZarrV3GroupMetadata",
-    "ZarrV3GroupMetadataReading",
+    "ZarrV3GroupMetadataSafeParseResult",
     "ZarrV3GroupMetadataUpdate",
     "ZarrV3NodeMetadata",
     "ZarrV3NodeMetadataInput",
-    "ZarrV3NodeMetadataReading",
-    "ZarrV3RepairedNodeMetadataReading",
-    "ZarrV3UnknownNodeMetadataReading",
+    "ZarrV3NodeMetadataSafeParseResult",
+    "ZarrV3RepairedNodeMetadataSafeParseResult",
+    "ZarrV3UnknownNodeMetadataSafeParseResult",
     "default_array_metadata_v2",
     "default_array_metadata_v3",
     "default_group_metadata_v2",
@@ -230,21 +231,21 @@ __all__ = [
     "node_metadata_from_key_value_v3",
     "parse_node_name_v3",
     "parse_node_path_v3",
-    "read_array_metadata_v2",
-    "read_array_metadata_v3",
-    "read_consolidated_metadata_v2",
-    "read_consolidated_metadata_v3",
-    "read_group_metadata_v2",
-    "read_group_metadata_v3",
-    "read_node_metadata_v2",
-    "read_node_metadata_v3",
-    "read_openable_node_metadata_v3",
-    "read_repaired_consolidated_metadata_v2",
-    "read_repaired_node_metadata_v2",
-    "read_repaired_node_metadata_v3",
     "repair_consolidated_metadata_v2",
     "repair_node_metadata_v2",
     "repair_node_metadata_v3",
+    "safe_parse_array_metadata_v2",
+    "safe_parse_array_metadata_v3",
+    "safe_parse_consolidated_metadata_v2",
+    "safe_parse_consolidated_metadata_v3",
+    "safe_parse_group_metadata_v2",
+    "safe_parse_group_metadata_v3",
+    "safe_parse_node_metadata_v2",
+    "safe_parse_node_metadata_v3",
+    "safe_parse_openable_node_metadata_v3",
+    "safe_parse_repaired_consolidated_metadata_v2",
+    "safe_parse_repaired_node_metadata_v2",
+    "safe_parse_repaired_node_metadata_v3",
     "validate_node_name_v3",
     "validate_node_path_v3",
 ]
