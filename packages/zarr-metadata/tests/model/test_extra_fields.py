@@ -152,7 +152,7 @@ def test_unclaimed_extra_fields_compare_as_written(first: object, second: object
 
 
 def test_an_extra_field_is_a_declaration_of_the_reading() -> None:
-    """A claimed extra field takes part in what the model's reading holds: it is a declaration at its key, read by the definition of its kind and name, and `resolve` reads it as the member alone, `{key: value}`. The JSON Schema of the kind accepts the member, and, like `resolve`, refuses a member the spec defines."""
+    """A claimed extra field takes part in what the model's `declarations()` yields: it is a declaration at its key, read by the definition of its kind and name, and `resolve` reads it as the member alone, `{key: value}`. The JSON Schema of the kind accepts the member, and, like `resolve`, refuses a member the spec defines."""
     model = ZarrV3ArrayMetadata({**ARRAY, "acme.tiling": TILING}, context=CONTEXT)
     assert dict(model.declarations())[("acme.tiling",)] == model.extra_fields["acme.tiling"]
     tiling = model.extra_fields["acme.tiling"]

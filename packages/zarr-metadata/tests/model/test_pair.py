@@ -123,7 +123,7 @@ def test_properties_are_what_the_reading_holds() -> None:
 
 
 def test_a_reading_without_problems_builds_the_model_without_reading_again() -> None:
-    """`safe_parse_array_metadata_v3` passes its reading to the model it builds, so the model's `reading` is that same reading, not a second one."""
+    """`safe_parse_array_metadata_v3` passes its reading to the model it builds, so the model's `pipeline` is that reading's pipeline, not a second one."""
     reading = safe_parse_array_metadata_v3(ARRAY)
     assert reading.metadata is not None
     assert reading.metadata.pipeline is reading.pipeline

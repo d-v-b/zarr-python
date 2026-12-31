@@ -47,7 +47,7 @@ def _store(**files: object) -> dict[str, bytes]:
 
 
 def test_safe_parse_group_metadata_v2_reads_a_group() -> None:
-    """`safe_parse_group_metadata_v2` returns a reading with no problems, whose model equals the group read from the same document, and the model's `reading` is that reading. A group has no declarations for a context to read."""
+    """`safe_parse_group_metadata_v2` returns a reading with no problems, whose model equals the group read from the same document, and the result of that model equals the reading. A group has no declarations for a context to read."""
     document = {"zarr_format": 2, "attributes": {"a": 1}}
     reading = safe_parse_group_metadata_v2(document)
     assert reading.problems == ()
@@ -222,7 +222,7 @@ def test_error_a_store_file_that_is_not_json_raises_when_building_a_node() -> No
 
 
 def test_a_v2_node_reading_locates_its_declarations_in_the_files_it_read() -> None:
-    """A node's reading is of its files, so each declaration is under `.zarray`, as each problem is, and `with_problems` pairs a declaration with the problems in it. The model reads the merged document, so its own reading locates the same declaration at `dtype`. A pickled node reading keeps where its declarations are."""
+    """A node's reading is of its files, so each declaration is under `.zarray`, as each problem is, and `with_problems` pairs a declaration with the problems in it. The model reads the merged document, so its `declarations()` locate the same declaration at `dtype`. A pickled node reading keeps where its declarations are."""
     struct = {**ZARRAY, "dtype": [["a", "<i4"]], "fill_value": None}
     valid = safe_parse_node_metadata_v2(_files(_zarray=struct))
     assert isinstance(valid, ZarrV2ArrayMetadataSafeParseResult)
@@ -266,7 +266,7 @@ CONSOLIDATED: dict[str, Any] = {
 
 
 def test_safe_parse_consolidated_metadata_v2_reads_a_zmetadata() -> None:
-    """`safe_parse_consolidated_metadata_v2` returns a reading with no problems whose model equals the one the constructor builds, and the model's `reading` is that reading. `declarations()` gives each node's declarations located in the `.zmetadata`."""
+    """`safe_parse_consolidated_metadata_v2` returns a reading with no problems whose model equals the one the constructor builds, and the result of that model equals the reading. `declarations()` gives each node's declarations located in the `.zmetadata`."""
     reading = safe_parse_consolidated_metadata_v2(CONSOLIDATED)
     assert reading.problems == ()
     assert reading.metadata == ZarrV2ConsolidatedMetadata(CONSOLIDATED)

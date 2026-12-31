@@ -385,20 +385,31 @@ class ZarrV3RepairedNodeMetadataSafeParseResult(SafeParseResult["ZarrV3NodeMetad
     """A v3 `zarr.json` document read after its known writer bugs were undone.
 
     `problems` and `metadata` are those of `safe_parse_result`, the result of the
-    repaired document.
+    repaired document. They are set from it when an instance is built, and the constructor
+    does not take them.
     """
 
-    problems: tuple[ValidationProblem, ...]
+    problems: tuple[ValidationProblem, ...] = dataclasses.field(
+        default=(), init=False, repr=False, compare=False
+    )
     """Every problem of the repaired document."""
-    metadata: ZarrV3NodeMetadata | None = None
+    metadata: ZarrV3NodeMetadata | None = dataclasses.field(
+        default=None, init=False, repr=False, compare=False
+    )
     """The model of the repaired document when `problems` is empty, None otherwise."""
-    safe_parse_result: ZarrV3NodeMetadataSafeParseResult = dataclasses.field(kw_only=True)
+    safe_parse_result: ZarrV3NodeMetadataSafeParseResult
     """The result of the repaired document, from `safe_parse_node_metadata_v3`.
 
     It holds what the result class of the document holds, such as the declarations.
     """
-    repairs: tuple[Repair, ...] = dataclasses.field(kw_only=True)
+    repairs: tuple[Repair, ...]
     """The changes that produced the document that was read."""
+
+    def __post_init__(self) -> None:
+        # A frozen instance is set through `object`. These two fields are only
+        # ever a view of `safe_parse_result`.
+        object.__setattr__(self, "problems", self.safe_parse_result.problems)
+        object.__setattr__(self, "metadata", self.safe_parse_result.metadata)
 
     def declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
         """Yield every declaration that `safe_parse_result` yields.
@@ -441,12 +452,7 @@ def safe_parse_repaired_node_metadata_v3(
     require_context(context, ZarrV3Context)
     repaired, repairs = repair_node_metadata_v3(value, context=context)
     result = safe_parse_node_metadata_v3(repaired, context=context)
-    return ZarrV3RepairedNodeMetadataSafeParseResult(
-        problems=result.problems,
-        metadata=result.metadata,
-        safe_parse_result=result,
-        repairs=repairs,
-    )
+    return ZarrV3RepairedNodeMetadataSafeParseResult(safe_parse_result=result, repairs=repairs)
 
 
 class ZarrV2ZGroupWithConsolidatedMetadataJSON(TypedDict):
@@ -773,20 +779,31 @@ class ZarrV2RepairedNodeMetadataSafeParseResult(SafeParseResult["ZarrV2NodeMetad
     """The files of a v2 node read after their known writer bugs were undone.
 
     `problems` and `metadata` are those of `safe_parse_result`, the result of the
-    repaired files.
+    repaired files. They are set from it when an instance is built, and the constructor
+    does not take them.
     """
 
-    problems: tuple[ValidationProblem, ...]
+    problems: tuple[ValidationProblem, ...] = dataclasses.field(
+        default=(), init=False, repr=False, compare=False
+    )
     """Every problem of the repaired files."""
-    metadata: ZarrV2NodeMetadata | None = None
+    metadata: ZarrV2NodeMetadata | None = dataclasses.field(
+        default=None, init=False, repr=False, compare=False
+    )
     """The model of the repaired files when `problems` is empty, None otherwise."""
-    safe_parse_result: ZarrV2NodeMetadataSafeParseResult = dataclasses.field(kw_only=True)
+    safe_parse_result: ZarrV2NodeMetadataSafeParseResult
     """The result of the repaired files, from `safe_parse_node_metadata_v2`.
 
     It holds what the result class of the files holds, such as the declarations.
     """
-    repairs: tuple[Repair, ...] = dataclasses.field(kw_only=True)
+    repairs: tuple[Repair, ...]
     """The changes that produced the files that were read."""
+
+    def __post_init__(self) -> None:
+        # A frozen instance is set through `object`. These two fields are only
+        # ever a view of `safe_parse_result`.
+        object.__setattr__(self, "problems", self.safe_parse_result.problems)
+        object.__setattr__(self, "metadata", self.safe_parse_result.metadata)
 
     def declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
         """Yield every declaration that `safe_parse_result` yields.
@@ -828,12 +845,7 @@ def safe_parse_repaired_node_metadata_v2(
     require_context(context, ZarrV2Context)
     repaired, repairs = repair_node_metadata_v2(files, context=context)
     result = safe_parse_node_metadata_v2(repaired, context=context)
-    return ZarrV2RepairedNodeMetadataSafeParseResult(
-        problems=result.problems,
-        metadata=result.metadata,
-        safe_parse_result=result,
-        repairs=repairs,
-    )
+    return ZarrV2RepairedNodeMetadataSafeParseResult(safe_parse_result=result, repairs=repairs)
 
 
 @dataclass(frozen=True, slots=True)
@@ -843,20 +855,31 @@ class ZarrV2RepairedConsolidatedMetadataSafeParseResult(
     """A v2 `.zmetadata` document read after its known writer bugs were undone.
 
     `problems` and `metadata` are those of `safe_parse_result`, the result of the
-    repaired document.
+    repaired document. They are set from it when an instance is built, and the constructor
+    does not take them.
     """
 
-    problems: tuple[ValidationProblem, ...]
+    problems: tuple[ValidationProblem, ...] = dataclasses.field(
+        default=(), init=False, repr=False, compare=False
+    )
     """Every problem of the repaired document."""
-    metadata: ZarrV2ConsolidatedMetadata | None = None
+    metadata: ZarrV2ConsolidatedMetadata | None = dataclasses.field(
+        default=None, init=False, repr=False, compare=False
+    )
     """The model of the repaired document when `problems` is empty, None otherwise."""
-    safe_parse_result: ZarrV2ConsolidatedMetadataSafeParseResult = dataclasses.field(kw_only=True)
+    safe_parse_result: ZarrV2ConsolidatedMetadataSafeParseResult
     """The result of the repaired document, from `safe_parse_consolidated_metadata_v2`.
 
     It holds what the result class of the document holds, such as the declarations.
     """
-    repairs: tuple[Repair, ...] = dataclasses.field(kw_only=True)
+    repairs: tuple[Repair, ...]
     """The changes that produced the document that was read."""
+
+    def __post_init__(self) -> None:
+        # A frozen instance is set through `object`. These two fields are only
+        # ever a view of `safe_parse_result`.
+        object.__setattr__(self, "problems", self.safe_parse_result.problems)
+        object.__setattr__(self, "metadata", self.safe_parse_result.metadata)
 
     def declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
         """Yield every declaration that `safe_parse_result` yields.
@@ -903,10 +926,7 @@ def safe_parse_repaired_consolidated_metadata_v2(
     repaired, repairs = repair_consolidated_metadata_v2(value, context=context)
     result = safe_parse_consolidated_metadata_v2(repaired, context=context)
     return ZarrV2RepairedConsolidatedMetadataSafeParseResult(
-        problems=result.problems,
-        metadata=result.metadata,
-        safe_parse_result=result,
-        repairs=repairs,
+        safe_parse_result=result, repairs=repairs
     )
 
 

@@ -169,10 +169,7 @@ class ZarrV3ArrayMetadataSafeParseResult(SafeParseResult["ZarrV3ArrayMetadata"])
     page "What the readers check". Fixing one problem can therefore reveal another.
     """
     metadata: ZarrV3ArrayMetadata | None = None
-    """The model of the document when `problems` is empty, None otherwise.
-
-    The model holds this reading.
-    """
+    """The model of the document when `problems` is empty, None otherwise."""
 
     def __reduce__(self) -> str | tuple[object, ...]:
         # A reading that holds a model pickles and copies the same way the
@@ -1463,7 +1460,7 @@ def safe_parse_array_metadata_v3(
     -------
     ZarrV3ArrayMetadataSafeParseResult
         The reading. Its `metadata` is the document's model when `problems` is empty,
-        and None otherwise. The model holds the same reading.
+        and None otherwise.
 
     Raises
     ------

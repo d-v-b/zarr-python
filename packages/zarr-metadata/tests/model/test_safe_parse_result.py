@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Callable
 from typing import Any
 
@@ -112,7 +113,7 @@ def _name(case: tuple[Parser, Any]) -> str:
 def test_an_accepted_input_gives_a_result_with_the_model_and_no_problems(
     case: tuple[Parser, Any],
 ) -> None:
-    """Each `safe_parse_*` function returns a `SafeParseResult`. For an input it accepts, `problems` is empty and `metadata` is the model, and the model yields the declarations the result yields, in the same order, each located in the model's document."""
+    """Each `safe_parse_*` function returns a `SafeParseResult`. For an input it accepts, `problems` is empty and `metadata` is the model, and the model yields the declarations the result yields, in the same order. The location the model gives is the end of the location the result gives, which for a node read from v2 files starts with the file's key."""
     parse, value = case
     result = parse(value)
     assert isinstance(result, SafeParseResult)
@@ -180,7 +181,7 @@ def test_a_v3_array_model_shows_the_pipeline_of_its_result() -> None:
 
 @pytest.mark.parametrize("case", DIRECT, ids=_name)
 def test_a_model_has_no_reading_attribute(case: tuple[Parser, Any]) -> None:
-    """A model does not expose the result it was built from. It has `declarations`, and a v3 array has `pipeline`, in place of the `reading` attribute it had."""
+    """A model does not expose the result it was built from: it has no `reading` attribute."""
     parse, value = case
     model = parse(value).metadata
     assert model is not None
@@ -215,6 +216,41 @@ def test_a_repaired_result_holds_the_result_of_the_repaired_input(
     assert repaired.metadata == strict.metadata
     assert list(repaired.declarations()) == list(strict.declarations())
     assert not hasattr(repaired, "reading")
+
+
+@pytest.mark.parametrize(
+    ("repaired", "other"),
+    [
+        (
+            safe_parse_repaired_node_metadata_v3(ARRAY_V3),
+            safe_parse_node_metadata_v3(NOT_A_DOCUMENT),
+        ),
+        (
+            safe_parse_repaired_node_metadata_v2({".zarray": ARRAY_V2}),
+            safe_parse_node_metadata_v2({}),
+        ),
+        (
+            safe_parse_repaired_consolidated_metadata_v2(CONSOLIDATED_V2),
+            safe_parse_consolidated_metadata_v2(NOT_A_DOCUMENT),
+        ),
+    ],
+    ids=["node_v3", "node_v2", "consolidated_v2"],
+)
+def test_a_repaired_result_takes_its_problems_and_model_from_the_result_it_holds(
+    repaired: ZarrV3RepairedNodeMetadataSafeParseResult
+    | ZarrV2RepairedNodeMetadataSafeParseResult
+    | ZarrV2RepairedConsolidatedMetadataSafeParseResult,
+    other: SafeParseResult[object],
+) -> None:
+    """A repaired result is built from the result it holds and the repairs. Its `problems` and `metadata` are always those of that result: the constructor does not take them, and `dataclasses.replace` with another result changes them too."""
+    cls: Any = type(repaired)
+    assert cls(repaired.safe_parse_result, repaired.repairs) == repaired
+    with pytest.raises(TypeError, match="problems"):
+        cls(problems=(), safe_parse_result=repaired.safe_parse_result, repairs=())
+    replaced = dataclasses.replace(repaired, safe_parse_result=other)
+    assert replaced.metadata is None
+    assert replaced.problems == other.problems
+    assert len(replaced.problems) > 0
 
 
 def test_error_the_base_class_cannot_be_built() -> None:

@@ -617,7 +617,7 @@ class SafeParseResult(ABC, Generic[ModelT_co]):
     """What a `safe_parse_*` function returns instead of raising.
 
     It holds every problem found, and the model when there are no problems. Each
-    `safe_parse_*` function returns a subclass named after its model, such as
+    `safe_parse_*` function returns a subclass, such as
     `ZarrV3ArrayMetadataSafeParseResult`. A subclass can hold more, such as the
     declarations of the document. An instance is frozen. This class is abstract, and
     only a subclass can be built.

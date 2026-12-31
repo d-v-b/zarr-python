@@ -198,8 +198,8 @@ class ZarrV2ArrayMetadataSafeParseResult(SafeParseResult["ZarrV2ArrayMetadata"])
     at: Loc = ()
     """The location of the document's declarations in what was read.
 
-    `()` for a document read alone. `(".zarray",)` for the documents of a node. A
-    model's own reading is of its merged document, at `()`.
+    `()` for a document read alone. `(".zarray",)` for the documents of a node. The
+    `declarations()` of a model are located in its merged document, at `()`.
     """
 
     def __reduce__(self) -> str | tuple[object, ...]:
@@ -947,7 +947,7 @@ class ZarrV2ArrayMetadata(Keyed):
         """The declarations that nothing in the context claims, by location.
 
         The mapping is empty when the context claims the dtype and every codec. Each
-        location is the one `reading.declarations()` gives. A field type of a struct
+        location is the one `declarations()` gives. A field type of a struct
         dtype is located at its record and position.
 
         Use it to decide whether a reader can open the array. A reader cannot decode
