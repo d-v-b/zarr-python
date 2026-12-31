@@ -32,13 +32,13 @@ from zarr_metadata import UNSET
 from zarr_metadata._json import ValidationProblem, value_at
 from zarr_metadata.definition import RefusedDeclaration
 from zarr_metadata.model import (
-    read_array_metadata_v2,
-    read_array_metadata_v3,
-    read_consolidated_metadata_v2,
-    read_consolidated_metadata_v3,
-    read_group_metadata_v2,
-    read_group_metadata_v3,
-    read_node_metadata_v2,
+    safe_parse_array_metadata_v2,
+    safe_parse_array_metadata_v3,
+    safe_parse_consolidated_metadata_v2,
+    safe_parse_consolidated_metadata_v3,
+    safe_parse_group_metadata_v2,
+    safe_parse_group_metadata_v3,
+    safe_parse_node_metadata_v2,
 )
 
 _PROPERTY = settings(max_examples=400, deadline=None, suppress_health_check=[HealthCheck.too_slow])
@@ -119,14 +119,14 @@ _V2_CONSOLIDATED: dict[str, Any] = {
 Reader = Callable[[object], Any]
 
 _READERS: dict[str, tuple[Reader, dict[str, Any]]] = {
-    "v2-array": (read_array_metadata_v2, _V2_ARRAY),
-    "v2-struct": (read_array_metadata_v2, _V2_STRUCT),
-    "v2-group": (read_group_metadata_v2, {"zarr_format": 2, "attributes": {"a": 1}}),
-    "v2-consolidated": (read_consolidated_metadata_v2, _V2_CONSOLIDATED),
-    "v3-array": (read_array_metadata_v3, _V3_ARRAY),
-    "v3-sharded": (read_array_metadata_v3, _V3_SHARDED),
-    "v3-group": (read_group_metadata_v3, _V3_GROUP),
-    "v3-consolidated": (read_consolidated_metadata_v3, _V3_CONSOLIDATED),
+    "v2-array": (safe_parse_array_metadata_v2, _V2_ARRAY),
+    "v2-struct": (safe_parse_array_metadata_v2, _V2_STRUCT),
+    "v2-group": (safe_parse_group_metadata_v2, {"zarr_format": 2, "attributes": {"a": 1}}),
+    "v2-consolidated": (safe_parse_consolidated_metadata_v2, _V2_CONSOLIDATED),
+    "v3-array": (safe_parse_array_metadata_v3, _V3_ARRAY),
+    "v3-sharded": (safe_parse_array_metadata_v3, _V3_SHARDED),
+    "v3-group": (safe_parse_group_metadata_v3, _V3_GROUP),
+    "v3-consolidated": (safe_parse_consolidated_metadata_v3, _V3_CONSOLIDATED),
 }
 
 # Names a document might write where a name goes, each a mistake some
@@ -309,8 +309,8 @@ def _node_files(draw: st.DrawFn) -> dict[str, object]:
 @_PROPERTY
 @given(files=_node_files())
 def test_a_node_s_problems_are_located_in_the_files_it_reads(files: dict[str, object]) -> None:
-    """`read_node_metadata_v2` reads a mapping of files, so each problem is located in one of them, and carries the value found there."""
-    problems = read_node_metadata_v2(files).problems
+    """`safe_parse_node_metadata_v2` reads a mapping of files, so each problem is located in one of them, and carries the value found there."""
+    problems = safe_parse_node_metadata_v2(files).problems
     assert _misplaced(files, problems) == []
     assert _misquoted(files, problems) == []
 
@@ -331,7 +331,7 @@ def test_a_typestr_s_problems_are_wrong_values_of_the_dtype(typestr: str, nested
     dtype: object = [["a", typestr]] if nested else typestr
     at: tuple[str | int, ...] = ("dtype", 0, 1) if nested else ("dtype",)
     document = {**_V2_ARRAY, "dtype": dtype, "fill_value": None, "filters": None}
-    reading = read_array_metadata_v2(document)
+    reading = safe_parse_array_metadata_v2(document)
     found = {(problem.loc, problem.kind) for problem in reading.problems}
     event("refused" if len(found) != 0 else "read")
     assert found <= {(at, "invalid_value")}
@@ -341,16 +341,16 @@ def test_a_typestr_s_problems_are_wrong_values_of_the_dtype(typestr: str, nested
 
 
 _INTEGER_LITERALS: dict[str, tuple[Reader, dict[str, Any], tuple[str, ...]]] = {
-    "v2-zarr_format": (read_array_metadata_v2, _V2_ARRAY, ("zarr_format",)),
-    "v3-zarr_format": (read_array_metadata_v3, _V3_ARRAY, ("zarr_format",)),
-    "v2-group-zarr_format": (read_group_metadata_v2, {"zarr_format": 2}, ("zarr_format",)),
+    "v2-zarr_format": (safe_parse_array_metadata_v2, _V2_ARRAY, ("zarr_format",)),
+    "v3-zarr_format": (safe_parse_array_metadata_v3, _V3_ARRAY, ("zarr_format",)),
+    "v2-group-zarr_format": (safe_parse_group_metadata_v2, {"zarr_format": 2}, ("zarr_format",)),
     "v2-consolidated-format": (
-        read_consolidated_metadata_v2,
+        safe_parse_consolidated_metadata_v2,
         _V2_CONSOLIDATED,
         ("zarr_consolidated_format",),
     ),
     "v2-blosc-shuffle": (
-        read_array_metadata_v2,
+        safe_parse_array_metadata_v2,
         {
             **_V2_ARRAY,
             "compressor": {
@@ -404,14 +404,14 @@ def test_a_member_nothing_claims_may_hold_any_number_in_either_format(member: ob
         if any(isinstance(x, float) and not math.isfinite(x) for x in _leaves(member))
         else "finite"
     )
-    assert read_array_metadata_v2(v2).problems == ()
+    assert safe_parse_array_metadata_v2(v2).problems == ()
     assert (
-        read_consolidated_metadata_v2(
+        safe_parse_consolidated_metadata_v2(
             {"zarr_consolidated_format": 1, "metadata": {".zarray": v2}}
         ).problems
         == ()
     )
-    assert read_array_metadata_v3(v3).problems == ()
+    assert safe_parse_array_metadata_v3(v3).problems == ()
 
 
 def _leaves(value: object) -> list[object]:
@@ -443,8 +443,10 @@ def test_both_formats_refuse_the_same_node_paths(path: str) -> None:
     }
     v3 = {**_INLINE, "metadata": {**dict.fromkeys(parents, _V3_GROUP), path: _V3_GROUP}}
     refused_v2 = ("metadata", f"{path}/.zgroup") in {
-        p.loc for p in read_consolidated_metadata_v2(v2).problems
+        p.loc for p in safe_parse_consolidated_metadata_v2(v2).problems
     }
-    refused_v3 = ("metadata", path) in {p.loc for p in read_consolidated_metadata_v3(v3).problems}
+    refused_v3 = ("metadata", path) in {
+        p.loc for p in safe_parse_consolidated_metadata_v3(v3).problems
+    }
     event("refused" if refused_v3 else "read")
     assert refused_v2 == refused_v3

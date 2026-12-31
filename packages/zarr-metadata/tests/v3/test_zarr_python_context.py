@@ -20,7 +20,7 @@ from zarr_metadata.definition import (
     fill_value_problems,
     resolve,
 )
-from zarr_metadata.model import read_array_metadata_v3
+from zarr_metadata.model import safe_parse_array_metadata_v3
 from zarr_metadata.v3.codec.vlen_bytes import VLEN_BYTES_CODEC
 from zarr_metadata.v3.codec.vlen_utf8 import VLEN_UTF8_CODEC
 from zarr_metadata.v3.data_type.fixed_length_utf32 import FIXED_LENGTH_UTF32_DATA_TYPE
@@ -83,14 +83,16 @@ def test_what_zarr_python_writes_reads_without_a_problem_in_zarr_python(
     document: dict[str, Any], in_core_and_extensions: bool
 ) -> None:
     # In `ZARR_PYTHON_CONTEXT` every declaration is read by a definition and has no problem.
-    reading = read_array_metadata_v3(document, context=ZARR_PYTHON_CONTEXT)
+    reading = safe_parse_array_metadata_v3(document, context=ZARR_PYTHON_CONTEXT)
     assert reading.problems == ()
     assert all(
         isinstance(declaration, AcceptedDeclaration) for _, declaration in reading.declarations()
     )
     # `CORE_AND_EXTENSIONS_CONTEXT` reads the registered extensions, and leaves
     # zarr-python's own data types unclaimed.
-    data_type = read_array_metadata_v3(document, context=CORE_AND_EXTENSIONS_CONTEXT).data_type
+    data_type = safe_parse_array_metadata_v3(
+        document, context=CORE_AND_EXTENSIONS_CONTEXT
+    ).data_type
     assert isinstance(data_type, AcceptedDeclaration) is in_core_and_extensions
     assert isinstance(data_type, UnclaimedDeclaration) is not in_core_and_extensions
 
@@ -228,12 +230,14 @@ def test_error_a_variable_length_codec_for_a_data_type_it_does_not_encode(
     data_type: object, codec: str
 ) -> None:
     document = _document(data_type, "", [codec])
-    reading = read_array_metadata_v3(document, context=ZARR_PYTHON_CONTEXT)
+    reading = safe_parse_array_metadata_v3(document, context=ZARR_PYTHON_CONTEXT)
     assert [(p.loc, p.kind) for p in reading.problems] == [(("codecs", 0), "invalid_value")]
 
 
 def test_error_a_bytes_codec_without_an_endian_for_fixed_length_utf32() -> None:
-    reading = read_array_metadata_v3(_document(_UTF32, "", ["bytes"]), context=ZARR_PYTHON_CONTEXT)
+    reading = safe_parse_array_metadata_v3(
+        _document(_UTF32, "", ["bytes"]), context=ZARR_PYTHON_CONTEXT
+    )
     assert [(p.loc, p.kind) for p in reading.problems] == [
         (("codecs", 0, "configuration"), "missing_key")
     ]
@@ -252,7 +256,7 @@ _NOT_NUMBERS = [
 def test_error_a_cast_to_a_data_type_that_holds_no_numbers(data_type: object) -> None:
     cast_value = {"name": "cast_value", "configuration": {"data_type": data_type}}
     document = _document("int32", 0, [cast_value, _LITTLE])
-    reading = read_array_metadata_v3(document, context=ZARR_PYTHON_CONTEXT)
+    reading = safe_parse_array_metadata_v3(document, context=ZARR_PYTHON_CONTEXT)
     assert [(p.loc, p.kind) for p in reading.problems] == [
         (("codecs", 0, "configuration", "data_type"), "invalid_value")
     ]
@@ -264,7 +268,7 @@ def test_error_a_cast_from_a_data_type_that_holds_no_numbers(
 ) -> None:
     cast_value = {"name": "cast_value", "configuration": {"data_type": "int32"}}
     document = _document(data_type, fill_value, [cast_value, _LITTLE])
-    reading = read_array_metadata_v3(document, context=ZARR_PYTHON_CONTEXT)
+    reading = safe_parse_array_metadata_v3(document, context=ZARR_PYTHON_CONTEXT)
     assert [(p.loc, p.kind) for p in reading.problems] == [(("codecs", 0), "invalid_value")]
 
 
@@ -274,7 +278,7 @@ def test_error_a_scale_offset_of_a_data_type_that_holds_no_numbers(
 ) -> None:
     serializer = "vlen-bytes" if data_type == "variable_length_bytes" else _LITTLE
     document = _document(data_type, fill_value, ["scale_offset", serializer])
-    reading = read_array_metadata_v3(document, context=ZARR_PYTHON_CONTEXT)
+    reading = safe_parse_array_metadata_v3(document, context=ZARR_PYTHON_CONTEXT)
     assert [(p.loc, p.kind) for p in reading.problems] == [(("codecs", 0), "invalid_value")]
 
 

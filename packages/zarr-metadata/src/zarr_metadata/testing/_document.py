@@ -20,7 +20,7 @@ from hypothesis import reject
 from hypothesis import strategies as st
 
 from zarr_metadata.definition._definition import canonicalize, resolve
-from zarr_metadata.model import read_array_metadata_v3, read_consolidated_metadata_v3
+from zarr_metadata.model import safe_parse_array_metadata_v3, safe_parse_consolidated_metadata_v3
 from zarr_metadata.testing._draw import (
     any_spelling,
     context_of,
@@ -286,7 +286,7 @@ def array_document(
     if draw(st.booleans()):
         document["dimension_names"] = draw(st.tuples(*(st.none() | _TEXT for _ in shape)))
     document.update(draw(_extra_fields(ArrayExtraFieldDefinition)))
-    problems = read_array_metadata_v3(document, context=context_of(strategies)).problems
+    problems = safe_parse_array_metadata_v3(document, context=context_of(strategies)).problems
     if len(problems) != 0:
         msg = f"{document!r}, drawn as an array document, is refused: {problems!r}"
         raise ValueError(msg)
@@ -429,7 +429,7 @@ def consolidated_group_document(
         "must_understand": False,
         "metadata": cast("Any", metadata),
     }
-    problems = read_consolidated_metadata_v3(listing, context=context_of(strategies)).problems
+    problems = safe_parse_consolidated_metadata_v3(listing, context=context_of(strategies)).problems
     if len(problems) != 0:
         msg = f"{listing!r}, drawn as consolidated metadata, is refused: {problems!r}"
         raise ValueError(msg)

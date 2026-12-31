@@ -19,9 +19,9 @@ from tests.testing._shares import share_of
 from zarr_metadata.definition import AcceptedDeclaration, Definition, resolve
 from zarr_metadata.definition._definition import canonicalize
 from zarr_metadata.model import (
-    read_array_metadata_v3,
-    read_consolidated_metadata_v3,
-    read_group_metadata_v3,
+    safe_parse_array_metadata_v3,
+    safe_parse_consolidated_metadata_v3,
+    safe_parse_group_metadata_v3,
 )
 from zarr_metadata.testing.strategies import (
     DEFAULT_STRATEGIES,
@@ -74,7 +74,7 @@ def _name(declaration: Any) -> str:  # noqa: ANN401
 
 def _read_array(document: object) -> None:
     for written in (document, json.loads(json.dumps(document))):
-        reading = read_array_metadata_v3(written, context=ZARR_PYTHON_CONTEXT)
+        reading = safe_parse_array_metadata_v3(written, context=ZARR_PYTHON_CONTEXT)
         assert reading.problems == ()
         assert reading.metadata is not None
         assert reading.metadata.must_understand_fields == {}
@@ -82,7 +82,7 @@ def _read_array(document: object) -> None:
 
 def _read_group(document: object) -> None:
     for written in (document, json.loads(json.dumps(document))):
-        reading = read_group_metadata_v3(written, context=ZARR_PYTHON_CONTEXT)
+        reading = safe_parse_group_metadata_v3(written, context=ZARR_PYTHON_CONTEXT)
         assert reading.problems == ()
         assert reading.metadata is not None
         assert reading.metadata.must_understand_fields == {}
@@ -106,7 +106,7 @@ def test_consolidated_group_documents_read(spellings: Spellings, data: st.DataOb
     document = data.draw(consolidated_group_documents(spellings=spellings))
     _read_group(document)
     listing: Any = document["consolidated_metadata"]
-    reading = read_consolidated_metadata_v3(listing, context=ZARR_PYTHON_CONTEXT)
+    reading = safe_parse_consolidated_metadata_v3(listing, context=ZARR_PYTHON_CONTEXT)
     assert reading.problems == ()
     for path, node in listing["metadata"].items():
         parent = path.rpartition("/")[0]

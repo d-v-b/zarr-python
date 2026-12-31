@@ -5,10 +5,10 @@ wrote it. Some writers have written documents the spec does not allow but whose
 intended meaning is clear. Repair is a separate step that runs before a strict read.
 A caller requests it by name:
 
-- `read_repaired_node_metadata_v3` instead of `read_node_metadata_v3`.
-- `read_repaired_node_metadata_v2` instead of `read_node_metadata_v2`.
-- `read_repaired_consolidated_metadata_v2` instead of
-  `read_consolidated_metadata_v2`.
+- `safe_parse_repaired_node_metadata_v3` instead of `safe_parse_node_metadata_v3`.
+- `safe_parse_repaired_node_metadata_v2` instead of `safe_parse_node_metadata_v2`.
+- `safe_parse_repaired_consolidated_metadata_v2` instead of
+  `safe_parse_consolidated_metadata_v2`.
 
 Zarr v3 consolidated metadata is a member of a group document.
 `repair_node_metadata_v3` repairs it with the group.
@@ -49,12 +49,15 @@ from zarr_metadata.definition._definition import (
     resolve,
 )
 from zarr_metadata.model._group_v2 import (
-    ZarrV2ConsolidatedMetadataReading,
-    ZarrV2NodeMetadataReading,
-    read_consolidated_metadata_v2,
-    read_node_metadata_v2,
+    ZarrV2ConsolidatedMetadataSafeParseResult,
+    ZarrV2NodeMetadataSafeParseResult,
+    safe_parse_consolidated_metadata_v2,
+    safe_parse_node_metadata_v2,
 )
-from zarr_metadata.model._group_v3 import ZarrV3NodeMetadataReading, read_node_metadata_v3
+from zarr_metadata.model._group_v3 import (
+    ZarrV3NodeMetadataSafeParseResult,
+    safe_parse_node_metadata_v3,
+)
 from zarr_metadata.v2._context import ZarrV2Context
 from zarr_metadata.v2._definition import ZarrV2DataTypeDefinition
 from zarr_metadata.v2.array import ZARR_V2_ARRAY_METADATA_STORE_KEY
@@ -209,7 +212,7 @@ def repair_node_metadata_v3(
     -----
     The fill value repair runs the data type's definition. It reads the data type
     in `context` and checks the fill value against it.
-    `read_consolidated_metadata_v3` does the same, and an error in an extension's
+    `safe_parse_consolidated_metadata_v3` does the same, and an error in an extension's
     code is raised here as that read raises it. This happens only for a fill value
     that is a non-finite number, an array or an object, because no other fill value
     is repaired.
@@ -372,11 +375,11 @@ def _consolidated(
 
 
 @dataclass(frozen=True, slots=True)
-class ZarrV3RepairedNodeMetadataReading:
+class ZarrV3RepairedNodeMetadataSafeParseResult:
     """A v3 `zarr.json` document read after its known writer bugs were undone."""
 
-    reading: ZarrV3NodeMetadataReading
-    """The reading of the repaired document, from `read_node_metadata_v3`.
+    reading: ZarrV3NodeMetadataSafeParseResult
+    """The reading of the repaired document, from `safe_parse_node_metadata_v3`.
 
     Its problems are those of the repaired document. Its model is present when
     there are no problems.
@@ -385,14 +388,14 @@ class ZarrV3RepairedNodeMetadataReading:
     """The changes that produced the document that was read."""
 
 
-def read_repaired_node_metadata_v3(
+def safe_parse_repaired_node_metadata_v3(
     value: object, *, context: ZarrV3Context = CORE_AND_EXTENSIONS_CONTEXT
-) -> ZarrV3RepairedNodeMetadataReading:
+) -> ZarrV3RepairedNodeMetadataSafeParseResult:
     """Read a Zarr v3 `zarr.json` document after undoing each known writer bug in it.
 
-    `repair_node_metadata_v3` repairs `value`, and `read_node_metadata_v3` reads the
+    `repair_node_metadata_v3` repairs `value`, and `safe_parse_node_metadata_v3` reads the
     result. Use this function to read stores that other writers made. Content that
-    no repair applies to is read and reported as `read_node_metadata_v3` reports it.
+    no repair applies to is read and reported as `safe_parse_node_metadata_v3` reports it.
 
     Parameters
     ----------
@@ -404,7 +407,7 @@ def read_repaired_node_metadata_v3(
 
     Returns
     -------
-    ZarrV3RepairedNodeMetadataReading
+    ZarrV3RepairedNodeMetadataSafeParseResult
         The strict reading of the repaired document, and the repairs.
 
     Raises
@@ -414,8 +417,8 @@ def read_repaired_node_metadata_v3(
     """
     require_context(context, ZarrV3Context)
     repaired, repairs = repair_node_metadata_v3(value, context=context)
-    return ZarrV3RepairedNodeMetadataReading(
-        read_node_metadata_v3(repaired, context=context), repairs
+    return ZarrV3RepairedNodeMetadataSafeParseResult(
+        safe_parse_node_metadata_v3(repaired, context=context), repairs
     )
 
 
@@ -553,7 +556,7 @@ def repair_node_metadata_v2(
     Parameters
     ----------
     files : Mapping of str to object
-        The node's files. See `read_node_metadata_v2`. The mapping is not modified.
+        The node's files. See `safe_parse_node_metadata_v2`. The mapping is not modified.
         Without a `.zarray`, it is returned unchanged.
     context : ZarrV2Context, optional
         The context the dtype is read in. Defaults to `CORE_V2_CONTEXT`.
@@ -739,11 +742,11 @@ def _written_by_name(before: object, after: object, loc: Loc, found: list[Repair
 
 
 @dataclass(frozen=True, slots=True)
-class ZarrV2RepairedNodeMetadataReading:
+class ZarrV2RepairedNodeMetadataSafeParseResult:
     """The files of a v2 node read after their known writer bugs were undone."""
 
-    reading: ZarrV2NodeMetadataReading
-    """The reading of the repaired files, from `read_node_metadata_v2`.
+    reading: ZarrV2NodeMetadataSafeParseResult
+    """The reading of the repaired files, from `safe_parse_node_metadata_v2`.
 
     Its problems are those of the repaired files. Its model is present when there
     are no problems.
@@ -752,25 +755,25 @@ class ZarrV2RepairedNodeMetadataReading:
     """The changes that produced the files that were read."""
 
 
-def read_repaired_node_metadata_v2(
+def safe_parse_repaired_node_metadata_v2(
     files: Mapping[str, object], *, context: ZarrV2Context = CORE_V2_CONTEXT
-) -> ZarrV2RepairedNodeMetadataReading:
+) -> ZarrV2RepairedNodeMetadataSafeParseResult:
     """Read the files of a Zarr v2 node after undoing each known writer bug in them.
 
-    `repair_node_metadata_v2` repairs `files`, and `read_node_metadata_v2` reads the
+    `repair_node_metadata_v2` repairs `files`, and `safe_parse_node_metadata_v2` reads the
     result. Use this function to read stores that other writers made. Content that
-    no repair applies to is read and reported as `read_node_metadata_v2` reports it.
+    no repair applies to is read and reported as `safe_parse_node_metadata_v2` reports it.
 
     Parameters
     ----------
     files : Mapping of str to object
-        The node's files. See `read_node_metadata_v2`.
+        The node's files. See `safe_parse_node_metadata_v2`.
     context : ZarrV2Context, optional
         The context to repair and read in. Defaults to `CORE_V2_CONTEXT`.
 
     Returns
     -------
-    ZarrV2RepairedNodeMetadataReading
+    ZarrV2RepairedNodeMetadataSafeParseResult
         The strict reading of the repaired files, and the repairs.
 
     Raises
@@ -780,17 +783,17 @@ def read_repaired_node_metadata_v2(
     """
     require_context(context, ZarrV2Context)
     repaired, repairs = repair_node_metadata_v2(files, context=context)
-    return ZarrV2RepairedNodeMetadataReading(
-        read_node_metadata_v2(repaired, context=context), repairs
+    return ZarrV2RepairedNodeMetadataSafeParseResult(
+        safe_parse_node_metadata_v2(repaired, context=context), repairs
     )
 
 
 @dataclass(frozen=True, slots=True)
-class ZarrV2RepairedConsolidatedMetadataReading:
+class ZarrV2RepairedConsolidatedMetadataSafeParseResult:
     """A v2 `.zmetadata` document read after its known writer bugs were undone."""
 
-    reading: ZarrV2ConsolidatedMetadataReading
-    """The reading of the repaired document, from `read_consolidated_metadata_v2`.
+    reading: ZarrV2ConsolidatedMetadataSafeParseResult
+    """The reading of the repaired document, from `safe_parse_consolidated_metadata_v2`.
 
     Its problems are those of the repaired document. Its model is present when
     there are no problems.
@@ -799,17 +802,17 @@ class ZarrV2RepairedConsolidatedMetadataReading:
     """The changes that produced the document that was read."""
 
 
-def read_repaired_consolidated_metadata_v2(
+def safe_parse_repaired_consolidated_metadata_v2(
     value: object, *, context: ZarrV2Context = CORE_V2_CONTEXT
-) -> ZarrV2RepairedConsolidatedMetadataReading:
+) -> ZarrV2RepairedConsolidatedMetadataSafeParseResult:
     """Read a Zarr v2 `.zmetadata` document after undoing each known writer bug in it.
 
     `repair_consolidated_metadata_v2` repairs `value`, and
-    `read_consolidated_metadata_v2` reads the result. Use this function to read
+    `safe_parse_consolidated_metadata_v2` reads the result. Use this function to read
     stores that other writers made. Content that no repair applies to is read and
-    reported as `read_consolidated_metadata_v2` reports it.
+    reported as `safe_parse_consolidated_metadata_v2` reports it.
 
-    Zarr v3 has no counterpart. `read_repaired_node_metadata_v3` repairs a group's
+    Zarr v3 has no counterpart. `safe_parse_repaired_node_metadata_v3` repairs a group's
     `consolidated_metadata` member with the group document.
 
     Parameters
@@ -821,7 +824,7 @@ def read_repaired_consolidated_metadata_v2(
 
     Returns
     -------
-    ZarrV2RepairedConsolidatedMetadataReading
+    ZarrV2RepairedConsolidatedMetadataSafeParseResult
         The strict reading of the repaired document, and the repairs.
 
     Raises
@@ -831,8 +834,8 @@ def read_repaired_consolidated_metadata_v2(
     """
     require_context(context, ZarrV2Context)
     repaired, repairs = repair_consolidated_metadata_v2(value, context=context)
-    return ZarrV2RepairedConsolidatedMetadataReading(
-        read_consolidated_metadata_v2(repaired, context=context), repairs
+    return ZarrV2RepairedConsolidatedMetadataSafeParseResult(
+        safe_parse_consolidated_metadata_v2(repaired, context=context), repairs
     )
 
 
@@ -840,19 +843,19 @@ __all__ = [
     "Repair",
     "RepairKind",
     "ZarrV2NonFiniteFillValueArrayMetadataJSON",
-    "ZarrV2RepairedConsolidatedMetadataReading",
-    "ZarrV2RepairedNodeMetadataReading",
+    "ZarrV2RepairedConsolidatedMetadataSafeParseResult",
+    "ZarrV2RepairedNodeMetadataSafeParseResult",
     "ZarrV2ZGroupWithConsolidatedMetadataJSON",
     "ZarrV3NonFiniteFillValueArrayMetadataJSON",
     "ZarrV3NullConsolidatedGroupMetadataJSON",
-    "ZarrV3RepairedNodeMetadataReading",
+    "ZarrV3RepairedNodeMetadataSafeParseResult",
     "ZarrV3ZeroChunkArrayMetadataJSON",
     "ZarrV3ZeroChunkRegularGridConfigurationJSON",
     "ZarrV3ZeroChunkRegularGridJSON",
-    "read_repaired_consolidated_metadata_v2",
-    "read_repaired_node_metadata_v2",
-    "read_repaired_node_metadata_v3",
     "repair_consolidated_metadata_v2",
     "repair_node_metadata_v2",
     "repair_node_metadata_v3",
+    "safe_parse_repaired_consolidated_metadata_v2",
+    "safe_parse_repaired_node_metadata_v2",
+    "safe_parse_repaired_node_metadata_v3",
 ]

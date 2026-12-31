@@ -25,10 +25,10 @@ from zarr_metadata.model import (
     ZarrV3ArrayMetadata,
     ZarrV3ConsolidatedMetadata,
     ZarrV3GroupMetadata,
-    read_array_metadata_v2,
-    read_array_metadata_v3,
-    read_group_metadata_v2,
-    read_group_metadata_v3,
+    safe_parse_array_metadata_v2,
+    safe_parse_array_metadata_v3,
+    safe_parse_group_metadata_v2,
+    safe_parse_group_metadata_v3,
 )
 from zarr_metadata.problems import MetadataValidationError, ValidationProblem
 
@@ -151,31 +151,31 @@ _CASES: dict[str, _Case] = {
         _v3_array,
         ZarrV3ArrayMetadata.from_key_value,
         lambda store: ZarrV3ArrayMetadata.from_key_value(store).attributes,
-        read_array_metadata_v3,
+        safe_parse_array_metadata_v3,
     ),
     "v3-group": (
         _v3_group,
         ZarrV3GroupMetadata.from_key_value,
         lambda store: ZarrV3GroupMetadata.from_key_value(store).attributes,
-        read_group_metadata_v3,
+        safe_parse_group_metadata_v3,
     ),
     "v3-consolidated-node": (
         _v3_consolidated,
         ZarrV3GroupMetadata.from_key_value,
         _consolidated_node_attributes,
-        read_group_metadata_v3,
+        safe_parse_group_metadata_v3,
     ),
     "v2-array": (
         _v2_array,
         ZarrV2ArrayMetadata.from_key_value,
         lambda store: ZarrV2ArrayMetadata.from_key_value(store).attributes,
-        read_array_metadata_v2,
+        safe_parse_array_metadata_v2,
     ),
     "v2-group": (
         _v2_group,
         ZarrV2GroupMetadata.from_key_value,
         lambda store: ZarrV2GroupMetadata.from_key_value(store).attributes,
-        read_group_metadata_v2,
+        safe_parse_group_metadata_v2,
     ),
     "v2-consolidated": (
         _v2_consolidated,

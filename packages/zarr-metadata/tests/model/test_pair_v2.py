@@ -22,8 +22,8 @@ from zarr_metadata.model import (
     ZarrV2ArrayMetadata,
     ZarrV2ConsolidatedMetadata,
     ZarrV2GroupMetadata,
-    read_array_metadata_v2,
-    read_consolidated_metadata_v2,
+    safe_parse_array_metadata_v2,
+    safe_parse_consolidated_metadata_v2,
 )
 from zarr_metadata.problems import MetadataValidationError
 from zarr_metadata.v2.codec.compression import ZLIB_CODEC_V2
@@ -67,7 +67,7 @@ def test_a_model_is_its_document_read_in_its_context() -> None:
     without = {k: v for k, v in ARRAY.items() if k != "dimension_separator"}
     assert "dimension_separator" not in ZarrV2ArrayMetadata(without).to_json()
     assert model.reading.metadata is model
-    assert read_array_metadata_v2(ARRAY).metadata == model
+    assert safe_parse_array_metadata_v2(ARRAY).metadata == model
     assert ZarrV2ArrayMetadata(ARRAY, SMALL).context is SMALL
 
 
@@ -413,11 +413,11 @@ def test_consolidated_metadata_maps_each_node_path_to_its_model() -> None:
 def test_consolidated_metadata_is_written_in_the_order_it_was_read(
     document: dict[str, Any],
 ) -> None:
-    """`to_json` and `to_key_value` write the top-level keys of a `.zmetadata` in the order the document writes them, as the v3 models do. zarr-python 3 writes `metadata` first. A model built by `read_consolidated_metadata_v2`, unpickled, or moved to another context by `with_context` keeps the order too. The order means nothing, so the models of a document and of its keys in the other order are equal, with equal hashes."""
+    """`to_json` and `to_key_value` write the top-level keys of a `.zmetadata` in the order the document writes them, as the v3 models do. zarr-python 3 writes `metadata` first. A model built by `safe_parse_consolidated_metadata_v2`, unpickled, or moved to another context by `with_context` keeps the order too. The order means nothing, so the models of a document and of its keys in the other order are equal, with equal hashes."""
     model = ZarrV2ConsolidatedMetadata(document)
     assert list(model.to_json()) == list(document)
     assert list(json.loads(model.to_key_value()[".zmetadata"])) == list(document)
-    reading = read_consolidated_metadata_v2(document)
+    reading = safe_parse_consolidated_metadata_v2(document)
     assert reading.metadata is not None
     assert list(reading.metadata.to_json()) == list(document)
     assert list(pickle.loads(pickle.dumps(model)).to_json()) == list(document)
@@ -549,19 +549,19 @@ def test_each_node_alias_holds_its_union_at_run_time() -> None:
         model.ZarrV2ArrayMetadata,
         model.ZarrV2GroupMetadata,
     )
-    assert get_args(model.ZarrV2NodeMetadataReading.__value__) == (
-        model.ZarrV2ArrayMetadataReading,
-        model.ZarrV2GroupMetadataReading,
-        model.ZarrV2UnknownNodeMetadataReading,
+    assert get_args(model.ZarrV2NodeMetadataSafeParseResult.__value__) == (
+        model.ZarrV2ArrayMetadataSafeParseResult,
+        model.ZarrV2GroupMetadataSafeParseResult,
+        model.ZarrV2UnknownNodeMetadataSafeParseResult,
     )
     assert get_args(model.ZarrV3NodeMetadata.__value__) == (
         model.ZarrV3ArrayMetadata,
         model.ZarrV3GroupMetadata,
     )
-    assert get_args(model.ZarrV3NodeMetadataReading.__value__) == (
-        model.ZarrV3ArrayMetadataReading,
-        model.ZarrV3GroupMetadataReading,
-        model.ZarrV3UnknownNodeMetadataReading,
+    assert get_args(model.ZarrV3NodeMetadataSafeParseResult.__value__) == (
+        model.ZarrV3ArrayMetadataSafeParseResult,
+        model.ZarrV3GroupMetadataSafeParseResult,
+        model.ZarrV3UnknownNodeMetadataSafeParseResult,
     )
 
 

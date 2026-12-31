@@ -34,7 +34,7 @@ from zarr_metadata.json_schema import (
     json_schema,
     node_metadata_json_schema_v3,
 )
-from zarr_metadata.model import read_node_metadata_v3
+from zarr_metadata.model import safe_parse_node_metadata_v3
 from zarr_metadata.typed_json import JSONValue, Pattern, check
 from zarr_metadata.v2.array import ZarrV2ArrayMetadataJSON, ZarrV2ZArrayJSON
 from zarr_metadata.v2.definition import CORE_V2_CONTEXT
@@ -886,7 +886,7 @@ def _consolidated(**metadata: object) -> dict[str, Any]:
 
 
 # Each document, whether the schema accepts it, and whether
-# `read_node_metadata_v3` finds no problem with it.
+# `safe_parse_node_metadata_v3` finds no problem with it.
 DOCUMENTS: list[tuple[str, dict[str, Any], bool, bool]] = [
     ("array", ARRAY, True, True),
     ("group", {**GROUP, "attributes": {"a": [1, None]}}, True, True),
@@ -979,7 +979,7 @@ def test_node_metadata_json_schema_says_what_a_zarr_json_holds(
     document: dict[str, Any], accepted: bool, clean: bool
 ) -> None:
     assert Draft202012Validator(NODE_SCHEMA).is_valid(document) == accepted
-    assert (read_node_metadata_v3(document).problems == ()) == clean
+    assert (safe_parse_node_metadata_v3(document).problems == ()) == clean
 
 
 _BASES: tuple[dict[str, Any], ...] = (
@@ -1016,11 +1016,11 @@ def _node_validator(context: int) -> Draft202012Validator:
 @given(st.data())
 def test_a_document_read_without_a_problem_is_one_its_schema_accepts(data: st.DataObject) -> None:
     # Each document is changed in one place and read in one of four contexts.
-    # If `read_node_metadata_v3` finds no problem, the schema accepts it.
+    # If `safe_parse_node_metadata_v3` finds no problem, the schema accepts it.
     base = data.draw(st.sampled_from(_BASES), label="base")
     context = data.draw(st.sampled_from(range(len(_CONTEXTS))), label="context")
     document = data.draw(_changed(json.loads(json.dumps(base))), label="document")
-    read = read_node_metadata_v3(document, context=_CONTEXTS[context]).problems == ()
+    read = safe_parse_node_metadata_v3(document, context=_CONTEXTS[context]).problems == ()
     event("read without a problem" if read else "a problem")
     if read:
         assert _node_validator(context).is_valid(cast("Any", document))

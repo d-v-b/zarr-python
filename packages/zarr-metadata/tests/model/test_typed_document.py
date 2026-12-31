@@ -15,12 +15,12 @@ from zarr_metadata.definition import AcceptedDeclaration, RefusedDeclaration, re
 from zarr_metadata.definition._definition import typed_document
 from zarr_metadata.model import (
     ZarrV3ArrayMetadata,
-    read_array_metadata_v3,
-    read_consolidated_metadata_v2,
-    read_consolidated_metadata_v3,
-    read_group_metadata_v3,
-    read_node_metadata_v2,
-    read_node_metadata_v3,
+    safe_parse_array_metadata_v3,
+    safe_parse_consolidated_metadata_v2,
+    safe_parse_consolidated_metadata_v3,
+    safe_parse_group_metadata_v3,
+    safe_parse_node_metadata_v2,
+    safe_parse_node_metadata_v3,
 )
 from zarr_metadata.v3._common import ZarrV3CodecDeclaration
 from zarr_metadata.v3.array import ZarrV3ArrayMetadataJSON
@@ -176,7 +176,7 @@ def _array(**members: object) -> dict[Any, Any]:
 def test_every_problem_in_a_document_is_reported(
     doc: dict[str, object], context: ZarrV3Context, expected: set[tuple[Loc, str]]
 ) -> None:
-    reading = read_array_metadata_v3(doc, context=context)
+    reading = safe_parse_array_metadata_v3(doc, context=context)
     # A problem past the levels is located at the container that holds
     # too many levels, deep inside the member: it is compared by where it
     # starts.
@@ -200,10 +200,10 @@ def test_every_problem_in_a_document_is_reported(
 @pytest.mark.parametrize(
     ("read", "document", "missing_at"),
     [
-        (read_node_metadata_v3, {}, {("node_type",), ("zarr_format",)}),
-        (read_node_metadata_v3, {"zarr_format": 3}, {("node_type",)}),
+        (safe_parse_node_metadata_v3, {}, {("node_type",), ("zarr_format",)}),
+        (safe_parse_node_metadata_v3, {"zarr_format": 3}, {("node_type",)}),
         (
-            read_array_metadata_v3,
+            safe_parse_array_metadata_v3,
             {},
             {
                 (key,)
@@ -219,14 +219,14 @@ def test_every_problem_in_a_document_is_reported(
                 )
             },
         ),
-        (read_group_metadata_v3, {}, {("node_type",), ("zarr_format",)}),
+        (safe_parse_group_metadata_v3, {}, {("node_type",), ("zarr_format",)}),
         (
-            read_array_metadata_v3,
+            safe_parse_array_metadata_v3,
             _array(codecs=[{"configuration": {}}]),
             {("codecs", 0, "name")},
         ),
         (
-            read_node_metadata_v2,
+            safe_parse_node_metadata_v2,
             {".zarray": {"zarr_format": 2}},
             {
                 (".zarray", key)
@@ -242,7 +242,7 @@ def test_every_problem_in_a_document_is_reported(
             },
         ),
         (
-            read_node_metadata_v2,
+            safe_parse_node_metadata_v2,
             {
                 ".zarray": {
                     "zarr_format": 2,
@@ -257,8 +257,8 @@ def test_every_problem_in_a_document_is_reported(
             },
             {(".zarray", "compressor", "id")},
         ),
-        (read_node_metadata_v2, {".zgroup": {}}, {(".zgroup", "zarr_format")}),
-        (read_consolidated_metadata_v2, {}, {("metadata",), ("zarr_consolidated_format",)}),
+        (safe_parse_node_metadata_v2, {".zgroup": {}}, {(".zgroup", "zarr_format")}),
+        (safe_parse_consolidated_metadata_v2, {}, {("metadata",), ("zarr_consolidated_format",)}),
     ],
     ids=[
         "v3-node",
@@ -295,7 +295,7 @@ def test_a_claimed_extension_field_without_a_problem_is_accepted(
     key: str, member: dict[str, object]
 ) -> None:
     """A claimed extension field is refined by the definition that claims it. A number of any value is JSON, and a declaration that the field holds is read where it sits, so neither is a problem and the field is accepted."""
-    reading = read_array_metadata_v3(_array(**{key: member}), context=_NOTE_CONTEXT)
+    reading = safe_parse_array_metadata_v3(_array(**{key: member}), context=_NOTE_CONTEXT)
     assert reading.problems == ()
     assert isinstance(reading.extra_fields[key], AcceptedDeclaration)
 
@@ -381,8 +381,8 @@ def test_error_a_consolidated_envelope_refines_a_member_it_leaves_out(
         "attributes": {},
         "consolidated_metadata": envelope,
     }
-    alone = read_consolidated_metadata_v3(envelope).problems
-    in_group = read_group_metadata_v3(group).problems
+    alone = safe_parse_consolidated_metadata_v3(envelope).problems
+    in_group = safe_parse_group_metadata_v3(group).problems
     assert [(problem.loc[:2], problem.kind) for problem in alone] == expected
     assert [(problem.loc[:3], problem.kind) for problem in in_group] == [
         (("consolidated_metadata", *loc), kind) for loc, kind in expected
@@ -399,7 +399,7 @@ def test_error_a_consolidated_envelope_counts_depth_from_the_group() -> None:
         "metadata": {"x": array},
         "foo": _deep(JSON_DEPTH - 1),
     }
-    problems = read_consolidated_metadata_v3(envelope).problems
+    problems = safe_parse_consolidated_metadata_v3(envelope).problems
     assert [(problem.loc[:1], problem.kind) for problem in problems] == [
         (("foo",), "unknown_key"),
         (("foo",), "invalid_value"),
@@ -415,7 +415,7 @@ def test_error_a_declaration_counts_depth_from_the_root_under_an_envelope_member
     # the root of the document, so what is nested too deep under it is
     # reported, and the declaration is refused.
     doc = _array(codecs=[{"name": "bytes", "x": _deep(levels)}])
-    reading = read_array_metadata_v3(doc)
+    reading = safe_parse_array_metadata_v3(doc)
     assert [(problem.loc[:4], problem.kind) for problem in reading.problems] == [
         (("codecs", 0, "x"), "unknown_key"),
         (("codecs", 0, "x", 0), "invalid_value"),
@@ -579,7 +579,7 @@ def test_error_typed_document_holds_no_document_when_a_declaration_is_not_one(
     typed = typed_document(_array(**member), ZarrV3ArrayMetadataJSON)
     assert typed.document is None
     assert typed.problems == ()
-    assert len(read_array_metadata_v3(_array(**member)).problems) == 1
+    assert len(safe_parse_array_metadata_v3(_array(**member)).problems) == 1
 
 
 TRANSPOSE_TWO = {"name": "transpose", "configuration": {"order": [1, 0]}}
@@ -701,7 +701,7 @@ def test_error_no_check_between_members_runs_in_a_document_that_is_not_typed(
     doc: dict[Any, Any], expected: list[tuple[Loc, str]]
 ) -> None:
     """The checks between members run only on a typed document. A member that is missing, has not its type or holds something that is not a declaration is reported, and a problem between two other members is not. A problem inside a declaration is still reported. The codecs are not read as a pipeline, and each declaration that was read is still in the reading."""
-    reading = read_array_metadata_v3(doc)
+    reading = safe_parse_array_metadata_v3(doc)
     assert reading.metadata is None
     assert [(problem.loc, problem.kind) for problem in reading.problems] == expected
     assert [stage.codec for stage in reading.pipeline] == [
@@ -766,7 +766,7 @@ def test_error_problems_come_by_type_then_by_declaration_then_by_check(
     doc: dict[Any, Any], expected: list[Loc]
 ) -> None:
     """The problems of a v3 array document come in a fixed order, in any order it writes its members in: a key that is not a string; then each member's type, a missing member's included, in the order the TypedDict declares the members; then each member the TypedDict does not declare, in the order the document writes them; then the declarations each member holds, in the order the TypedDict declares the members; then each check of a member against the members it depends on, in the order the table of checks in `docs/validation-rules.md` lists them."""
-    assert [problem.loc for problem in read_array_metadata_v3(doc).problems] == expected
+    assert [problem.loc for problem in safe_parse_array_metadata_v3(doc).problems] == expected
 
 
 @pytest.mark.parametrize(
@@ -801,7 +801,7 @@ def test_error_a_declaration_with_a_problem_is_still_compared(
     member: dict[str, object], expected: list[tuple[Loc, str]]
 ) -> None:
     """A declaration with a problem of its own, whether or not the context refuses it for the problem, is still a declaration, so the checks that read it run: here the reader finds two lengths in a grid over one dimension, and reads the codecs as a pipeline. The problem of the declaration comes before the problem the check finds, after any in a member the spec does not define."""
-    reading = read_array_metadata_v3(_array(chunk_grid=TWO_LENGTHS, **member))
+    reading = safe_parse_array_metadata_v3(_array(chunk_grid=TWO_LENGTHS, **member))
     assert [(problem.loc, problem.kind) for problem in reading.problems] == expected
     first = reading.pipeline[0].incoming
     assert first is not None

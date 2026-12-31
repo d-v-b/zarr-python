@@ -36,11 +36,11 @@ from zarr_metadata.model import (
     UNSET,
     ZarrV2ConsolidatedMetadata,
     ZarrV3ArrayMetadata,
-    read_array_metadata_v2,
-    read_array_metadata_v3,
-    read_group_metadata_v2,
-    read_group_metadata_v3,
-    read_node_metadata_v3,
+    safe_parse_array_metadata_v2,
+    safe_parse_array_metadata_v3,
+    safe_parse_group_metadata_v2,
+    safe_parse_group_metadata_v3,
+    safe_parse_node_metadata_v3,
     validate_node_name_v3,
     validate_node_path_v3,
 )
@@ -235,11 +235,11 @@ READERS: list[tuple[Callable[[object], Sequence[ValidationProblem]], object]] = 
     ),
     (validate_node_name_v3, "__/"),
     (validate_node_path_v3, "a//"),
-    (lambda value: read_array_metadata_v3(value).problems, BAD_ARRAY),
+    (lambda value: safe_parse_array_metadata_v3(value).problems, BAD_ARRAY),
     (lambda value: _raised(lambda: ZarrV3ArrayMetadata.from_json(value)), BAD_ARRAY),
-    (lambda value: read_node_metadata_v3(value).problems, BAD_ARRAY),
+    (lambda value: safe_parse_node_metadata_v3(value).problems, BAD_ARRAY),
     (
-        lambda value: read_group_metadata_v3(value).problems,
+        lambda value: safe_parse_group_metadata_v3(value).problems,
         {
             "zarr_format": 3,
             "node_type": "group",
@@ -251,10 +251,10 @@ READERS: list[tuple[Callable[[object], Sequence[ValidationProblem]], object]] = 
         },
     ),
     (
-        lambda value: read_array_metadata_v2(value).problems,
+        lambda value: safe_parse_array_metadata_v2(value).problems,
         {"zarr_format": 2, "shape": [4], "chunks": [2, 2], "order": "Q", "filters": [[1]]},
     ),
-    (lambda value: read_group_metadata_v2(value).problems, {"zarr_format": 3, "extra": [1]}),
+    (lambda value: safe_parse_group_metadata_v2(value).problems, {"zarr_format": 3, "extra": [1]}),
     (
         lambda value: _raised(lambda: ZarrV2ConsolidatedMetadata.from_json(value)),
         {"zarr_consolidated_format": [1], "metadata": {"a/.zarray": [math.inf]}},
@@ -337,18 +337,18 @@ class Ordered(TypedDict, closed=True):
     [
         (check({"order": "Q"}, Ordered)[1], ("order",), ("C", "F")),
         (
-            read_array_metadata_v3({**BAD_ARRAY, "zarr_format": 2}).problems,
+            safe_parse_array_metadata_v3({**BAD_ARRAY, "zarr_format": 2}).problems,
             ("zarr_format",),
             (3,),
         ),
         (
-            read_node_metadata_v3({"node_type": "dataset"}).problems,
+            safe_parse_node_metadata_v3({"node_type": "dataset"}).problems,
             ("node_type",),
             ("array", "group"),
         ),
-        (read_array_metadata_v2({"order": "Q"}).problems, ("order",), ("C", "F")),
+        (safe_parse_array_metadata_v2({"order": "Q"}).problems, ("order",), ("C", "F")),
         (
-            read_group_metadata_v3(
+            safe_parse_group_metadata_v3(
                 {
                     "zarr_format": 3,
                     "node_type": "group",

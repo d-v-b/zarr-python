@@ -283,7 +283,7 @@ def node_metadata_json_schema_v3(
 ) -> JSONSchema:
     """Return the JSON Schema of a v3 `zarr.json` document read in `context`.
 
-    The schema accepts an array document or a group document as `read_node_metadata_v3`
+    The schema accepts an array document or a group document as `safe_parse_node_metadata_v3`
     reads it, except for the rules. Use it in an editor that validates a `zarr.json`
     while it is written, or in a validator written in another language.
 
@@ -306,7 +306,7 @@ def node_metadata_json_schema_v3(
     grid that fits the shape, codecs in pipeline order with each codec checked against
     the chunk it receives, and the checks in a definition's `rules`. A document the
     schema accepts may still have a problem. Every JSON document that
-    `read_node_metadata_v3` reads without a problem is accepted by the schema.
+    `safe_parse_node_metadata_v3` reads without a problem is accepted by the schema.
 
     A validator reads JSON as a parser returns it, with arrays as lists. A model's
     `to_json` returns tuples, and a Python validator does not accept tuples as arrays.

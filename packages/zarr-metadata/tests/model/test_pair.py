@@ -23,12 +23,12 @@ from zarr_metadata.model import (
     UNSET,
     ZarrV3ArrayMetadata,
     ZarrV3ConsolidatedMetadata,
-    ZarrV3ConsolidatedMetadataReading,
+    ZarrV3ConsolidatedMetadataSafeParseResult,
     ZarrV3GroupMetadata,
-    ZarrV3GroupMetadataReading,
-    read_array_metadata_v3,
-    read_consolidated_metadata_v3,
-    read_group_metadata_v3,
+    ZarrV3GroupMetadataSafeParseResult,
+    safe_parse_array_metadata_v3,
+    safe_parse_consolidated_metadata_v3,
+    safe_parse_group_metadata_v3,
 )
 from zarr_metadata.problems import MetadataValidationError
 from zarr_metadata.v3.codec.bytes import BYTES_CODEC
@@ -122,8 +122,8 @@ def test_properties_are_what_the_reading_holds() -> None:
 
 
 def test_a_reading_without_problems_builds_the_model_without_reading_again() -> None:
-    """`read_array_metadata_v3` passes its reading to the model it builds, so the model's `reading` is that same reading, not a second one."""
-    reading = read_array_metadata_v3(ARRAY)
+    """`safe_parse_array_metadata_v3` passes its reading to the model it builds, so the model's `reading` is that same reading, not a second one."""
+    reading = safe_parse_array_metadata_v3(ARRAY)
     assert reading.metadata is not None
     assert reading.metadata.reading.pipeline is reading.pipeline
 
@@ -622,25 +622,25 @@ def test_error_consolidated_metadata_refined_in_refuses_a_conflict() -> None:
 
 
 def test_consolidated_metadata_reads_on_its_own() -> None:
-    """`ZarrV3ConsolidatedMetadata(member, context)` reads a member as written, or as a group holds it, with each document as a model in that context. `read_consolidated_metadata_v3` returns the reading of the same model."""
+    """`ZarrV3ConsolidatedMetadata(member, context)` reads a member as written, or as a group holds it, with each document as a model in that context. `safe_parse_consolidated_metadata_v3` returns the reading of the same model."""
     held = ZarrV3ConsolidatedMetadata(MEMBER, context=CORE_CONTEXT)
     group = ZarrV3GroupMetadata(CONSOLIDATED, context=CORE_CONTEXT)
     assert held == ZarrV3ConsolidatedMetadata(group.consolidated_metadata, context=CORE_CONTEXT)
     assert held.to_json() == refine_json(MEMBER)[0]
     assert ZarrV3ConsolidatedMetadata.from_json(MEMBER) == ZarrV3ConsolidatedMetadata(MEMBER)
-    reading = read_consolidated_metadata_v3(MEMBER, context=CORE_CONTEXT)
+    reading = safe_parse_consolidated_metadata_v3(MEMBER, context=CORE_CONTEXT)
     assert reading.problems == ()
     assert reading.metadata == held
     assert held.reading.metadata is held
 
 
 def test_error_consolidated_metadata_with_a_problem_is_refused_at_the_documents_path() -> None:
-    """A problem in a listed document is reported as a problem of the consolidated metadata, located under `metadata.<path>`. `read_consolidated_metadata_v3` returns the same problems and no model."""
+    """A problem in a listed document is reported as a problem of the consolidated metadata, located under `metadata.<path>`. `safe_parse_consolidated_metadata_v3` returns the same problems and no model."""
     member = {**MEMBER, "metadata": {"a": {**ARRAY, "shape": [-1]}}}
     with pytest.raises(MetadataValidationError) as raised:
         ZarrV3ConsolidatedMetadata(member)
     assert [problem.loc for problem in raised.value.problems] == [("metadata", "a", "shape", 0)]
-    reading = read_consolidated_metadata_v3(member)
+    reading = safe_parse_consolidated_metadata_v3(member)
     assert reading.problems == raised.value.problems
     assert reading.metadata is None
 
@@ -684,7 +684,11 @@ def test_a_context_conflict_says_where_each_conflict_sits() -> None:
     "build",
     [
         lambda: ZarrV3ConsolidatedMetadata(MEMBER, context=CORE_AND_EXTENSIONS_CONTEXT),
-        lambda: read_consolidated_metadata_v3(MEMBER, context=CORE_AND_EXTENSIONS_CONTEXT).metadata,
+        lambda: (
+            safe_parse_consolidated_metadata_v3(
+                MEMBER, context=CORE_AND_EXTENSIONS_CONTEXT
+            ).metadata
+        ),
     ],
     ids=["constructor", "reader"],
 )
@@ -771,16 +775,16 @@ def test_a_models_views_cannot_be_changed_in_place(
 @pytest.mark.parametrize(
     "reading",
     [
-        read_group_metadata_v3(GROUP),
-        read_group_metadata_v3(CONSOLIDATED),
-        read_group_metadata_v3({**GROUP, "attributes": 5}),
-        read_consolidated_metadata_v3(MEMBER),
-        read_consolidated_metadata_v3({**MEMBER, "kind": "sidecar"}),
+        safe_parse_group_metadata_v3(GROUP),
+        safe_parse_group_metadata_v3(CONSOLIDATED),
+        safe_parse_group_metadata_v3({**GROUP, "attributes": 5}),
+        safe_parse_consolidated_metadata_v3(MEMBER),
+        safe_parse_consolidated_metadata_v3({**MEMBER, "kind": "sidecar"}),
     ],
     ids=["group", "consolidated", "group-problem", "member", "member-problem"],
 )
 def test_a_group_or_consolidated_reading_pickles_and_copies(
-    reading: ZarrV3GroupMetadataReading | ZarrV3ConsolidatedMetadataReading,
+    reading: ZarrV3GroupMetadataSafeParseResult | ZarrV3ConsolidatedMetadataSafeParseResult,
 ) -> None:
     """A group's reading and a consolidated-metadata reading pickle and deep-copy, with the model they hold, and compare equal afterwards, as an array's reading does. A reading that holds a model is restored through that model, which reads once."""
     for again in (pickle.loads(pickle.dumps(reading)), copy.deepcopy(reading)):
@@ -792,7 +796,7 @@ def test_a_group_or_consolidated_reading_pickles_and_copies(
 
 def test_an_array_reading_pickles_through_its_model() -> None:
     """An array's reading that holds a model pickles and deep-copies the same way that model does, and is restored as the model's own reading."""
-    reading = read_array_metadata_v3(ARRAY)
+    reading = safe_parse_array_metadata_v3(ARRAY)
     for again in (pickle.loads(pickle.dumps(reading)), copy.deepcopy(reading)):
         assert again == reading
         assert again.metadata is not None

@@ -23,8 +23,8 @@ from zarr_metadata.model import (
     ZarrV3ArrayMetadata,
     ZarrV3ConsolidatedMetadata,
     ZarrV3GroupMetadata,
-    read_array_metadata_v2,
-    read_array_metadata_v3,
+    safe_parse_array_metadata_v2,
+    safe_parse_array_metadata_v3,
 )
 from zarr_metadata.v2 import CORE_V2_CONTEXT, GZIP_CODEC_V2, ZarrV2Context
 from zarr_metadata.v2._context import _KINDS as V2_KINDS
@@ -243,8 +243,8 @@ class _BooleanFormat:
 @pytest.mark.parametrize(
     ("read", "document", "cls"),
     [
-        (read_array_metadata_v3, ARRAY, "ZarrV3Context"),
-        (read_array_metadata_v2, V2_ARRAY, "ZarrV2Context"),
+        (safe_parse_array_metadata_v3, ARRAY, "ZarrV3Context"),
+        (safe_parse_array_metadata_v2, V2_ARRAY, "ZarrV2Context"),
     ],
     ids=["v3", "v2"],
 )

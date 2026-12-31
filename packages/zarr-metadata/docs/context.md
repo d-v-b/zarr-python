@@ -19,7 +19,7 @@ from zarr_metadata import (
     ZarrV3ArrayMetadataJSON,
     ZarrV3DeclarationJSON,
 )
-from zarr_metadata.model import read_array_metadata_v3
+from zarr_metadata.model import safe_parse_array_metadata_v3
 from zarr_metadata.v3 import (
     BYTES_CODEC,
     GZIP_CODEC,
@@ -82,10 +82,10 @@ new_context = context.union(ZarrV3Context(codecs=[GZIP_CODEC]))
 
 `union` returns a new context that holds every definition of both. The new context claims both `bytes` and `gzip`. The old context is unchanged. To replace a slot instead of adding to it, use `copy(update=...)`.
 
-Now read the same document in the new context. `read_array_metadata_v3` returns a reading instead of raising. The reading shows each codec:
+Now read the same document in the new context. `safe_parse_array_metadata_v3` returns a reading instead of raising. The reading shows each codec:
 
 ```python test="true" session="context"
-reading = read_array_metadata_v3(document, context=new_context)
+reading = safe_parse_array_metadata_v3(document, context=new_context)
 for loc, declaration in reading.declarations():
     if loc[0] == "codecs":
         print(loc, type(declaration).__name__)
@@ -127,7 +127,7 @@ except MetadataValidationError as error:
 An unclaimed declaration is not a problem with the document. But a reader that does not understand a codec cannot decode the array's chunks, unless the codec says `"must_understand": false`. [Parsing and Validation](parsing-validation.md) covers that case.
 
 - `unclaimed_declarations` lists each declaration that nothing in the context claims and that a reader must understand. It leaves out a codec, a storage transformer or an extra field that says `"must_understand": false`, with every declaration inside it. An empty result does not guarantee that a reader can decode the chunks. A reader that ignores a codec decodes with the remaining codecs, and those may not form a valid pipeline.
-- `read_openable_node_metadata_v3` reports each of them as a problem. It also reports each unclaimed declaration at or inside a codec or storage transformer that says `"must_understand": false`. The caller has to supply a definition for it or leave the optional declaration out. Use this function to check a document before opening the array.
+- `safe_parse_openable_node_metadata_v3` reports each of them as a problem. It also reports each unclaimed declaration at or inside a codec or storage transformer that says `"must_understand": false`. The caller has to supply a definition for it or leave the optional declaration out. Use this function to check a document before opening the array.
 
 With a valid `gzip` level, the document reads in the new context, and only `unknown` is left:
 

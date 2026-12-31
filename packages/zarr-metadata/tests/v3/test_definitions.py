@@ -44,7 +44,7 @@ from zarr_metadata.definition._definition import (
 from zarr_metadata.model import (
     UNSET,
     ZarrV3ArrayMetadata,
-    read_array_metadata_v3,
+    safe_parse_array_metadata_v3,
 )
 from zarr_metadata.typed_json import (
     check,
@@ -799,7 +799,7 @@ def _by_model(member: str, declaration: dict[str, JSONValue]) -> list[object]:
     at = (member, 0) if listed else (member,)
     return [
         (problem.loc[len(at) :], problem.kind)
-        for problem in read_array_metadata_v3(document).problems
+        for problem in safe_parse_array_metadata_v3(document).problems
         if problem.loc[: len(at)] == at
     ]
 

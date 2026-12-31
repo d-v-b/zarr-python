@@ -35,7 +35,7 @@ from zarr_metadata.definition._definition import typed_document
 from zarr_metadata.model._array_v2 import (
     ARRAY_FILE_ATTRIBUTES,
     ZarrV2ArrayMetadata,
-    ZarrV2ArrayMetadataReading,
+    ZarrV2ArrayMetadataSafeParseResult,
     decoded_node_files_v2,
     in_files,
     missing_store_key,
@@ -143,7 +143,7 @@ would drop the attributes this one holds.
 
 
 @dataclass(frozen=True, slots=True)
-class ZarrV2GroupMetadataReading:
+class ZarrV2GroupMetadataSafeParseResult:
     """The reading of a Zarr v2 group document: its problems, or its model.
 
     A reader fills exactly one of `problems` and `metadata`. A group has no
@@ -172,9 +172,9 @@ class ZarrV2GroupMetadataReading:
         return object.__reduce__(self)
 
 
-def read_group_metadata_v2(
+def safe_parse_group_metadata_v2(
     value: object, *, context: ZarrV2Context = CORE_V2_CONTEXT
-) -> ZarrV2GroupMetadataReading:
+) -> ZarrV2GroupMetadataSafeParseResult:
     """Read a Zarr v2 group document, returning its problems instead of raising.
 
     `value` is in the merged form: the `.zgroup` members, plus an optional `attributes`
@@ -190,7 +190,7 @@ def read_group_metadata_v2(
 
     Returns
     -------
-    ZarrV2GroupMetadataReading
+    ZarrV2GroupMetadataSafeParseResult
         Every problem found, or the model when there is none.
 
     Raises
@@ -201,14 +201,14 @@ def read_group_metadata_v2(
     require_context(context, ZarrV2Context)
     problems, members = read_group_v2(value)
     if members is None:
-        return ZarrV2GroupMetadataReading(problems=problems)
+        return ZarrV2GroupMetadataSafeParseResult(problems=problems)
     # The document was read above, so the model is built without reading
     # it again, as for a group in a `.zmetadata`.
     return ZarrV2GroupMetadata._of(members, context).reading  # pyright: ignore[reportPrivateUsage]
 
 
 @dataclass(frozen=True, slots=True)
-class ZarrV2UnknownNodeMetadataReading:
+class ZarrV2UnknownNodeMetadataSafeParseResult:
     """The reading of node files that hold both a `.zarray` and a `.zgroup`, or neither.
 
     It always has a problem and never a model. The problem says which case applies.
@@ -233,24 +233,26 @@ class ZarrV2UnknownNodeMetadataReading:
         return iter(())
 
 
-ZarrV2NodeMetadataReading = TypeAliasType(
-    "ZarrV2NodeMetadataReading",
-    ZarrV2ArrayMetadataReading | ZarrV2GroupMetadataReading | ZarrV2UnknownNodeMetadataReading,
+ZarrV2NodeMetadataSafeParseResult = TypeAliasType(
+    "ZarrV2NodeMetadataSafeParseResult",
+    ZarrV2ArrayMetadataSafeParseResult
+    | ZarrV2GroupMetadataSafeParseResult
+    | ZarrV2UnknownNodeMetadataSafeParseResult,
 )
-"""The reading of a v2 node that `read_node_metadata_v2` returns.
+"""The reading of a v2 node that `safe_parse_node_metadata_v2` returns.
 
 It is the reading of an array, of a group, or of files that describe neither.
 """
 
 
-def read_node_metadata_v2(
+def safe_parse_node_metadata_v2(
     files: Mapping[str, object], *, context: ZarrV2Context = CORE_V2_CONTEXT
-) -> ZarrV2NodeMetadataReading:
+) -> ZarrV2NodeMetadataSafeParseResult:
     """Read the Zarr v2 node that `files` describe, as the node type the files declare.
 
     A v2 document does not name its node type. The file name does. A `.zarray` makes the
-    node an array, read as `read_array_metadata_v2` reads it. A `.zgroup` makes it a
-    group, read as `read_group_metadata_v2` reads it. In both cases the attributes come
+    node an array, read as `safe_parse_array_metadata_v2` reads it. A `.zgroup` makes it a
+    group, read as `safe_parse_group_metadata_v2` reads it. In both cases the attributes come
     from `.zattrs`.
 
     Parameters
@@ -264,8 +266,8 @@ def read_node_metadata_v2(
 
     Returns
     -------
-    ZarrV2NodeMetadataReading
-        The reading of the array or of the group. A `ZarrV2UnknownNodeMetadataReading`
+    ZarrV2NodeMetadataSafeParseResult
+        The reading of the array or of the group. A `ZarrV2UnknownNodeMetadataSafeParseResult`
         with one problem when `files` hold both a `.zarray` and a `.zgroup`, or neither.
 
     Raises
@@ -276,7 +278,7 @@ def read_node_metadata_v2(
     See Also
     --------
     node_metadata_from_key_value_v2 : Decode the bytes a store holds, then read them.
-    read_node_metadata_v3 : The v3 counterpart, which reads one `zarr.json`.
+    safe_parse_node_metadata_v3 : The v3 counterpart, which reads one `zarr.json`.
 
     Notes
     -----
@@ -298,7 +300,7 @@ def read_node_metadata_v2(
             f"a node is an array or a group, not both: a {ZARR_V2_ARRAY_METADATA_STORE_KEY} is beside it",
             "invalid_value",
         )
-        return ZarrV2UnknownNodeMetadataReading((both,))
+        return ZarrV2UnknownNodeMetadataSafeParseResult((both,))
     if is_array:
         return read_array_node_v2(files, context)
     if is_group:
@@ -308,24 +310,24 @@ def read_node_metadata_v2(
         f"expected a {ZARR_V2_ARRAY_METADATA_STORE_KEY} or a {ZARR_V2_GROUP_METADATA_STORE_KEY}",
         "missing_key",
     )
-    return ZarrV2UnknownNodeMetadataReading((neither,))
+    return ZarrV2UnknownNodeMetadataSafeParseResult((neither,))
 
 
 def _read_group_node_v2(
     files: Mapping[str, object], context: ZarrV2Context
-) -> ZarrV2GroupMetadataReading:
+) -> ZarrV2GroupMetadataSafeParseResult:
     """Read the v2 group node in `files`, locating each problem in its file.
 
-    `files` must hold a `.zgroup`. The reading is the one `read_node_metadata_v2`
+    `files` must hold a `.zgroup`. The reading is the one `safe_parse_node_metadata_v2`
     returns for a group.
     """
     document, problems = node_document_v2(
         files, ZARR_V2_GROUP_METADATA_STORE_KEY, _GROUP_FILE_ATTRIBUTES
     )
-    reading = read_group_metadata_v2(document, context=context)
+    reading = safe_parse_group_metadata_v2(document, context=context)
     problems = (*problems, *in_files(reading.problems, ZARR_V2_GROUP_METADATA_STORE_KEY, files))
     if len(problems) != 0:
-        return ZarrV2GroupMetadataReading(problems=problems)
+        return ZarrV2GroupMetadataSafeParseResult(problems=problems)
     return reading
 
 
@@ -334,7 +336,7 @@ def node_metadata_from_key_value_v2(
 ) -> ZarrV2NodeMetadata:
     """Return the model of the Zarr v2 node whose files are in `mapping`.
 
-    Each file is decoded, then read as `read_node_metadata_v2` reads it.
+    Each file is decoded, then read as `safe_parse_node_metadata_v2` reads it.
 
     Parameters
     ----------
@@ -364,7 +366,7 @@ def node_metadata_from_key_value_v2(
     files, problems = decoded_node_files_v2(mapping)
     if len(problems) != 0:
         raise MetadataValidationError(problems)
-    reading = read_node_metadata_v2(files, context=context)
+    reading = safe_parse_node_metadata_v2(files, context=context)
     if reading.metadata is None:
         raise MetadataValidationError(reading.problems)
     return reading.metadata
@@ -460,9 +462,9 @@ class ZarrV2GroupMetadata(Keyed):
         self._shown = frozen({} if members.attributes is UNSET else members.attributes)
 
     @property
-    def reading(self) -> ZarrV2GroupMetadataReading:
+    def reading(self) -> ZarrV2GroupMetadataSafeParseResult:
         """The reading that holds this model and no problems."""
-        return ZarrV2GroupMetadataReading(metadata=self)
+        return ZarrV2GroupMetadataSafeParseResult(metadata=self)
 
     @property
     def context(self) -> ZarrV2Context:
@@ -853,7 +855,7 @@ one for each node.
 
 
 @dataclass(frozen=True, slots=True)
-class ZarrV2ConsolidatedMetadataReading:
+class ZarrV2ConsolidatedMetadataSafeParseResult:
     """The reading of a Zarr v2 `.zmetadata` document: its problems, or its model.
 
     A reader fills exactly one of `problems` and `metadata`.
@@ -887,9 +889,9 @@ class ZarrV2ConsolidatedMetadataReading:
         return object.__reduce__(self)
 
 
-def read_consolidated_metadata_v2(
+def safe_parse_consolidated_metadata_v2(
     value: object, *, context: ZarrV2Context = CORE_V2_CONTEXT
-) -> ZarrV2ConsolidatedMetadataReading:
+) -> ZarrV2ConsolidatedMetadataSafeParseResult:
     """Read a Zarr v2 `.zmetadata` document, returning its problems instead of raising.
 
     `ZarrV2ConsolidatedMetadata(value, context)` reads the same way and raises the
@@ -906,7 +908,7 @@ def read_consolidated_metadata_v2(
 
     Returns
     -------
-    ZarrV2ConsolidatedMetadataReading
+    ZarrV2ConsolidatedMetadataSafeParseResult
         Every problem the read finds, or the model when there is none.
 
     Raises
@@ -917,7 +919,7 @@ def read_consolidated_metadata_v2(
     require_context(context, ZarrV2Context)
     document, nodes, files, problems = _read_consolidated_v2(value, context)
     if len(problems) != 0:
-        return ZarrV2ConsolidatedMetadataReading(problems=problems)
+        return ZarrV2ConsolidatedMetadataSafeParseResult(problems=problems)
     model = ZarrV2ConsolidatedMetadata._of(document, context, nodes, files)  # pyright: ignore[reportPrivateUsage]
     return model.reading
 
@@ -1004,9 +1006,9 @@ class ZarrV2ConsolidatedMetadata(Keyed):
         self._files = files
 
     @property
-    def reading(self) -> ZarrV2ConsolidatedMetadataReading:
+    def reading(self) -> ZarrV2ConsolidatedMetadataSafeParseResult:
         """The reading that holds this model and no problems."""
-        return ZarrV2ConsolidatedMetadataReading(metadata=self)
+        return ZarrV2ConsolidatedMetadataSafeParseResult(metadata=self)
 
     @property
     def context(self) -> ZarrV2Context:

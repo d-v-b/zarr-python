@@ -12,8 +12,8 @@ from zarr_metadata.definition import AcceptedDeclaration, RefusedDeclaration, Un
 from zarr_metadata.definition._definition import typed_document
 from zarr_metadata.model import (
     ZarrV2ArrayMetadata,
-    read_array_metadata_v2,
-    read_group_metadata_v2,
+    safe_parse_array_metadata_v2,
+    safe_parse_group_metadata_v2,
 )
 from zarr_metadata.v2.array import ZarrV2ArrayMetadataJSON
 from zarr_metadata.v2.group import ZarrV2GroupMetadataJSON
@@ -197,7 +197,7 @@ def test_error_typed_document_holds_no_v2_group_when_a_member_has_not_its_type(
     assert typed.document is None
     assert typed.extension_fields == {}
     assert [(problem.loc, problem.kind) for problem in typed.problems] == problems
-    reading = read_group_metadata_v2(doc)
+    reading = safe_parse_group_metadata_v2(doc)
     assert reading.metadata is None
     assert [(problem.loc, problem.kind) for problem in reading.problems] == problems
 
@@ -232,7 +232,7 @@ def test_error_typed_document_holds_no_v2_array_when_a_declaration_is_not_one(
     typed = typed_document(_array(**member), ZarrV2ArrayMetadataJSON)
     assert typed.document is None
     assert typed.problems == ()
-    reading = read_array_metadata_v2(_array(**member))
+    reading = safe_parse_array_metadata_v2(_array(**member))
     assert len(reading.problems) == 1
     (key,) = member
     assert reading.problems[0].loc[0] == key
@@ -276,13 +276,13 @@ def test_error_a_v2_codec_with_a_problem_does_not_stop_the_checks(
     member: dict[str, object], expected: list[tuple[Loc, str]]
 ) -> None:
     """In a v2 document in which each member is present and has its type, the reader checks each member against the members it depends on: here it finds two chunk lengths for an array of one dimension, and a fill value that the dtype does not hold. A problem inside a codec does not stop that. The problem of the codec comes before the problems the checks find, after any in a member the spec does not define."""
-    reading = read_array_metadata_v2(_array(chunks=[2, 2], fill_value=300, **member))
+    reading = safe_parse_array_metadata_v2(_array(chunks=[2, 2], fill_value=300, **member))
     assert [(problem.loc, problem.kind) for problem in reading.problems] == expected
 
 
 def test_a_fill_value_is_not_checked_against_a_dtype_nothing_claims() -> None:
     """A dtype that nothing in the context claims says nothing about the fill value, so the comparison finds nothing, and the document is valid."""
-    unclaimed = read_array_metadata_v2(_array(dtype="<x4", fill_value="anything"))
+    unclaimed = safe_parse_array_metadata_v2(_array(dtype="<x4", fill_value="anything"))
     assert unclaimed.problems == ()
     assert isinstance(unclaimed.dtype, UnclaimedDeclaration)
     assert unclaimed.metadata is not None
@@ -290,7 +290,7 @@ def test_a_fill_value_is_not_checked_against_a_dtype_nothing_claims() -> None:
 
 def test_error_a_fill_value_is_not_checked_against_a_dtype_the_context_refuses() -> None:
     """A dtype that the context refuses says nothing about the fill value, so the comparison finds nothing. The dtype's own problem is the only one."""
-    refused = read_array_metadata_v2(_array(dtype="<f3", fill_value="anything"))
+    refused = safe_parse_array_metadata_v2(_array(dtype="<f3", fill_value="anything"))
     assert [(problem.loc, problem.kind) for problem in refused.problems] == [
         (("dtype",), "invalid_value")
     ]
@@ -301,7 +301,7 @@ def test_error_a_v2_dtype_with_a_problem_the_context_reads_does_not_stop_the_fil
     None
 ):
     """A dtype with a problem is still read by the context, and the fill value is still checked against it. Here the problem is a record with a field of a size no float has. Both problems are reported."""
-    reading = read_array_metadata_v2(_array(dtype=[["a", "<f3"]], fill_value=300))
+    reading = safe_parse_array_metadata_v2(_array(dtype=[["a", "<f3"]], fill_value=300))
     assert [(problem.loc, problem.kind) for problem in reading.problems] == [
         (("dtype", 0, 1), "invalid_value"),
         (("fill_value",), "invalid_type"),
@@ -382,7 +382,7 @@ def test_error_no_check_between_v2_members_runs_in_a_document_that_is_not_typed(
     doc: dict[object, object], expected: list[tuple[Loc, str]]
 ) -> None:
     """The checks between members run only on a typed document. A member that is missing, has not its type or holds something that is not a declaration is reported, and a problem between two other members is not. A problem inside a declaration is still reported. Each declaration that was read is still in the reading."""
-    reading = read_array_metadata_v2(doc)
+    reading = safe_parse_array_metadata_v2(doc)
     assert reading.metadata is None
     assert [(problem.loc, problem.kind) for problem in reading.problems] == expected
     assert {loc for loc, _ in reading.declarations() if len(loc) <= 2} == {
@@ -424,14 +424,14 @@ def test_error_a_reading_shows_the_codecs_of_a_v2_document_that_is_not_typed(
     doc: dict[object, object], compressor: object, filters: object
 ) -> None:
     """The reading of a document with a problem still tells a `compressor` or `filters` written as `null` (None) from one the document does not have, or a `compressor` that is neither an object nor `null`, or `filters` that are neither an array nor `null` (`UNSET`). It holds each codec that was read. That includes a codec the context refused, and an empty list of filters."""
-    reading = read_array_metadata_v2(doc)
+    reading = safe_parse_array_metadata_v2(doc)
     assert reading.metadata is None
     assert (_kinds(reading.compressor), _kinds(reading.filters)) == (compressor, filters)
 
 
 def test_error_a_reading_of_a_v2_document_with_no_dtype_holds_no_dtype() -> None:
     """The reading of a document with no `dtype` holds no dtype (`UNSET`), not a `null`."""
-    reading = read_array_metadata_v2(_without("dtype"))
+    reading = safe_parse_array_metadata_v2(_without("dtype"))
     assert [(problem.loc, problem.kind) for problem in reading.problems] == [
         (("dtype",), "missing_key")
     ]
@@ -498,13 +498,13 @@ def test_error_problems_come_by_type_then_by_declaration_then_by_check(
     doc: dict[object, object], expected: list[Loc]
 ) -> None:
     """The problems of a v2 array document come in a fixed order, in any order it writes its members in: a key that is not a string; then each member's type, a missing member's included, in the order the TypedDict declares the members; then each member the TypedDict does not declare; then the declarations each member holds, in the order the TypedDict declares the members, the entries of `filters` in their order; then each check of a member against the members it depends on, in the order the table of checks in `docs/validation-rules.md` lists them."""
-    assert [problem.loc for problem in read_array_metadata_v2(doc).problems] == expected
+    assert [problem.loc for problem in safe_parse_array_metadata_v2(doc).problems] == expected
 
 
 def test_error_a_member_the_v2_array_document_does_not_declare_must_be_json() -> None:
     """A v2 array document is open, so a member the spec does not define is not a problem for being there, but it must be JSON: each one that is not is reported where it sits."""
     doc = _array(extra={"a": [1, b"x"]}, other={1: 2}, kept=[1])
-    reading = read_array_metadata_v2(doc)
+    reading = safe_parse_array_metadata_v2(doc)
     assert [(problem.loc, problem.kind) for problem in reading.problems] == [
         (("extra", "a", 1), "invalid_type"),
         (("other",), "invalid_type"),

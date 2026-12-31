@@ -15,7 +15,7 @@ from zarr_metadata.definition import (
 from zarr_metadata.model import (
     UNSET,
     ZarrV2ArrayMetadata,
-    read_array_metadata_v2,
+    safe_parse_array_metadata_v2,
 )
 from zarr_metadata.problems import MetadataValidationError
 from zarr_metadata.v2.codec.compression import ZLIB_CODEC_V2
@@ -75,8 +75,8 @@ def test_a_reading_holds_each_declaration_as_the_context_read_it(
     filters: object,
     locs: list[Loc],
 ) -> None:
-    """`read_array_metadata_v2` reads the document once in the given context (`CORE_V2_CONTEXT` by default). Each of `dtype`, `compressor` and `filters` is an `AcceptedDeclaration`, an `UnclaimedDeclaration`, or None, depending on what the document contains. `declarations()` returns them in document order, with a struct's record types after the struct. A valid document produces no problems."""
-    reading = read_array_metadata_v2({**BASE, **changes}, context=context)
+    """`safe_parse_array_metadata_v2` reads the document once in the given context (`CORE_V2_CONTEXT` by default). Each of `dtype`, `compressor` and `filters` is an `AcceptedDeclaration`, an `UnclaimedDeclaration`, or None, depending on what the document contains. `declarations()` returns them in document order, with a struct's record types after the struct. A valid document produces no problems."""
+    reading = safe_parse_array_metadata_v2({**BASE, **changes}, context=context)
     assert reading.problems == ()
     assert type(reading.dtype) is dtype
     assert (None if reading.compressor is None else type(reading.compressor)) == compressor
@@ -103,7 +103,7 @@ def test_error_a_reading_reports_every_problem(
     value: object, problems: list[tuple[Loc, str]]
 ) -> None:
     """Reading an invalid document reports every problem. A refused declaration is held as a `RefusedDeclaration`, and the reading has no model."""
-    reading = read_array_metadata_v2(value)
+    reading = safe_parse_array_metadata_v2(value)
     assert [(p.loc, p.kind) for p in reading.problems] == problems
     assert reading.metadata is None
     if isinstance(value, dict) and "dtype" in problems[0][0]:
@@ -112,19 +112,19 @@ def test_error_a_reading_reports_every_problem(
 
 def test_error_filters_that_are_not_an_array_are_not_read_as_null() -> None:
     """A `filters` member that is neither null nor an array is a problem, and the reading holds no filters for it: `UNSET`, not None, because None means that the document writes `null`."""
-    reading = read_array_metadata_v2({**BASE, "filters": {"id": "crc32"}})
+    reading = safe_parse_array_metadata_v2({**BASE, "filters": {"id": "crc32"}})
     assert [(p.loc, p.kind) for p in reading.problems] == [(("filters",), "invalid_type")]
     assert reading.filters is UNSET
 
 
 def test_the_v2_readers_read_in_the_context_given() -> None:
-    """`read_array_metadata_v2` and the model's `from_json` take a context. In a context that does not claim `|u1`, the default document still validates, because an unclaimed dtype is not checked. In a context where a private `zlib` definition takes no level, a `level` in the document is a problem."""
-    assert read_array_metadata_v2(BASE, context=PRIVATE).problems == ()
+    """`safe_parse_array_metadata_v2` and the model's `from_json` take a context. In a context that does not claim `|u1`, the default document still validates, because an unclaimed dtype is not checked. In a context where a private `zlib` definition takes no level, a `level` in the document is a problem."""
+    assert safe_parse_array_metadata_v2(BASE, context=PRIVATE).problems == ()
     assert ZarrV2ArrayMetadata.from_json(BASE, context=PRIVATE).to_json()["dtype"] == "|u1"
     bare = ZarrV2CodecDefinition(name="zlib", configuration=EmptyConfiguration)
     doc = {**BASE, "compressor": {"id": "zlib", "level": 1}}
-    assert read_array_metadata_v2(doc).problems == ()
-    found = read_array_metadata_v2(
+    assert safe_parse_array_metadata_v2(doc).problems == ()
+    found = safe_parse_array_metadata_v2(
         doc,
         context=CORE_V2_CONTEXT.copy(update={"codecs": {**CORE_V2_CONTEXT.codecs, "zlib": bare}}),
     ).problems
@@ -153,8 +153,8 @@ def test_error_a_v2_member_that_only_compares_equal_to_an_allowed_value_is_refus
 ) -> None:
     """`order` and `dimension_separator` are checked after refinement. A value that is not a string, but compares equal to an allowed string, is outside the allowed set. It is reported as the wrong type, and no model accepts it."""
     document = {**BASE, key: value}
-    problems = read_array_metadata_v2(document).problems
+    problems = safe_parse_array_metadata_v2(document).problems
     assert [(found.loc, found.kind) for found in problems] == [((key,), "invalid_type")]
-    assert read_array_metadata_v2(document).metadata is None
+    assert safe_parse_array_metadata_v2(document).metadata is None
     with pytest.raises(MetadataValidationError):
         ZarrV2ArrayMetadata(document)
