@@ -151,7 +151,7 @@ def test_bytes_past_the_levels_a_reader_walks_are_not_json_rather_than_nested() 
 def test_error_an_integer_of_more_digits_than_json_text_holds_is_a_problem(
     interpreter_writes_4300_digits: None,
 ) -> None:
-    """An integer with more digits than `sys.get_int_max_str_digits` allows cannot be converted to text. It is reported as an `invalid_value` problem at its location, so no reader raises on it. The document could not be written back. `validate_*` and `read_*` report the same problems."""
+    """An integer with more digits than `sys.get_int_max_str_digits` allows cannot be converted to text. It is reported as an `invalid_value` problem at its location, so no reader raises on it. The document could not be written back. `validate_*` and `safe_parse_*` report the same problems."""
     from zarr_metadata.model import (
         ZarrV3ArrayMetadata,
         safe_parse_array_metadata_v3,
