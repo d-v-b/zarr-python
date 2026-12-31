@@ -678,15 +678,18 @@ def test_serializer_byte_order(byte_order: str) -> None:
 @pytest.mark.parametrize("dtype", ["f2", "f4", "f8"])
 def test_serializer_after_bitround(dtype: str) -> None:
     """
-    Test that a serializer can follow the bitround filter, which encodes floats as integers of the
-    same size.
+    Test that a serializer can follow the bitround filter, and read chunks that store the rounded
+    floats as integers of the same size.
+
+    The filter hands on floats, the data type it declares. A serializer that followed it when it
+    handed on the bits as integers stored integers, and the stub decodes to those.
     """
     bitround = _numcodecs.BitRound(keepbits=2)
     serializer = _stub_serializer(dtype.replace("f", "i"))
     data = np.array([1, 1.5, -300, 7000], dtype=dtype)
     spec = _spec(dtype)
     rounded = bitround._encode_sync(spec.prototype.nd_buffer.from_ndarray_like(data), spec)
-    assert rounded.dtype.kind == "i"
+    assert rounded.dtype == bitround.resolve_metadata(spec).dtype.to_native_dtype()
     encoded = serializer._encode_sync(rounded, bitround.resolve_metadata(spec))
     decoded = bitround._decode_sync(serializer._decode_sync(encoded, spec), spec).as_numpy_array()
     np.testing.assert_array_equal(decoded, np.array([1, 1.5, -320, 7168], dtype=dtype))
