@@ -1,4 +1,5 @@
 import pickle
+import re
 import tempfile
 from collections.abc import Awaitable, Callable, Generator
 from pathlib import Path
@@ -12,7 +13,15 @@ from zarr import Group
 from zarr.abc.store import Store
 from zarr.core.buffer import cpu
 from zarr.core.common import ZARR_JSON, AccessModeLiteral, ZarrFormat
-from zarr.storage import FsspecStore, LocalStore, MemoryStore, StoreLike, StorePath, ZipStore
+from zarr.storage import (
+    FsspecStore,
+    GpuMemoryStore,
+    LocalStore,
+    MemoryStore,
+    StoreLike,
+    StorePath,
+    ZipStore,
+)
 from zarr.storage._common import (
     _contains_node_v3,
     contains_array,
@@ -446,3 +455,65 @@ def test_storage_module_pickles_by_name() -> None:
     serialized, for example by Dask. See issue #4029.
     """
     assert pickle.loads(pickle.dumps(zarr.storage)) is zarr.storage
+
+
+class _LocalStoreSubclass(LocalStore):
+    """A user-defined subclass of a built-in store."""
+
+
+async def _open_store_for_set(kind: str, tmp_path: Path) -> Store:
+    """Open a writable store of the given kind under `tmp_path`."""
+    if kind == "local":
+        return await LocalStore.open(str(tmp_path))
+    if kind == "local_subclass":
+        return await _LocalStoreSubclass.open(str(tmp_path))
+    if kind == "memory":
+        return await MemoryStore.open()
+    if kind == "gpu_memory":
+        return await GpuMemoryStore.open()
+    if kind == "zip":
+        return await ZipStore.open(str(tmp_path / "zarr.zip"), mode="w")
+    if kind == "fsspec":
+        fsspec = pytest.importorskip("fsspec")
+        if parse_version(fsspec.__version__) < parse_version("2024.12.0"):
+            pytest.skip("Wrapping the sync local filesystem needs fsspec 2024.12.0 or newer")
+        return FsspecStore.from_url(f"file://{tmp_path}", storage_options={"auto_mkdir": True})
+    raise AssertionError(kind)
+
+
+@pytest.mark.parametrize(
+    ("kind", "store_name", "method"),
+    [
+        ("local", "LocalStore", "set"),
+        ("local", "LocalStore", "set_sync"),
+        # A subclass reports the built-in store that defines the method.
+        ("local_subclass", "LocalStore", "set"),
+        ("local_subclass", "LocalStore", "set_sync"),
+        ("memory", "MemoryStore", "set"),
+        ("memory", "MemoryStore", "set_sync"),
+        ("gpu_memory", "GpuMemoryStore", "set"),
+        ("gpu_memory", "GpuMemoryStore", "set_sync"),
+        ("zip", "ZipStore", "set"),
+        ("fsspec", "FsspecStore", "set"),
+    ],
+)
+async def test_set_non_buffer_raises(
+    kind: str, store_name: str, method: Literal["set", "set_sync"], tmp_path: Path
+) -> None:
+    """
+    Every built-in store rejects a value that is not a `Buffer` with the same message,
+    prefixed by the name of the store class that defines the method.
+    """
+    store = await _open_store_for_set(kind, tmp_path)
+    expected = (
+        f"{store_name}.set(): `value` must be a Buffer instance. "
+        "Got an instance of <class 'bytes'> instead."
+    )
+    match = f"^{re.escape(expected)}$"
+    if method == "set":
+        with pytest.raises(TypeError, match=match):
+            await store.set("key", b"data")  # type: ignore[arg-type]
+    else:
+        with pytest.raises(TypeError, match=match):
+            store.set_sync("key", b"data")  # type: ignore[attr-defined]
+    assert not await store.exists("key")
