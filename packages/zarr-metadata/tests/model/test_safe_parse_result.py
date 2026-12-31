@@ -247,6 +247,8 @@ def test_a_repaired_result_takes_its_problems_and_model_from_the_result_it_holds
     assert cls(repaired.safe_parse_result, repaired.repairs) == repaired
     with pytest.raises(TypeError, match="problems"):
         cls(problems=(), safe_parse_result=repaired.safe_parse_result, repairs=())
+    with pytest.raises(TypeError, match="metadata"):
+        cls(metadata=None, safe_parse_result=repaired.safe_parse_result, repairs=())
     replaced = dataclasses.replace(repaired, safe_parse_result=other)
     assert replaced.metadata is None
     assert replaced.problems == other.problems
