@@ -64,10 +64,7 @@ import numpy as np
 
 from zarr_indexing.chunk_resolution import plan_chunks
 from zarr_indexing.lazy_array import LazyArray
-from zarr_indexing.reader import (
-    _decompose_basic,
-    _lower,
-)
+from zarr_indexing.reader import _lower
 from zarr_indexing.transform import IndexTransform
 
 if TYPE_CHECKING:
@@ -329,7 +326,7 @@ def _pieces(view: LazyArray) -> list[_Piece]:
     source = _Source.of(view)
     pieces: list[_Piece] = []
     for part in view.parts():
-        crop, residual = _decompose_basic(part.projection.chunk_transform)
+        crop, residual = part.projection.chunk_transform.decompose()
         domain = part.projection.chunk_domain
         pieces.append(_Piece(source, part.base_coords, domain, crop, residual, part.out_selection))
     return pieces
