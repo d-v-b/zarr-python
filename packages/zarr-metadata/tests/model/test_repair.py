@@ -209,7 +209,9 @@ def test_repair_undoes_each_known_writer_bug(
     ],
     ids=["zero-chunk", "null-consolidated", "valid"],
 )
-def test_read_repaired_reads_what_the_strict_read_refuses(value: object, model: object) -> None:
+def test_safe_parse_repaired_reads_what_the_strict_read_refuses(
+    value: object, model: object
+) -> None:
     """A document made invalid by a writer bug is refused by `safe_parse_node_metadata_v3`. `safe_parse_repaired_node_metadata_v3` reads it, with the same result as a strict read of the repaired document. A valid document reads the same either way."""
     repaired = safe_parse_repaired_node_metadata_v3(value)
     assert repaired.reading.problems == ()
@@ -217,7 +219,7 @@ def test_read_repaired_reads_what_the_strict_read_refuses(value: object, model: 
     assert (len(safe_parse_node_metadata_v3(value).problems) == 0) is (len(repaired.repairs) == 0)
 
 
-def test_read_repaired_reports_what_no_repair_applies_to() -> None:
+def test_safe_parse_repaired_reports_what_no_repair_applies_to() -> None:
     """A problem that no repair fixes is reported the same way the strict read reports it, alongside the repairs that were made."""
     value = {key: item for key, item in ZERO_CHUNK.items() if key != "data_type"}
     repaired = safe_parse_repaired_node_metadata_v3(value)
@@ -549,7 +551,7 @@ def test_repair_reads_the_dtype_in_the_context_it_is_given() -> None:
     ],
     ids=["float", "complex", "complex-one-component", "valid-group"],
 )
-def test_read_repaired_v2_node_reads_what_the_strict_read_refuses(
+def test_safe_parse_repaired_v2_node_reads_what_the_strict_read_refuses(
     files: dict[str, object], model: object, repaired_at: list[tuple[str | int, ...]]
 ) -> None:
     """The strict `safe_parse_node_metadata_v2` refuses the `.zarray` that zarr-python 3.0.0 to 3.0.6 wrote for a non-finite float or complex fill value, at each non-finite number. `safe_parse_repaired_node_metadata_v2` reads the repaired files, with the same result as a strict read of them, and lists a repair at each place the strict read refused. A valid node reads the same either way."""
@@ -563,7 +565,7 @@ def test_read_repaired_v2_node_reads_what_the_strict_read_refuses(
     ]
 
 
-def test_read_repaired_v2_node_reports_what_no_repair_applies_to() -> None:
+def test_safe_parse_repaired_v2_node_reports_what_no_repair_applies_to() -> None:
     """A problem that no repair fixes is reported the same way the strict read reports it, alongside the repairs that were made."""
     files = {".zarray": {**NAN_ZARRAY, "order": "X"}}
     repaired = safe_parse_repaired_node_metadata_v2(files)
@@ -657,7 +659,7 @@ def test_repair_v2_undoes_the_consolidated_metadata_zarr_3_writes_into_a_zgroup_
         assert document is value
 
 
-def test_read_repaired_consolidated_v2_reads_what_the_strict_read_refuses() -> None:
+def test_safe_parse_repaired_consolidated_v2_reads_what_the_strict_read_refuses() -> None:
     """The strict `ZarrV2ConsolidatedMetadata` refuses the `.zmetadata` that zarr-python 3.x writes, reporting the problem at the entry's member. `safe_parse_repaired_consolidated_metadata_v2` returns the strict reading of the repaired document, as `safe_parse_consolidated_metadata_v2` reads it, and the repairs, as the node repair readers do. A problem that no repair fixes is in that reading, which then holds no model."""
     with pytest.raises(MetadataValidationError) as raised:
         ZarrV2ConsolidatedMetadata(ZMETADATA_FROM_ZARR3)
@@ -680,7 +682,7 @@ def test_read_repaired_consolidated_v2_reads_what_the_strict_read_refuses() -> N
     assert [r.kind for r in broken.repairs] == ["consolidated_metadata_in_zgroup_entry"]
 
 
-def test_read_repaired_consolidated_v2_writes_a_bare_non_finite_fill_value_by_name() -> None:
+def test_safe_parse_repaired_consolidated_v2_writes_a_bare_non_finite_fill_value_by_name() -> None:
     """A `.zarray` entry of a `.zmetadata` with a bare NaN fill value, as zarr-python 3.0.0 to 3.0.6 wrote it, is refused by the strict read and read by `safe_parse_repaired_consolidated_metadata_v2`, after the same repair as for a `.zarray` file."""
     value = {
         **ZMETADATA_CLEAN,

@@ -45,7 +45,7 @@ def _store(**files: object) -> dict[str, bytes]:
     return {key: json.dumps(value).encode() for key, value in _files(**files).items()}
 
 
-def test_read_group_metadata_v2_reads_a_group() -> None:
+def test_safe_parse_group_metadata_v2_reads_a_group() -> None:
     """`safe_parse_group_metadata_v2` returns a reading with no problems, whose model equals the group read from the same document, and the model's `reading` is that reading. A group has no declarations for a context to read."""
     document = {"zarr_format": 2, "attributes": {"a": 1}}
     reading = safe_parse_group_metadata_v2(document)
@@ -264,7 +264,7 @@ CONSOLIDATED: dict[str, Any] = {
 }
 
 
-def test_read_consolidated_metadata_v2_reads_a_zmetadata() -> None:
+def test_safe_parse_consolidated_metadata_v2_reads_a_zmetadata() -> None:
     """`safe_parse_consolidated_metadata_v2` returns a reading with no problems whose model equals the one the constructor builds, and the model's `reading` is that reading. `declarations()` gives each node's declarations located in the `.zmetadata`."""
     reading = safe_parse_consolidated_metadata_v2(CONSOLIDATED)
     assert reading.problems == ()

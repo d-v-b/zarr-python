@@ -328,7 +328,7 @@ def test_node_type_tells_a_type_checker_which_model_a_node_is() -> None:
         "a-claimed-codec-that-may-be-ignored-is-used",
     ],
 )
-def test_read_openable_node_metadata_v3_reports_what_a_reader_must_understand(
+def test_safe_parse_openable_node_metadata_v3_reports_what_a_reader_must_understand(
     document: object,
     context: Any,  # noqa: ANN401 - a v3 context
     unclaimed: set[tuple[str | int, ...]],
