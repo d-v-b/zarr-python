@@ -378,7 +378,7 @@ def _consolidated(
 class ZarrV3RepairedNodeMetadataSafeParseResult:
     """A v3 `zarr.json` document read after its known writer bugs were undone."""
 
-    reading: ZarrV3NodeMetadataSafeParseResult
+    safe_parse_result: ZarrV3NodeMetadataSafeParseResult
     """The reading of the repaired document, from `safe_parse_node_metadata_v3`.
 
     Its problems are those of the repaired document. Its model is present when
@@ -745,7 +745,7 @@ def _written_by_name(before: object, after: object, loc: Loc, found: list[Repair
 class ZarrV2RepairedNodeMetadataSafeParseResult:
     """The files of a v2 node read after their known writer bugs were undone."""
 
-    reading: ZarrV2NodeMetadataSafeParseResult
+    safe_parse_result: ZarrV2NodeMetadataSafeParseResult
     """The reading of the repaired files, from `safe_parse_node_metadata_v2`.
 
     Its problems are those of the repaired files. Its model is present when there
@@ -792,7 +792,7 @@ def safe_parse_repaired_node_metadata_v2(
 class ZarrV2RepairedConsolidatedMetadataSafeParseResult:
     """A v2 `.zmetadata` document read after its known writer bugs were undone."""
 
-    reading: ZarrV2ConsolidatedMetadataSafeParseResult
+    safe_parse_result: ZarrV2ConsolidatedMetadataSafeParseResult
     """The reading of the repaired document, from `safe_parse_consolidated_metadata_v2`.
 
     Its problems are those of the repaired document. Its model is present when

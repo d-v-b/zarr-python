@@ -17,7 +17,9 @@ context of the other format raises `TypeError`.
 **Read.** A reader does one read and returns a reading. A reading holds what was
 read, every problem found in `problems` (a tuple of `ValidationProblem`, each with a
 machine-readable `kind`), and the model in `metadata` when there are no problems. A
-reader returns the problems that the model's constructor raises.
+reader returns the problems that the model's constructor raises. Every reading is a
+`SafeParseResult`, the base class that declares `problems`, `metadata` and
+`declarations`.
 
 - `safe_parse_array_metadata_v3`, `safe_parse_group_metadata_v3`,
   `safe_parse_consolidated_metadata_v3`, `safe_parse_array_metadata_v2`,
@@ -177,6 +179,7 @@ from zarr_metadata.model._repair import (
     safe_parse_repaired_node_metadata_v2,
     safe_parse_repaired_node_metadata_v3,
 )
+from zarr_metadata.model._shared import SafeParseResult
 from zarr_metadata.v3._hierarchy import (
     is_node_name_v3,
     is_node_path_v3,
@@ -193,6 +196,7 @@ __all__ = [
     "JSONWriterSchema",
     "Repair",
     "RepairKind",
+    "SafeParseResult",
     "ZarrV2ArrayMetadata",
     "ZarrV2ArrayMetadataSafeParseResult",
     "ZarrV2ArrayMetadataUpdate",

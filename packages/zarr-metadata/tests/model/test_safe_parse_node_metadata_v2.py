@@ -21,6 +21,7 @@ from zarr_metadata.model import (
     safe_parse_group_metadata_v2,
     safe_parse_node_metadata_v2,
 )
+from zarr_metadata.model._shared import safe_parse_result_of
 from zarr_metadata.problems import MetadataValidationError
 
 ZARRAY: dict[str, Any] = {
@@ -52,7 +53,7 @@ def test_safe_parse_group_metadata_v2_reads_a_group() -> None:
     assert reading.problems == ()
     assert reading.metadata == ZarrV2GroupMetadata(document)
     assert reading.metadata is not None
-    assert reading.metadata.reading == reading
+    assert safe_parse_result_of(reading.metadata) == reading
     assert list(reading.declarations()) == []
 
 
@@ -230,7 +231,7 @@ def test_a_v2_node_reading_locates_its_declarations_in_the_files_it_read() -> No
         (".zarray", "dtype"),
         (".zarray", "dtype", 0, 1),
     ]
-    assert [loc for loc, _ in valid.metadata.reading.declarations()] == [
+    assert [loc for loc, _ in valid.metadata.declarations()] == [
         ("dtype",),
         ("dtype", 0, 1),
     ]
@@ -270,7 +271,7 @@ def test_safe_parse_consolidated_metadata_v2_reads_a_zmetadata() -> None:
     assert reading.problems == ()
     assert reading.metadata == ZarrV2ConsolidatedMetadata(CONSOLIDATED)
     assert reading.metadata is not None
-    assert reading.metadata.reading == reading
+    assert safe_parse_result_of(reading.metadata) == reading
     assert [loc for loc, _ in reading.declarations()] == [("metadata", "a/.zarray", "dtype")]
 
 

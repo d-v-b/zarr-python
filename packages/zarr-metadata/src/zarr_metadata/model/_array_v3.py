@@ -40,6 +40,7 @@ from zarr_metadata.definition._definition import (
 from zarr_metadata.model._json_writer import DEFAULT_JSON_WRITER, JSONWriter, JSONWriterLike
 from zarr_metadata.model._keyed import Keyed, normal_key
 from zarr_metadata.model._shared import (
+    SafeParseResult,
     StoreKey,
     canonical_members,
     created,
@@ -49,8 +50,8 @@ from zarr_metadata.model._shared import (
     located_conflicts,
     member_changes,
     read_declarations,
-    reading_of,
     refined_document,
+    safe_parse_result_of,
     simplest,
     simplest_members,
     unclaimed_declarations_of,
@@ -101,12 +102,12 @@ def no_extra_fields() -> Mapping[str, ResolvedDeclaration[Any]]:
 
 
 @dataclass(frozen=True, slots=True)
-class ZarrV3ArrayMetadataSafeParseResult:
+class ZarrV3ArrayMetadataSafeParseResult(SafeParseResult["ZarrV3ArrayMetadata"]):
     """A Zarr v3 array document as a context read it.
 
-    Returned by `safe_parse_array_metadata_v3` and by `ZarrV3ArrayMetadata.reading`. It holds
-    each declaration as the context read it, every problem the read found, and the model
-    when there are no problems. An instance is frozen.
+    Returned by `safe_parse_array_metadata_v3`. It holds each declaration as the context
+    read it, every problem the read found, and the model when there are no problems. An
+    instance is frozen.
 
     `data_type`, `chunk_grid` and `chunk_key_encoding` are `UNSET` when the document has
     no such member. `pipeline` and `storage_transformers` are empty when the document
@@ -179,7 +180,7 @@ class ZarrV3ArrayMetadataSafeParseResult:
         # that model's own reading, so there is still one model per
         # document.
         if self.metadata is not None:
-            return (reading_of, (self.metadata,))
+            return (safe_parse_result_of, (self.metadata,))
         # A read-only view does not pickle, so the extra fields go as a dict.
         values = {item.name: getattr(self, item.name) for item in dataclasses.fields(self)}
         return (_array_reading, ({**values, "extra_fields": dict(self.extra_fields)},))
@@ -561,7 +562,7 @@ class ZarrV3ArrayMetadata(Keyed):
 
     The constructor reads `document` in `context`. No model is invalid. `to_json`
     returns the document as written, with each JSON array as a tuple. Every typed
-    attribute is a view of `reading`:
+    attribute is a view of what the context read:
 
     - `data_type`, `chunk_grid`, `chunk_key_encoding`, each codec, each storage
       transformer and each extra field is a declaration. It is an `AcceptedDeclaration`
@@ -666,15 +667,33 @@ class ZarrV3ArrayMetadata(Keyed):
         """The context the document was read in."""
         return self._context
 
-    @property
-    def reading(self) -> ZarrV3ArrayMetadataSafeParseResult:
-        """The reading this model was built from.
-
-        It holds the same declarations as the model. Its `pipeline` pairs each codec
-        with the chunk it receives. Its `problems` is empty and its `metadata` is this
-        model.
-        """
+    def _safe_parse_result(self) -> ZarrV3ArrayMetadataSafeParseResult:
+        # The result this model was built from. It holds the same declarations
+        # as the model, no problems, and this model as its `metadata`.
         return self._reading
+
+    @property
+    def pipeline(self) -> tuple[Stage, ...]:
+        """The codecs as a pipeline, one `Stage` per codec in document order.
+
+        Each stage pairs a codec with the chunk it receives, as
+        `ZarrV3ArrayMetadataSafeParseResult.pipeline` describes.
+        """
+        return self._reading.pipeline
+
+    def declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
+        """Yield every declaration in the document with its location.
+
+        The declarations and their order are those that the `declarations` method of
+        `ZarrV3ArrayMetadataSafeParseResult` describes.
+
+        Yields
+        ------
+        tuple of (Loc, ResolvedDeclaration)
+            The location of a declaration in the document, and the declaration as the
+            context read it.
+        """
+        return safe_parse_result_of(self).declarations()
 
     def to_json(self) -> ZarrV3ArrayMetadataJSON:
         """Return a copy of the document as written.
@@ -1492,4 +1511,4 @@ def safe_parse_array_metadata_v3(
     if members is None:
         return reading
     model = ZarrV3ArrayMetadata._of(members.document, context, reading, members)  # pyright: ignore[reportPrivateUsage]
-    return model.reading
+    return safe_parse_result_of(model)

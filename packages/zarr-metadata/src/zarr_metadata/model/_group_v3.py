@@ -13,7 +13,7 @@ import dataclasses
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Final, Literal, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, Never, cast
 
 from typing_extensions import TypeAliasType, TypedDict, Unpack
 
@@ -68,6 +68,7 @@ from zarr_metadata.model._array_v3 import (
 from zarr_metadata.model._json_writer import DEFAULT_JSON_WRITER, JSONWriter, JSONWriterLike
 from zarr_metadata.model._keyed import Keyed
 from zarr_metadata.model._shared import (
+    SafeParseResult,
     StoreKey,
     assess_metadata,
     canonical_members,
@@ -77,8 +78,8 @@ from zarr_metadata.model._shared import (
     located_conflicts,
     member_changes,
     missing_keys,
-    reading_of,
     refined_document,
+    safe_parse_result_of,
     simplest_members,
     unclaimed_declarations_of,
     whole_document,
@@ -321,13 +322,24 @@ class ZarrV3GroupMetadata(Keyed):
         """
         return self._context
 
-    @property
-    def reading(self) -> ZarrV3GroupMetadataSafeParseResult:
-        """The `ZarrV3GroupMetadataSafeParseResult` of this document in `context`.
-
-        It holds the extra fields, no problems, and this model as `metadata`.
-        """
+    def _safe_parse_result(self) -> ZarrV3GroupMetadataSafeParseResult:
+        # The result of this document in `context`. It holds the extra fields,
+        # no problems, and this model as its `metadata`.
         return self._reading
+
+    def declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
+        """Yield every declaration in the document with its location.
+
+        The declarations and their order are those that the `declarations` method of
+        `ZarrV3GroupMetadataSafeParseResult` describes.
+
+        Yields
+        ------
+        tuple of (Loc, ResolvedDeclaration)
+            The location of a declaration in the document, and the declaration as the
+            context read it.
+        """
+        return safe_parse_result_of(self).declarations()
 
     def to_json(self) -> ZarrV3GroupMetadataJSON:
         """Return the validated document, with its members in the order written.
@@ -968,13 +980,24 @@ class ZarrV3ConsolidatedMetadata(Keyed):
         self._context = context
         self._metadata = metadata
 
-    @property
-    def reading(self) -> ZarrV3ConsolidatedMetadataSafeParseResult:
-        """The `ZarrV3ConsolidatedMetadataSafeParseResult` of this member.
-
-        It holds no problems, and this model as `metadata`.
-        """
+    def _safe_parse_result(self) -> ZarrV3ConsolidatedMetadataSafeParseResult:
+        # The result of this member. It holds no problems, and this model as
+        # its `metadata`.
         return ZarrV3ConsolidatedMetadataSafeParseResult(metadata=self)
+
+    def declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
+        """Yield every declaration in the document with its location.
+
+        The declarations and their order are those that the `declarations` method of
+        `ZarrV3ConsolidatedMetadataSafeParseResult` describes.
+
+        Yields
+        ------
+        tuple of (Loc, ResolvedDeclaration)
+            The location of a declaration in the document, and the declaration as the
+            context read it.
+        """
+        return safe_parse_result_of(self).declarations()
 
     @property
     def context(self) -> ZarrV3Context:
@@ -1021,7 +1044,7 @@ class ZarrV3ConsolidatedMetadata(Keyed):
     def _claims(self) -> Claims:
         """Return the claims the context made for each name the documents use."""
         return claims_of(
-            located for node in self._metadata.values() for located in node.reading.declarations()
+            located for node in self._metadata.values() for located in node.declarations()
         )
 
     def __reduce__(self) -> tuple[type[ZarrV3ConsolidatedMetadata], tuple[object, ZarrV3Context]]:
@@ -1118,8 +1141,8 @@ class ZarrV3ConsolidatedMetadata(Keyed):
             )
             for path, node in self._metadata.items()
             for conflict in located_conflicts(
-                node.reading.declarations(),
-                disagreements(context, claims_of(node.reading.declarations())).conflicts,
+                node.declarations(),
+                disagreements(context, claims_of(node.declarations())).conflicts,
             )
         ]
         if len(conflicts) != 0:
@@ -1185,7 +1208,7 @@ class ZarrV3ConsolidatedMetadata(Keyed):
 
 
 @dataclass(frozen=True, slots=True)
-class ZarrV3GroupMetadataSafeParseResult:
+class ZarrV3GroupMetadataSafeParseResult(SafeParseResult["ZarrV3GroupMetadata"]):
     """The reading of a v3 group document in a context.
 
     It holds every problem, each extra field, and the model when there are no
@@ -1225,7 +1248,7 @@ class ZarrV3GroupMetadataSafeParseResult:
         # is one. A read-only view does not pickle, so the extra fields go
         # as a dict.
         if self.metadata is not None:
-            return (reading_of, (self.metadata,))
+            return (safe_parse_result_of, (self.metadata,))
         return (_group_reading, (self.problems, dict(self.extra_fields)))
 
 
@@ -1243,7 +1266,7 @@ def _group_reading(
 
 
 @dataclass(frozen=True, slots=True)
-class ZarrV3ConsolidatedMetadataSafeParseResult:
+class ZarrV3ConsolidatedMetadataSafeParseResult(SafeParseResult["ZarrV3ConsolidatedMetadata"]):
     """The reading of a group's `consolidated_metadata` member in a context.
 
     It holds every problem the read found, and the model when there are none.
@@ -1271,13 +1294,13 @@ class ZarrV3ConsolidatedMetadataSafeParseResult:
         if self.metadata is None:
             return
         for path, node in self.metadata.metadata.items():
-            for loc, declaration in node.reading.declarations():
+            for loc, declaration in node.declarations():
                 yield ("metadata", path, *loc), declaration
 
     def __reduce__(self) -> str | tuple[object, ...]:
         # Same as the other readings: pickle through the model, when there is one.
         if self.metadata is not None:
-            return (reading_of, (self.metadata,))
+            return (safe_parse_result_of, (self.metadata,))
         return object.__reduce__(self)
 
 
@@ -1316,11 +1339,11 @@ def safe_parse_consolidated_metadata_v3(
     model = ZarrV3ConsolidatedMetadata._of(  # pyright: ignore[reportPrivateUsage]
         document, context, _nested_models(context, readings, members)
     )
-    return model.reading
+    return safe_parse_result_of(model)
 
 
 @dataclass(frozen=True, slots=True)
-class ZarrV3UnknownNodeMetadataSafeParseResult:
+class ZarrV3UnknownNodeMetadataSafeParseResult(SafeParseResult[Never]):
     """The reading of a v3 document that is neither an array nor a group.
 
     The document's `node_type` is missing, or is neither `"array"` nor `"group"`, or
@@ -1335,13 +1358,11 @@ class ZarrV3UnknownNodeMetadataSafeParseResult:
     problems: tuple[ValidationProblem, ...]
     """Every reason the document is not an array or a group."""
 
-    @property
-    def metadata(self) -> None:
-        """The model, always None.
+    metadata: None = dataclasses.field(default=None, init=False)
+    """The model, always None.
 
-        Without a node type there is no model to choose.
-        """
-        return None
+    Without a node type there is no model to choose.
+    """
 
     def declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
         """Return an empty iterator, because no declaration is read.
@@ -1684,7 +1705,8 @@ def safe_parse_group_metadata_v3(
     reading, members = read_group_v3(value, context)
     if members is None or members.document is None:
         return reading
-    return ZarrV3GroupMetadata._of(members.document, context, reading, members).reading  # pyright: ignore[reportPrivateUsage]
+    model = ZarrV3GroupMetadata._of(members.document, context, reading, members)  # pyright: ignore[reportPrivateUsage]
+    return safe_parse_result_of(model)
 
 
 def read_group_v3(
@@ -1798,13 +1820,13 @@ def _read_node_model(
           name by a different definition, or by none.
     """
     document = entry.to_json()
-    found = disagreements(context, claims_of(entry.reading.declarations()))
+    found = disagreements(context, claims_of(entry.declarations()))
     if len(found.conflicts) != 0:
         # Read the document again in this context, so the reading belongs to
         # it, like every other reading the consolidated metadata holds.
         # The conflicts become its problems, each at the declaration's location.
         reading, _ = _read_node_v3(document, context, at)
-        written = {loc: declaration.name for loc, declaration in entry.reading.declarations()}
+        written = {loc: declaration.name for loc, declaration in entry.declarations()}
         problems = tuple(
             ValidationProblem(
                 conflict.loc if conflict.loc is not None else (),
@@ -1813,7 +1835,7 @@ def _read_node_model(
                 ),
                 "invalid_value",
             )
-            for conflict in located_conflicts(entry.reading.declarations(), found.conflicts)
+            for conflict in located_conflicts(entry.declarations(), found.conflicts)
         )
         # List the conflicts first: they are the cause of what the re-read finds.
         return _with_problems(reading, (*problems, *reading.problems)), None
@@ -1825,7 +1847,7 @@ def _read_node_model(
         if len(past) != 0:
             return _read_node_v3(document, context, at)
         moved = entry.with_context(context)
-        return moved.reading, moved._members  # pyright: ignore[reportPrivateUsage]
+        return safe_parse_result_of(moved), moved._members  # pyright: ignore[reportPrivateUsage]
     return _read_node_v3(document, context, at)
 
 

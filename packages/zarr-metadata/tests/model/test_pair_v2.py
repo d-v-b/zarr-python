@@ -25,6 +25,7 @@ from zarr_metadata.model import (
     safe_parse_array_metadata_v2,
     safe_parse_consolidated_metadata_v2,
 )
+from zarr_metadata.model._shared import safe_parse_result_of
 from zarr_metadata.problems import MetadataValidationError
 from zarr_metadata.v2.codec.compression import ZLIB_CODEC_V2
 from zarr_metadata.v2.data_type.scalar import FLOAT_DATA_TYPE_V2, UINT_DATA_TYPE_V2
@@ -66,7 +67,7 @@ def test_a_model_is_its_document_read_in_its_context() -> None:
     assert document.get("attributes") == {"a": (1, 2)}
     without = {k: v for k, v in ARRAY.items() if k != "dimension_separator"}
     assert "dimension_separator" not in ZarrV2ArrayMetadata(without).to_json()
-    assert model.reading.metadata is model
+    assert safe_parse_result_of(model).metadata is model
     assert safe_parse_array_metadata_v2(ARRAY).metadata == model
     assert ZarrV2ArrayMetadata(ARRAY, SMALL).context is SMALL
 
@@ -204,7 +205,7 @@ def test_a_model_round_trips_through_its_document_pickle_and_copy(
     assert loaded == model
     assert loaded.context == model.context
     assert copy.deepcopy(model) == model
-    assert pickle.loads(pickle.dumps(model.reading)).metadata == model
+    assert pickle.loads(pickle.dumps(safe_parse_result_of(model))).metadata == model
 
 
 @pytest.mark.parametrize(

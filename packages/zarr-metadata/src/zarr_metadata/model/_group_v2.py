@@ -6,7 +6,7 @@ import dataclasses
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Final, Literal, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, Never, cast
 
 from typing_extensions import TypeAliasType, TypedDict, Unpack
 
@@ -46,6 +46,7 @@ from zarr_metadata.model._array_v2 import (
 from zarr_metadata.model._json_writer import DEFAULT_JSON_WRITER, JSONWriter, JSONWriterLike
 from zarr_metadata.model._keyed import Keyed
 from zarr_metadata.model._shared import (
+    SafeParseResult,
     StoreKey,
     canonical_members,
     check_literal,
@@ -53,8 +54,8 @@ from zarr_metadata.model._shared import (
     load_store_json,
     located_conflicts,
     member_changes,
-    reading_of,
     refined_document,
+    safe_parse_result_of,
     unexpected_keys,
     whole_document,
 )
@@ -143,7 +144,7 @@ would drop the attributes this one holds.
 
 
 @dataclass(frozen=True, slots=True)
-class ZarrV2GroupMetadataSafeParseResult:
+class ZarrV2GroupMetadataSafeParseResult(SafeParseResult["ZarrV2GroupMetadata"]):
     """The reading of a Zarr v2 group document: its problems, or its model.
 
     A reader fills exactly one of `problems` and `metadata`. A group has no
@@ -168,7 +169,7 @@ class ZarrV2GroupMetadataSafeParseResult:
     def __reduce__(self) -> str | tuple[object, ...]:
         # Same as the other readings: pickle through the model, when there is one.
         if self.metadata is not None:
-            return (reading_of, (self.metadata,))
+            return (safe_parse_result_of, (self.metadata,))
         return object.__reduce__(self)
 
 
@@ -204,11 +205,11 @@ def safe_parse_group_metadata_v2(
         return ZarrV2GroupMetadataSafeParseResult(problems=problems)
     # The document was read above, so the model is built without reading
     # it again, as for a group in a `.zmetadata`.
-    return ZarrV2GroupMetadata._of(members, context).reading  # pyright: ignore[reportPrivateUsage]
+    return safe_parse_result_of(ZarrV2GroupMetadata._of(members, context))  # pyright: ignore[reportPrivateUsage]
 
 
 @dataclass(frozen=True, slots=True)
-class ZarrV2UnknownNodeMetadataSafeParseResult:
+class ZarrV2UnknownNodeMetadataSafeParseResult(SafeParseResult[Never]):
     """The reading of node files that hold both a `.zarray` and a `.zgroup`, or neither.
 
     It always has a problem and never a model. The problem says which case applies.
@@ -217,10 +218,8 @@ class ZarrV2UnknownNodeMetadataSafeParseResult:
     problems: tuple[ValidationProblem, ...]
     """The problems that say why the files describe no node."""
 
-    @property
-    def metadata(self) -> None:
-        """The model, which is always None because there is no node to model."""
-        return None
+    metadata: None = dataclasses.field(default=None, init=False)
+    """The model, which is always None because there is no node to model."""
 
     def declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
         """Return the declarations as read, which are none.
@@ -288,8 +287,8 @@ def safe_parse_node_metadata_v2(
 
     Each problem is located in the file that holds it, such as `(".zarray", "order")` or
     `(".zattrs", "x")`. The declarations of an array's reading are located the same way:
-    the `at` of the reading is `(".zarray",)`. The `reading` of a model locates
-    declarations in the merged document instead, at `("dtype",)`.
+    the `at` of the reading is `(".zarray",)`. The `declarations` of a model are located
+    in the merged document instead, at `("dtype",)`.
     """
     require_context(context, ZarrV2Context)
     is_array = ZARR_V2_ARRAY_METADATA_STORE_KEY in files
@@ -461,10 +460,23 @@ class ZarrV2GroupMetadata(Keyed):
         # The attributes the model exposes, read-only at every level.
         self._shown = frozen({} if members.attributes is UNSET else members.attributes)
 
-    @property
-    def reading(self) -> ZarrV2GroupMetadataSafeParseResult:
-        """The reading that holds this model and no problems."""
+    def _safe_parse_result(self) -> ZarrV2GroupMetadataSafeParseResult:
+        # The result that holds this model and no problems.
         return ZarrV2GroupMetadataSafeParseResult(metadata=self)
+
+    def declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
+        """Yield every declaration in the document with its location.
+
+        The declarations and their order are those that the `declarations` method of
+        `ZarrV2GroupMetadataSafeParseResult` describes.
+
+        Yields
+        ------
+        tuple of (Loc, ResolvedDeclaration)
+            The location of a declaration in the document, and the declaration as the
+            context read it.
+        """
+        return safe_parse_result_of(self).declarations()
 
     @property
     def context(self) -> ZarrV2Context:
@@ -855,7 +867,7 @@ one for each node.
 
 
 @dataclass(frozen=True, slots=True)
-class ZarrV2ConsolidatedMetadataSafeParseResult:
+class ZarrV2ConsolidatedMetadataSafeParseResult(SafeParseResult["ZarrV2ConsolidatedMetadata"]):
     """The reading of a Zarr v2 `.zmetadata` document: its problems, or its model.
 
     A reader fills exactly one of `problems` and `metadata`.
@@ -885,7 +897,7 @@ class ZarrV2ConsolidatedMetadataSafeParseResult:
     def __reduce__(self) -> str | tuple[object, ...]:
         # Same as the other readings: pickle through the model, when there is one.
         if self.metadata is not None:
-            return (reading_of, (self.metadata,))
+            return (safe_parse_result_of, (self.metadata,))
         return object.__reduce__(self)
 
 
@@ -921,7 +933,7 @@ def safe_parse_consolidated_metadata_v2(
     if len(problems) != 0:
         return ZarrV2ConsolidatedMetadataSafeParseResult(problems=problems)
     model = ZarrV2ConsolidatedMetadata._of(document, context, nodes, files)  # pyright: ignore[reportPrivateUsage]
-    return model.reading
+    return safe_parse_result_of(model)
 
 
 class ZarrV2ConsolidatedMetadata(Keyed):
@@ -1005,10 +1017,23 @@ class ZarrV2ConsolidatedMetadata(Keyed):
         # file name, as the document writes it.
         self._files = files
 
-    @property
-    def reading(self) -> ZarrV2ConsolidatedMetadataSafeParseResult:
-        """The reading that holds this model and no problems."""
+    def _safe_parse_result(self) -> ZarrV2ConsolidatedMetadataSafeParseResult:
+        # The result that holds this model and no problems.
         return ZarrV2ConsolidatedMetadataSafeParseResult(metadata=self)
+
+    def declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
+        """Yield every declaration in the document with its location.
+
+        The declarations and their order are those that the `declarations` method of
+        `ZarrV2ConsolidatedMetadataSafeParseResult` describes.
+
+        Yields
+        ------
+        tuple of (Loc, ResolvedDeclaration)
+            The location of a declaration in the document, and the declaration as the
+            context read it.
+        """
+        return safe_parse_result_of(self).declarations()
 
     @property
     def context(self) -> ZarrV2Context:
@@ -1100,7 +1125,7 @@ class ZarrV2ConsolidatedMetadata(Keyed):
         for path, node in self._metadata.items():
             if isinstance(node, ZarrV2ArrayMetadata):
                 key = self._files[path][ZARR_V2_ARRAY_METADATA_STORE_KEY]
-                for loc, declaration in node.reading.declarations():
+                for loc, declaration in node.declarations():
                     yield ("metadata", key, *loc), declaration
 
     def __reduce__(self) -> tuple[type[ZarrV2ConsolidatedMetadata], tuple[object, ZarrV2Context]]:
@@ -1185,14 +1210,14 @@ class ZarrV2ConsolidatedMetadata(Keyed):
         for path, node in self._metadata.items():
             if not isinstance(node, ZarrV2ArrayMetadata):
                 continue
-            found = disagreements(context, claims_of(node.reading.declarations()))
+            found = disagreements(context, claims_of(node.declarations()))
             key = self._files[path][ZARR_V2_ARRAY_METADATA_STORE_KEY]
             conflicts.extend(
                 dataclasses.replace(
                     conflict,
                     loc=("metadata", key, *(() if conflict.loc is None else conflict.loc)),
                 )
-                for conflict in located_conflicts(node.reading.declarations(), found.conflicts)
+                for conflict in located_conflicts(node.declarations(), found.conflicts)
             )
         if len(conflicts) != 0:
             raise ContextConflictError(conflicts)

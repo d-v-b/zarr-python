@@ -214,8 +214,8 @@ def test_safe_parse_repaired_reads_what_the_strict_read_refuses(
 ) -> None:
     """A document made invalid by a writer bug is refused by `safe_parse_node_metadata_v3`. `safe_parse_repaired_node_metadata_v3` reads it, with the same result as a strict read of the repaired document. A valid document reads the same either way."""
     repaired = safe_parse_repaired_node_metadata_v3(value)
-    assert repaired.reading.problems == ()
-    assert repaired.reading.metadata == model
+    assert repaired.safe_parse_result.problems == ()
+    assert repaired.safe_parse_result.metadata == model
     assert (len(safe_parse_node_metadata_v3(value).problems) == 0) is (len(repaired.repairs) == 0)
 
 
@@ -224,10 +224,10 @@ def test_safe_parse_repaired_reports_what_no_repair_applies_to() -> None:
     value = {key: item for key, item in ZERO_CHUNK.items() if key != "data_type"}
     repaired = safe_parse_repaired_node_metadata_v3(value)
     assert [repair.kind for repair in repaired.repairs] == ["zero_chunk_length"]
-    assert [(problem.loc, problem.kind) for problem in repaired.reading.problems] == [
+    assert [(problem.loc, problem.kind) for problem in repaired.safe_parse_result.problems] == [
         (("data_type",), "missing_key")
     ]
-    assert repaired.reading.metadata is None
+    assert repaired.safe_parse_result.metadata is None
 
 
 # --- v2 ---------------------------------------------------------------------
@@ -558,8 +558,8 @@ def test_safe_parse_repaired_v2_node_reads_what_the_strict_read_refuses(
     at = [(".zarray", *loc) for loc in repaired_at]
     assert [p.loc for p in safe_parse_node_metadata_v2(files).problems] == at
     repaired = safe_parse_repaired_node_metadata_v2(files)
-    assert repaired.reading.problems == ()
-    assert repaired.reading.metadata == model
+    assert repaired.safe_parse_result.problems == ()
+    assert repaired.safe_parse_result.metadata == model
     assert [(r.loc, r.kind) for r in repaired.repairs] == [
         (loc, "non_finite_fill_value") for loc in at
     ]
@@ -570,10 +570,10 @@ def test_safe_parse_repaired_v2_node_reports_what_no_repair_applies_to() -> None
     files = {".zarray": {**NAN_ZARRAY, "order": "X"}}
     repaired = safe_parse_repaired_node_metadata_v2(files)
     assert [r.kind for r in repaired.repairs] == ["non_finite_fill_value"]
-    assert [(p.loc, p.kind) for p in repaired.reading.problems] == [
+    assert [(p.loc, p.kind) for p in repaired.safe_parse_result.problems] == [
         ((".zarray", "order"), "invalid_value")
     ]
-    assert repaired.reading.metadata is None
+    assert repaired.safe_parse_result.metadata is None
 
 
 ZGROUP_FROM_ZARR3: dict[str, Any] = {
@@ -667,9 +667,9 @@ def test_safe_parse_repaired_consolidated_v2_reads_what_the_strict_read_refuses(
         ("metadata", "b/.zgroup", "consolidated_metadata")
     ]
     repaired = safe_parse_repaired_consolidated_metadata_v2(ZMETADATA_FROM_ZARR3)
-    assert repaired.reading == safe_parse_consolidated_metadata_v2(ZMETADATA_CLEAN)
-    assert repaired.reading.problems == ()
-    assert repaired.reading.metadata == ZarrV2ConsolidatedMetadata(ZMETADATA_CLEAN)
+    assert repaired.safe_parse_result == safe_parse_consolidated_metadata_v2(ZMETADATA_CLEAN)
+    assert repaired.safe_parse_result.problems == ()
+    assert repaired.safe_parse_result.metadata == ZarrV2ConsolidatedMetadata(ZMETADATA_CLEAN)
     assert [r.kind for r in repaired.repairs] == ["consolidated_metadata_in_zgroup_entry"]
     broken = safe_parse_repaired_consolidated_metadata_v2(
         {
@@ -677,8 +677,8 @@ def test_safe_parse_repaired_consolidated_v2_reads_what_the_strict_read_refuses(
             "metadata": {**ZMETADATA_FROM_ZARR3["metadata"], "b/.zattrs": {1: "x"}},
         }
     )
-    assert broken.reading.metadata is None
-    assert [p.loc for p in broken.reading.problems] == [("metadata", "b/.zattrs")]
+    assert broken.safe_parse_result.metadata is None
+    assert [p.loc for p in broken.safe_parse_result.problems] == [("metadata", "b/.zattrs")]
     assert [r.kind for r in broken.repairs] == ["consolidated_metadata_in_zgroup_entry"]
 
 
@@ -692,9 +692,9 @@ def test_safe_parse_repaired_consolidated_v2_writes_a_bare_non_finite_fill_value
         ZarrV2ConsolidatedMetadata(value)
     assert [p.loc for p in raised.value.problems] == [("metadata", "b/a/.zarray", "fill_value")]
     repaired = safe_parse_repaired_consolidated_metadata_v2(value)
-    assert repaired.reading.problems == ()
-    assert repaired.reading.metadata is not None
-    assert repaired.reading.metadata.metadata["b/a"] == ZarrV2ArrayMetadata(NAMED_ZARRAY)
+    assert repaired.safe_parse_result.problems == ()
+    assert repaired.safe_parse_result.metadata is not None
+    assert repaired.safe_parse_result.metadata.metadata["b/a"] == ZarrV2ArrayMetadata(NAMED_ZARRAY)
     assert [(r.loc, r.kind) for r in repaired.repairs] == [
         (("metadata", "b/a/.zarray", "fill_value"), "non_finite_fill_value")
     ]
@@ -726,9 +726,9 @@ def test_repair_v3_zero_chunk_length_respects_sharding_inner_chunk_shape() -> No
         ],
     }
     repaired = safe_parse_repaired_node_metadata_v3(sharded)
-    assert repaired.reading.problems == ()
-    assert isinstance(repaired.reading.metadata, ZarrV3ArrayMetadata)
-    assert repaired.reading.metadata.to_json()["chunk_grid"] == {
+    assert repaired.safe_parse_result.problems == ()
+    assert isinstance(repaired.safe_parse_result.metadata, ZarrV3ArrayMetadata)
+    assert repaired.safe_parse_result.metadata.to_json()["chunk_grid"] == {
         "name": "regular",
         "configuration": {"chunk_shape": (4, 8)},
     }
@@ -747,7 +747,7 @@ def test_repair_consolidated_v2_removes_null_consolidated_metadata() -> None:
         },
     }
     repaired = safe_parse_repaired_consolidated_metadata_v2(with_null)
-    assert repaired.reading.problems == ()
+    assert repaired.safe_parse_result.problems == ()
     assert [(r.loc, r.kind) for r in repaired.repairs] == [
         (
             ("metadata", "b/.zgroup", "consolidated_metadata"),

@@ -375,6 +375,9 @@ _STANDALONE_VOCAB = frozenset(
         # `ValidationProblem` and `ProblemKind` describe what a read found.
         "Repair",
         "RepairKind",
+        # The base class of what every `safe_parse_*` function returns. The
+        # result of one document has a version-first name that ends in it.
+        "SafeParseResult",
         "ScalarMap",
         "ScalarMapEntry",
         "ShardingIndexLocation",

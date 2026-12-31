@@ -42,6 +42,7 @@ from zarr_metadata.definition._definition import (
 from zarr_metadata.model._json_writer import DEFAULT_JSON_WRITER, JSONWriter, JSONWriterLike
 from zarr_metadata.model._keyed import Keyed
 from zarr_metadata.model._shared import (
+    SafeParseResult,
     StoreKey,
     canonical_members,
     created,
@@ -51,8 +52,8 @@ from zarr_metadata.model._shared import (
     located_conflicts,
     member_changes,
     read_declarations,
-    reading_of,
     refined_document,
+    safe_parse_result_of,
     simplest,
     unclaimed_declarations_of,
     whole_document,
@@ -153,7 +154,7 @@ class ArrayMembersV2:
 
 
 @dataclass(frozen=True, slots=True)
-class ZarrV2ArrayMetadataSafeParseResult:
+class ZarrV2ArrayMetadataSafeParseResult(SafeParseResult["ZarrV2ArrayMetadata"]):
     """The reading of a v2 array document in a context, valid or not.
 
     It holds the dtype, compressor and filter declarations, every problem the read
@@ -233,7 +234,7 @@ def _reading_at(model: ZarrV2ArrayMetadata, at: Loc) -> ZarrV2ArrayMetadataSafeP
 
     Unpickling a reading that held a model rebuilds it with this function.
     """
-    return dataclasses.replace(cast("ZarrV2ArrayMetadataSafeParseResult", reading_of(model)), at=at)
+    return dataclasses.replace(safe_parse_result_of(model), at=at)
 
 
 def read_array_v2(
@@ -625,7 +626,7 @@ def safe_parse_array_metadata_v2(
     if members is None:
         return reading
     model = ZarrV2ArrayMetadata._of(members.document, context, reading, members)  # pyright: ignore[reportPrivateUsage]
-    return model.reading
+    return safe_parse_result_of(model)
 
 
 class ZarrV2ArrayMetadataUpdate(TypedDict, total=False, closed=True):
@@ -803,14 +804,25 @@ class ZarrV2ArrayMetadata(Keyed):
         """
         return self._context
 
-    @property
-    def reading(self) -> ZarrV2ArrayMetadataSafeParseResult:
-        """The reading this model was built from.
-
-        It holds the dtype, the compressor and each filter as the context read them. It
-        has no problems, and its `metadata` is this model.
-        """
+    def _safe_parse_result(self) -> ZarrV2ArrayMetadataSafeParseResult:
+        # The result this model was built from. It holds the dtype, the
+        # compressor and each filter as the context read them, no problems,
+        # and this model as its `metadata`.
         return self._reading
+
+    def declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
+        """Yield every declaration in the document with its location.
+
+        The declarations and their order are those that the `declarations` method of
+        `ZarrV2ArrayMetadataSafeParseResult` describes.
+
+        Yields
+        ------
+        tuple of (Loc, ResolvedDeclaration)
+            The location of a declaration in the document, and the declaration as the
+            context read it.
+        """
+        return safe_parse_result_of(self).declarations()
 
     def to_json(self) -> ZarrV2ArrayMetadataJSON:
         """Return the merged document as new JSON.
