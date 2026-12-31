@@ -662,7 +662,7 @@ class BoolArrayDimIndexer:
                 dim_sel[dim_offset : dim_offset + chunk_len]
             )
         chunk_nitems_cumsum = np.cumsum(chunk_nitems)
-        nitems = chunk_nitems_cumsum[-1]
+        nitems = int(chunk_nitems_cumsum[-1]) if nchunks > 0 else 0
         dim_chunk_ixs = np.nonzero(chunk_nitems)[0]
 
         # store attributes
@@ -1580,6 +1580,17 @@ def check_fields(fields: Fields | None, dtype: np.dtype[Any]) -> np.dtype[Any]:
         return dtype
 
 
+def check_fields_in_dtype_order(fields: Fields | None, dtype: np.dtype[Any]) -> None:
+    # reads copy several fields by position, so another order would swap their data
+    if isinstance(fields, list | tuple) and len(fields) > 1:
+        in_order = [name for name in dtype.names or () if name in fields]
+        if list(fields) != in_order:
+            raise IndexError(
+                f"fields {list(fields)!r} must be given once each, in the order of the data "
+                f"type, when they are read through a Boolean array; found {dtype}"
+            )
+
+
 def check_no_multi_fields(fields: Fields | None) -> str | None:
     if isinstance(fields, list | tuple):
         if len(fields) > 1:
@@ -1606,6 +1617,181 @@ def pop_fields(selection: SelectionWithFields) -> tuple[Fields | None, Selection
             "Selection", selection_tuple[0] if len(selection_tuple) == 1 else selection_tuple
         )
         return fields, selection
+
+
+def expand_bool_index(
+    selection: SelectionWithFields, shape: tuple[int, ...]
+) -> tuple[SelectionWithFields, tuple[int, ...] | None]:
+    """Rewrite a Boolean array used as the whole index into an equivalent selection.
+
+    NumPy reads such an array `m` as `m.nonzero()`: coordinates along the leading
+    `m.ndim` axes, with the remaining axes taken whole. A mask with the full shape of
+    the array stays a mask selection. A 1-dimensional mask over the first of several
+    axes becomes an orthogonal selection (or an empty slice when the mask itself is
+    empty, avoiding materializing trailing coordinates). Any other mask, including an
+    empty N-dimensional one (which NumPy reads as selecting nothing), becomes a
+    coordinate selection that broadcasts against the trailing axes.
+
+    An empty 1-dimensional Boolean array in a tuple whose other items are all slices
+    selects nothing along its axis, so it becomes an empty slice. If its axis has length
+    0, the other items may also be integers. All other selections are returned unchanged.
+
+    Returns
+    -------
+    tuple
+        The selection to use, and the shape it selects. The shape is `None` if the
+        selection is not handled here and is returned unchanged.
+
+    Raises
+    ------
+    IndexError
+        If the mask does not match the shape of the leading axes it covers (an axis
+        of an empty mask may have length 0 instead), if a Boolean array with more
+        than one dimension appears inside a tuple, or if an empty Boolean array is on an
+        axis of length 0 beside anything but slices, or integers that leave the axes in
+        the order NumPy gives them.
+    """
+    if isinstance(selection, tuple):
+        if not any(is_bool_array(item) for item in selection):
+            return selection, None
+    elif not is_bool_array(selection):
+        return selection, None
+
+    fields, pure_selection = pop_fields(selection)
+    if isinstance(pure_selection, tuple) and isinstance(selection, tuple):
+        for position, item in enumerate(selection):
+            if is_bool_array(item) and len(item.shape) > 1:
+                raise IndexError(
+                    f"got a {len(item.shape)}-dimensional Boolean array at position {position} "
+                    "of the selection; a Boolean array with more than one dimension is only "
+                    "supported as the whole index, as in `array[mask]`. Index with the mask "
+                    "alone, or read the region first and index the result with NumPy."
+                )
+        return _expand_empty_bool_array_in_tuple(selection, pure_selection, fields, shape)
+    if not is_bool_array(pure_selection) or not 0 < len(pure_selection.shape) <= len(shape):
+        return selection, None
+
+    mask = np.asarray(pure_selection)
+    if mask.shape == shape:
+        expanded_full: SelectionWithFields
+        if isinstance(fields, str) or fields:
+            field_tuple = (fields,) if isinstance(fields, str) else tuple(fields)
+            expanded_full = cast("SelectionWithFields", (mask, *field_tuple))
+        else:
+            expanded_full = mask
+        return expanded_full, (int(np.count_nonzero(mask)),)
+    for axis, (mask_len, dim_len) in enumerate(zip(mask.shape, shape, strict=False)):
+        # as in NumPy, an empty mask may have length 0 along any axis it covers
+        if mask_len not in (dim_len, 0):
+            raise IndexError(
+                f"Boolean index did not match indexed array along axis {axis}; size of "
+                f"axis is {dim_len} but size of corresponding Boolean axis is {mask_len}"
+            )
+
+    expanded: tuple[Any, ...]
+    if mask.ndim == 1:
+        # An empty 1-D mask selects nothing along axis 0 without materializing trailing
+        # coordinates; a non-empty one spells out trailing slices as an orthogonal selection.
+        first: Any = slice(0, 0) if mask.size == 0 else mask
+        expanded = (first,) + (slice(None),) * (len(shape) - 1)
+        n_selected = 0 if mask.size == 0 else int(np.count_nonzero(mask))
+    else:
+        # The trailing axes are read in full, so this materializes one coordinate
+        # per selected element.
+        n_trailing = len(shape) - mask.ndim
+        leading = tuple(c.reshape(c.shape + (1,) * n_trailing) for c in np.nonzero(mask))
+        trailing = tuple(
+            np.arange(dim_len, dtype=np.intp).reshape(
+                (1,) * (axis + 1) + (dim_len,) + (1,) * (n_trailing - axis - 1)
+            )
+            for axis, dim_len in enumerate(shape[mask.ndim :])
+        )
+        expanded = leading + trailing
+        n_selected = int(leading[0].shape[0])
+
+    if fields is not None:
+        expanded += (fields,) if isinstance(fields, str) else tuple(fields)
+    selected_shape = (n_selected, *shape[mask.ndim :])
+    # fields mixed into a selection tuple are what `pop_fields` takes apart
+    return cast("SelectionWithFields", expanded), selected_shape
+
+
+def _expand_empty_bool_array_in_tuple(
+    selection: SelectionWithFields,
+    items: tuple[Any, ...],
+    fields: Fields | None,
+    shape: tuple[int, ...],
+) -> tuple[SelectionWithFields, tuple[int, ...] | None]:
+    empty_axes = [
+        axis for axis, item in enumerate(items) if is_bool_array(item, 1) and item.shape[0] == 0
+    ]
+    if not empty_axes:
+        return selection, None
+
+    mask_axis = empty_axes[0]
+    on_zero_length_axis = any(shape[axis] == 0 for axis in empty_axes if axis < len(shape))
+    others = [item for axis, item in enumerate(items) if axis != mask_axis]
+    slice_axes = [axis for axis, item in enumerate(items) if isinstance(item, slice)]
+    if on_zero_length_axis:
+        supported = all(isinstance(item, slice) or is_integer(item) for item in others)
+        # NumPy moves the axis selected by the mask to the front if a slice separates
+        # the mask from an integer
+        indexed_axes = [axis for axis in range(len(items)) if axis not in slice_axes]
+        separated = indexed_axes[-1] - indexed_axes[0] >= len(indexed_axes)
+        supported = supported and not (separated and slice_axes[0] < mask_axis)
+    else:
+        supported = len(slice_axes) == len(others)
+
+    if not supported or len(items) > len(shape):
+        if on_zero_length_axis:
+            # orthogonal selection accepts these, but selects something else than NumPy
+            raise IndexError(
+                "an empty Boolean array along a dimension of length 0 is only supported "
+                "beside slices, or beside integers if NumPy keeps the dimensions in order. "
+                "Use `array.oindex` to select along each dimension separately."
+            )
+        return selection, None
+
+    expanded = tuple(slice(0, 0) if axis == mask_axis else item for axis, item in enumerate(items))
+    selected_shape = (
+        tuple(
+            len(range(*item.indices(dim_len)))
+            for item, dim_len in zip(expanded, shape, strict=False)
+            if isinstance(item, slice)
+        )
+        + shape[len(expanded) :]
+    )
+    if fields is not None:
+        expanded += (fields,) if isinstance(fields, str) else tuple(fields)
+    return cast("SelectionWithFields", expanded), selected_shape
+
+
+def broadcast_value_to_selection(
+    value: Any, selected_shape: tuple[int, ...], dtype: np.dtype[Any]
+) -> Any:
+    """Broadcast a value to be written to the shape of the selection it is written to.
+
+    Raises
+    ------
+    ValueError
+        If `value` is not a scalar and its shape does not broadcast to `selected_shape`.
+    """
+    if isinstance(value, memoryview):
+        # `np.isscalar` counts a memoryview as a scalar, but it is an array of values
+        value = np.asarray(value, dtype=dtype)
+    if is_scalar(value, dtype):
+        return value
+    if not hasattr(value, "shape"):
+        value = np.asarray(value, dtype=dtype)
+    if value.shape == selected_shape:
+        return value
+    try:
+        return np.broadcast_to(value, selected_shape)
+    except ValueError:
+        raise ValueError(
+            f"shape mismatch: value array of shape {tuple(value.shape)} could not be "
+            f"broadcast to indexing result of shape {selected_shape}"
+        ) from None
 
 
 def make_slice_selection(selection: Any) -> list[slice]:

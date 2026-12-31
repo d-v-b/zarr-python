@@ -33,6 +33,7 @@ from zarr.core.indexing import (
     _iter_grid,
     _iter_regions,
     argsort_chunk_indices,
+    expand_bool_index,
     make_slice_selection,
     normalize_integer_selection,
     oindex,
@@ -433,6 +434,415 @@ def test_get_basic_selection_2d_rejects_list_in_tuple(store: StorePath) -> None:
     z = zarr_array_from_numpy_array(store, a, chunk_shape=(5, 2))
     with pytest.raises(IndexError, match="unsupported selection item for basic indexing"):
         z.get_basic_selection((slice(None), [0, 1]))
+
+
+_EVEN_ROWS = np.array([True, False, True, False])
+_EMPTY_MASK = np.array([], dtype=bool)
+_LEADING_MASK = np.array([[True, False, True], [False, True, True]])
+
+
+class _MaskWithoutNdim:
+    """An array-like with `shape` and `dtype` but no `ndim`."""
+
+    def __init__(self, mask: npt.NDArray[np.bool_]) -> None:
+        self._mask = mask
+        self.shape = mask.shape
+        self.dtype = mask.dtype
+
+    def __array__(self, dtype: Any = None, copy: bool | None = None) -> npt.NDArray[np.bool_]:
+        return self._mask
+
+
+@pytest.mark.parametrize(
+    ("shape", "selection"),
+    [
+        # full-shape masks, including ones with a zero-length axis
+        ((4,), _EVEN_ROWS),
+        ((4, 3), np.eye(4, 3, dtype=bool)),
+        ((0,), _EMPTY_MASK),
+        ((0, 3), np.zeros((0, 3), dtype=bool)),
+        ((4, 0), np.zeros((4, 0), dtype=bool)),
+        # a 1-D mask over the first of several axes
+        ((4, 3), _EVEN_ROWS),
+        ((4, 3), np.ones(4, dtype=bool)),
+        ((4, 3), np.zeros(4, dtype=bool)),
+        ((4, 0), _EVEN_ROWS),
+        # an N-D mask over the leading axes of a higher-dimensional array
+        ((2, 3, 4), _LEADING_MASK),
+        ((2, 3, 4, 5), _LEADING_MASK),
+        # an empty mask selects nothing, whatever axes it covers
+        ((4,), _EMPTY_MASK),
+        ((4, 3), _EMPTY_MASK),
+        ((0, 3), _EMPTY_MASK),
+        ((2, 3, 4), np.zeros((0, 3), dtype=bool)),
+        # an empty mask beside slices in a selection tuple
+        ((4, 3), (_EMPTY_MASK, slice(None))),
+        ((4, 3), (slice(None), _EMPTY_MASK)),
+        ((0, 3), (_EMPTY_MASK, slice(None))),
+        ((4, 3, 2), (slice(1, 3), _EMPTY_MASK)),
+        ((4, 3, 2), (slice(None, None, 2), _EMPTY_MASK, slice(1, None))),
+        # a mask that matches its axis, beside slices, is not read as empty
+        ((4, 3), (_EVEN_ROWS, slice(None))),
+        ((4, 3), (np.zeros(4, dtype=bool), slice(1, None))),
+        # an empty mask matching a zero-length dimension beside an integer
+        ((0, 3), (_EMPTY_MASK, 0)),
+        ((4, 0), (0, _EMPTY_MASK)),
+        ((0, 3, 4), (_EMPTY_MASK, slice(None), 0)),
+        ((3, 2, 0), (slice(None), 0, _EMPTY_MASK)),
+        # an array-like mask that has no `ndim` attribute
+        ((4, 3), _MaskWithoutNdim(np.eye(4, 3, dtype=bool))),
+        ((4, 3), _MaskWithoutNdim(_EVEN_ROWS)),
+        ((2, 3, 4), _MaskWithoutNdim(_LEADING_MASK)),
+    ],
+)
+def test_bool_index_matches_numpy(store: StorePath, shape: tuple[int, ...], selection: Any) -> None:
+    """A Boolean array index selects, and writes, the same elements as in NumPy."""
+    a = np.arange(np.prod(shape), dtype="i4").reshape(shape)
+    z = zarr_array_from_numpy_array(store, a, chunk_shape=tuple(max(1, s // 2) for s in shape))
+    assert_array_equal(z[selection], a[selection])
+
+    z[selection] = -1
+    a[selection] = -1
+    assert_array_equal(z[...], a)
+
+    value = -np.arange(1, a[selection].size + 1, dtype="i4").reshape(a[selection].shape)
+    z[selection] = value
+    a[selection] = value
+    assert_array_equal(z[...], a)
+
+
+@pytest.mark.parametrize(
+    ("shape", "selection", "value_shape"),
+    [
+        ((4,), _EVEN_ROWS, (1,)),
+        ((4, 3), np.eye(4, 3, dtype=bool), (1,)),
+        ((0,), _EMPTY_MASK, (1,)),
+        ((0, 3), np.zeros((0, 3), dtype=bool), (1,)),
+        ((4, 3), _EVEN_ROWS, (3,)),
+        ((4, 3), _EVEN_ROWS, (2, 1)),
+        ((4, 3), _EVEN_ROWS, (1, 3)),
+        ((2, 3, 4), _LEADING_MASK, (4,)),
+        ((2, 3, 4), _LEADING_MASK, (4, 1)),
+        ((4, 3), _EMPTY_MASK, (3,)),
+        ((4, 3), _EMPTY_MASK, (1, 3)),
+        ((4,), _EMPTY_MASK, (1,)),
+        ((4, 3), (_EMPTY_MASK, slice(None)), (3,)),
+        ((4, 3), (slice(None), _EMPTY_MASK), (4, 1)),
+    ],
+)
+def test_bool_index_write_broadcasts_value_like_numpy(
+    store: StorePath,
+    shape: tuple[int, ...],
+    selection: Any,
+    value_shape: tuple[int, ...],
+) -> None:
+    """A value written through a Boolean array index is broadcast to the selection, as in NumPy."""
+    a = np.zeros(shape, dtype="i4")
+    z = zarr_array_from_numpy_array(store, a, chunk_shape=tuple(max(1, s // 2) for s in shape))
+    value = np.arange(1, np.prod(value_shape) + 1, dtype="i4").reshape(value_shape)
+    z[selection] = value
+    a[selection] = value
+    assert_array_equal(z[...], a)
+
+    # a memoryview is an array of values, although `np.isscalar` says otherwise
+    z[selection] = memoryview(value + 100)
+    a[selection] = memoryview(value + 100)
+    assert_array_equal(z[...], a)
+
+    z[selection] = (value + 200).tolist()
+    a[selection] = (value + 200).tolist()
+    assert_array_equal(z[...], a)
+
+
+@pytest.mark.parametrize(
+    "selection",
+    [
+        _EVEN_ROWS,
+        np.eye(4, 3, dtype=bool),
+        np.arange(24).reshape(4, 3, 2) % 3 == 0,
+    ],
+    ids=["orthogonal", "coordinate", "full-shape"],
+)
+def test_bool_index_writes_field_like_numpy(
+    store: StorePath, selection: npt.NDArray[np.bool_]
+) -> None:
+    """A Boolean array index combined with a field name writes that field, as in NumPy."""
+    a = np.zeros((4, 3, 2), dtype=[("x", "i4"), ("y", "f8")])
+    z = zarr_array_from_numpy_array(store, a, chunk_shape=(2, 2, 1))
+    z[selection, "x"] = 7
+    a["x"][selection] = 7
+    assert_array_equal(z[...], a)
+
+    values = np.arange(a["x"][selection].size).reshape(a["x"][selection].shape).tolist()
+    z[selection, "x"] = values
+    a["x"][selection] = values
+    assert_array_equal(z[...], a)
+
+
+@pytest.mark.parametrize(
+    "selection",
+    [
+        _EVEN_ROWS,
+        np.eye(4, 3, dtype=bool),
+        np.arange(24).reshape(4, 3, 2) % 3 == 0,
+    ],
+    ids=["orthogonal", "coordinate", "full-shape"],
+)
+def test_bool_index_writes_record_list_like_numpy(
+    store: StorePath, selection: npt.NDArray[np.bool_]
+) -> None:
+    """A list written through a Boolean array index holds whole records of a structured array."""
+    a = np.zeros((4, 3, 2), dtype=[("x", "i4"), ("y", "f8")])
+    z = zarr_array_from_numpy_array(store, a, chunk_shape=(2, 2, 1))
+    records_array = np.zeros(a[selection].shape, dtype=a.dtype)
+    records_array["x"] = np.arange(1, records_array.size + 1).reshape(records_array.shape)
+    records_array["y"] = records_array["x"] / 2
+    records = records_array.tolist()
+    z[selection] = records
+    a[selection] = records
+    assert_array_equal(z[...], a)
+
+
+def test_bool_index_1d_mask_is_orthogonal() -> None:
+    """A 1-D mask over the first of several axes becomes an orthogonal selection."""
+    expanded, selected_shape = expand_bool_index(_EVEN_ROWS, (4, 3))
+    assert isinstance(expanded, tuple)
+    assert expanded[0] is _EVEN_ROWS
+    assert expanded[1:] == (slice(None),)
+    assert selected_shape == (2, 3)
+
+
+def test_bool_index_empty_1d_mask_uses_empty_slice() -> None:
+    """An empty 1-D mask rewrites to an empty slice without allocating trailing coordinates."""
+    expanded, selected_shape = expand_bool_index(_EMPTY_MASK, (4, 10**9))
+    assert expanded == (slice(0, 0), slice(None))
+    assert selected_shape == (0, 10**9)
+
+
+@pytest.mark.parametrize(
+    ("shape", "selection"),
+    [
+        ((4,), np.array([True, False, True])),
+        ((4, 3), np.array([True, False, True])),
+        ((2, 3, 4), np.ones((2, 2), dtype=bool)),
+        # an empty mask still has to match along every axis it does not leave empty
+        ((5, 2), np.zeros((2, 0), dtype=bool)),
+        ((2, 3, 4), np.zeros((7, 0), dtype=bool)),
+    ],
+)
+def test_bool_index_wrong_shape_raises(
+    store: StorePath, shape: tuple[int, ...], selection: npt.NDArray[np.bool_]
+) -> None:
+    """A Boolean array index must match the leading axes it covers."""
+    z = zarr_array_from_numpy_array(store, np.zeros(shape, dtype="i4"))
+    with pytest.raises(IndexError, match="Boolean index did not match"):
+        z[selection]
+    with pytest.raises(IndexError, match="Boolean index did not match"):
+        z[selection] = 1
+
+
+def test_bool_index_write_uncastable_memoryview_raises(store: StorePath) -> None:
+    """A memoryview is converted to the array's data type even when the selection is empty, as in NumPy."""
+    a = np.zeros((4, 3), dtype="i4")
+    z = zarr_array_from_numpy_array(store, a)
+    value = memoryview(np.array([b"ab", b"cd", b"ef"], dtype="S2"))
+    with pytest.raises(ValueError, match="invalid literal"):
+        a[_EMPTY_MASK] = value
+    with pytest.raises(ValueError, match="invalid literal"):
+        z[_EMPTY_MASK] = value
+
+
+@pytest.mark.parametrize(
+    ("shape", "selection", "value_shape"),
+    [
+        ((4, 3), np.ones(4, dtype=bool), (3, 4)),
+        ((4, 3), _EVEN_ROWS, (6,)),
+        ((4, 3), _EVEN_ROWS, (2, 2, 3)),
+        ((2, 3, 4), _LEADING_MASK, (2, 8)),
+        ((2, 3, 4), _LEADING_MASK, (16,)),
+        ((2, 3, 4), np.zeros((2, 3), dtype=bool), (0,)),
+        ((4, 3), _EMPTY_MASK, (0, 7)),
+        ((4, 3), _EMPTY_MASK, (0,)),
+        ((4, 3), (_EMPTY_MASK, slice(None)), (0, 7)),
+        ((4, 3), (slice(None), _EMPTY_MASK), (2,)),
+        # an empty mask on a zero-length axis, beside an integer
+        ((0, 3), (_EMPTY_MASK, 0), (7,)),
+        ((4, 0), (0, _EMPTY_MASK), (7,)),
+    ],
+)
+def test_bool_index_write_wrong_value_shape_raises(
+    store: StorePath,
+    shape: tuple[int, ...],
+    selection: Any,
+    value_shape: tuple[int, ...],
+) -> None:
+    """A value that NumPy would not broadcast to the selection is rejected, and nothing is written."""
+    a = np.zeros(shape, dtype="i4")
+    z = zarr_array_from_numpy_array(store, a, chunk_shape=tuple(max(1, s // 2) for s in shape))
+    value = np.ones(value_shape, dtype="i4")
+    for wrong_value in (value, memoryview(value)):
+        with pytest.raises(ValueError, match="could not be broadcast"):
+            a[selection] = wrong_value
+        with pytest.raises(ValueError, match="could not be broadcast"):
+            z[selection] = wrong_value
+        assert_array_equal(z[...], a)
+
+
+@pytest.mark.parametrize(
+    ("shape", "selection", "value_shape"),
+    [
+        ((4,), _EVEN_ROWS, (5,)),
+        ((4,), _EVEN_ROWS, (2, 1)),
+        ((4, 3), np.eye(4, 3, dtype=bool), (5,)),
+        ((4, 3), np.eye(4, 3, dtype=bool), (2, 3)),
+        ((4, 3), np.zeros((4, 3), dtype=bool), (5,)),
+        ((0,), _EMPTY_MASK, (5,)),
+        ((0, 3), np.zeros((0, 3), dtype=bool), (5,)),
+    ],
+)
+def test_bool_index_full_shape_write_wrong_value_shape_raises(
+    store: StorePath,
+    shape: tuple[int, ...],
+    selection: npt.NDArray[np.bool_],
+    value_shape: tuple[int, ...],
+) -> None:
+    """A full-shape mask rejects values that do not broadcast to its selected count."""
+    a = np.zeros(shape, dtype="i4")
+    z = zarr_array_from_numpy_array(store, a, chunk_shape=tuple(max(1, s // 2) for s in shape))
+    value = np.ones(value_shape, dtype="i4")
+    for wrong_value in (value, memoryview(value)):
+        with pytest.raises((ValueError, TypeError)):
+            a[selection] = wrong_value
+        with pytest.raises(ValueError, match="could not be broadcast"):
+            z[selection] = wrong_value
+        assert_array_equal(z[...], a)
+
+
+@pytest.mark.parametrize(
+    "mask", [_EVEN_ROWS, np.eye(4, 3, dtype=bool), np.ones((4, 3, 2), dtype=bool)]
+)
+def test_bool_index_reads_fields_in_dtype_order(
+    store: StorePath, mask: npt.NDArray[np.bool_]
+) -> None:
+    """Several fields read through a mask in the order of the dtype match NumPy."""
+    a = np.zeros((4, 3, 2), dtype=[("x", "i4"), ("y", "f8")])
+    a["x"] = np.arange(24).reshape(a.shape)
+    a["y"] = a["x"] + 0.5
+    z = zarr_array_from_numpy_array(store, a, chunk_shape=(2, 2, 2))
+    assert_array_equal(z[mask, "x", "y"], a[["x", "y"]][mask])
+
+
+@pytest.mark.parametrize(
+    "mask", [_EVEN_ROWS, np.eye(4, 3, dtype=bool), np.ones((4, 3, 2), dtype=bool)]
+)
+def test_bool_index_reordered_fields_raises(store: StorePath, mask: npt.NDArray[np.bool_]) -> None:
+    """Fields in another order than in the dtype raise, because they would swap their data."""
+    a = np.zeros((4, 3, 2), dtype=[("x", "i4"), ("y", "f8")])
+    z = zarr_array_from_numpy_array(store, a, chunk_shape=(2, 2, 2))
+    with pytest.raises(IndexError, match="in the order of the data type"):
+        z[mask, "y", "x"]
+
+
+@pytest.mark.parametrize("fields", [(), ("x",), ("x", "y")])
+def test_bool_index_empty_mask_beside_slices_keeps_fields(
+    fields: tuple[str, ...],
+) -> None:
+    """Field names survive the rewrite of an empty Boolean array beside slices into an empty slice."""
+    selection = (_EMPTY_MASK, slice(1, None), *fields)
+    expanded, selected_shape = expand_bool_index(selection, (4, 3))
+    assert expanded == (slice(0, 0), slice(1, None), *fields)
+    assert selected_shape == (0, 2)
+
+
+@pytest.mark.parametrize(
+    ("shape", "selection"),
+    [
+        ((4, 3), (_EMPTY_MASK, 1)),
+        ((2, 3, 4), (0, slice(None), _EMPTY_MASK)),
+        ((2, 4), (np.array([True, True]), _EMPTY_MASK)),
+        ((1, 2), (_EMPTY_MASK, np.array([False, False]))),
+        ((4, 3), (_EMPTY_MASK, _EMPTY_MASK)),
+        ((4, 3), (_EMPTY_MASK, np.array([0, 2]))),
+        ((4, 3), (_EMPTY_MASK, [0, 2])),
+    ],
+)
+def test_bool_index_empty_mask_beside_non_slice_raises(
+    store: StorePath, shape: tuple[int, ...], selection: tuple[Any, ...]
+) -> None:
+    """An empty Boolean array that does not match its dimension is only read as selecting nothing beside slices."""
+    z = zarr_array_from_numpy_array(store, np.zeros(shape, dtype="i4"))
+    with pytest.raises(IndexError, match="Boolean array has the wrong length for dimension"):
+        z[selection]
+    with pytest.raises(IndexError, match="Boolean array has the wrong length for dimension"):
+        z[selection] = 1
+
+
+@pytest.mark.parametrize(
+    ("shape", "selection"),
+    [
+        ((0, 0), (_EMPTY_MASK, _EMPTY_MASK)),
+        ((0, 3), (_EMPTY_MASK, np.array([0, 2]))),
+        ((0, 3), (_EMPTY_MASK, [0, 2])),
+        ((0, 3), (_EMPTY_MASK, np.array([True, False, True]))),
+        # NumPy puts the masked axis first here, and orthogonal selection puts it last
+        ((2, 3, 0), (0, slice(None), _EMPTY_MASK)),
+    ],
+)
+def test_bool_index_empty_mask_on_zero_length_dim_unlike_numpy_raises(
+    store: StorePath, shape: tuple[int, ...], selection: tuple[Any, ...]
+) -> None:
+    """Selections that NumPy reads differently raise from `z[...]` but work through `oindex`."""
+    z = zarr_array_from_numpy_array(
+        store, np.zeros(shape, dtype="i4"), chunk_shape=tuple(max(1, s // 2) for s in shape)
+    )
+    with pytest.raises(IndexError, match="Use `array.oindex`"):
+        z[selection]
+    with pytest.raises(IndexError, match="Use `array.oindex`"):
+        z[selection] = 1
+    assert z.oindex[selection].size == 0
+
+
+@pytest.mark.parametrize(
+    ("shape", "selection", "expected_shape"),
+    [
+        ((0, 3), (_EMPTY_MASK, slice(None)), (0, 3)),
+        ((0, 3), (_EMPTY_MASK, 0), (0,)),
+        ((4, 0), (slice(None), _EMPTY_MASK), (4, 0)),
+        ((0, 0), (_EMPTY_MASK, _EMPTY_MASK), (0, 0)),
+    ],
+)
+def test_oindex_empty_bool_array_on_zero_length_dim(
+    store: StorePath,
+    shape: tuple[int, ...],
+    selection: tuple[Any, ...],
+    expected_shape: tuple[int, ...],
+) -> None:
+    """Orthogonal Boolean indexing handles a zero-length dimension without crashing."""
+    z = zarr_array_from_numpy_array(
+        store, np.zeros(shape, dtype="i4"), chunk_shape=tuple(max(1, s // 2) for s in shape)
+    )
+    assert z.oindex[selection].shape == expected_shape
+    z.oindex[selection] = 1
+    assert z[...].shape == shape
+
+
+@pytest.mark.parametrize(
+    "selection",
+    [
+        (np.ones((2, 3), dtype=bool), slice(None)),
+        (np.ones((2, 3), dtype=bool), 1),
+        (Ellipsis, np.ones((3, 4), dtype=bool)),
+        (slice(None), np.ones((3, 4), dtype=bool)),
+        (slice(None), np.zeros((0, 4), dtype=bool)),
+    ],
+)
+def test_bool_index_nd_in_tuple_raises(store: StorePath, selection: tuple[Any, ...]) -> None:
+    """A Boolean array with more than one dimension is only supported as the whole index."""
+    z = zarr_array_from_numpy_array(store, np.zeros((2, 3, 4), dtype="i4"))
+    with pytest.raises(IndexError, match="only supported as the whole index"):
+        z[selection]
+    with pytest.raises(IndexError, match="only supported as the whole index"):
+        z[selection] = 1
 
 
 def test_fancy_indexing_fallback_on_get_setitem(store: StorePath) -> None:
