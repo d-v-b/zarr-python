@@ -96,11 +96,8 @@ other, on a document that meets the conditions in
 
 - `safe_parse_array_metadata_v2` reads an array document with its attributes
   under `attributes`. Its declarations are the `dtype`, the `compressor`
-  and each entry of `filters`. In the reading, a `compressor` or
-  `filters` that the document writes as `null` is `None`. A `compressor`
-  is `UNSET` when the document does not have it, or when it is neither an
-  object nor `null`. A `filters` is `UNSET` when the document does not
-  have it, or when it is neither an array nor `null`.
+  and each entry of `filters`. In the model, a `compressor` or
+  `filters` that the document writes as `null` is `None`.
 - `safe_parse_group_metadata_v2` reads a group document. A group has no
   declarations, and no member that depends on another.
 - `safe_parse_node_metadata_v2` reads the files of a node, each as decoded

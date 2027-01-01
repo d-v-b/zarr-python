@@ -178,6 +178,8 @@ def test_every_problem_in_a_document_is_reported(
     doc: dict[str, object], context: ZarrV3Context, expected: set[tuple[Loc, str]]
 ) -> None:
     reading = resolve_array_document_v3(doc, context=context)
+    # The public function reports the same problems.
+    assert safe_parse_array_metadata_v3(doc, context=context).problems == reading.problems
     # A problem past the levels is located at the container that holds
     # too many levels, deep inside the member: it is compared by where it
     # starts.

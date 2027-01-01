@@ -5,7 +5,7 @@ from __future__ import annotations
 import dataclasses
 import pickle
 from collections.abc import Callable
-from typing import Any
+from typing import Any, get_type_hints
 
 import pytest
 
@@ -35,6 +35,8 @@ from zarr_metadata.model import (
     safe_parse_repaired_node_metadata_v3,
 )
 from zarr_metadata.problems import ValidationProblem
+from zarr_metadata.v2.definition import ZarrV2Context
+from zarr_metadata.v3.definition import ZarrV3Context
 
 ARRAY_V3: dict[str, Any] = {
     "zarr_format": 3,
@@ -109,6 +111,7 @@ REJECTED: list[tuple[Parser, Any, Locs]] = [
     ),
     (safe_parse_group_metadata_v3, NOT_A_DOCUMENT, []),
     (safe_parse_consolidated_metadata_v3, NOT_A_DOCUMENT, []),
+    (safe_parse_consolidated_metadata_v3, {**CONSOLIDATED_V3, "metadata": {"a": BAD_ARRAY_V3}}, []),
     (safe_parse_node_metadata_v3, NOT_A_DOCUMENT, []),
     (
         safe_parse_node_metadata_v3,
@@ -120,6 +123,11 @@ REJECTED: list[tuple[Parser, Any, Locs]] = [
     (safe_parse_array_metadata_v2, BAD_ARRAY_V2, [("dtype",), ("compressor",)]),
     (safe_parse_group_metadata_v2, NOT_A_DOCUMENT, []),
     (safe_parse_consolidated_metadata_v2, NOT_A_DOCUMENT, []),
+    (
+        safe_parse_consolidated_metadata_v2,
+        {**CONSOLIDATED_V2, "metadata": {".zgroup": GROUP_V2, "a/.zarray": BAD_ARRAY_V2}},
+        [],
+    ),
     (safe_parse_node_metadata_v2, {}, []),
     (safe_parse_node_metadata_v2, {".zarray": NOT_A_DOCUMENT}, []),
     (
@@ -159,7 +167,7 @@ def test_an_accepted_input_gives_a_success_with_the_model(
 def test_a_rejected_input_gives_a_failure_with_problems_and_declarations(
     case: tuple[Parser, Any, Locs],
 ) -> None:
-    """For an input it rejects, each `safe_parse_*` function returns a `SafeParseFailure`. Its `problems` is not empty, its `metadata` is None and its `success` is False. Its `declarations` holds each declaration that was resolved with its location, which for a node read from v2 files starts with the file's key. A pickled copy equals it."""
+    """For an input it rejects, each `safe_parse_*` function returns a `SafeParseFailure`. Its `problems` is not empty, its `metadata` is None and its `success` is False. Its `declarations` holds each declaration that was resolved with its location, which for a node read from v2 files starts with the file's key. A failure for consolidated metadata holds no declarations. A pickled copy equals it."""
     parse, value, locs = case
     result = parse(value)
     assert isinstance(result, SafeParseFailure)
@@ -168,6 +176,100 @@ def test_a_rejected_input_gives_a_failure_with_problems_and_declarations(
     assert result.success is False
     assert [loc for loc, _ in result.declarations] == locs
     assert pickle.loads(pickle.dumps(result)) == result
+
+
+ARRAY_V3_LOCS: Locs = [
+    ("data_type",),
+    ("chunk_grid",),
+    ("chunk_key_encoding",),
+    ("codecs", 0),
+    ("codecs", 1),
+]
+
+
+@pytest.mark.parametrize(
+    ("parse", "value", "locs"),
+    [
+        (safe_parse_array_metadata_v3, ARRAY_V3, ARRAY_V3_LOCS),
+        (safe_parse_node_metadata_v3, ARRAY_V3, ARRAY_V3_LOCS),
+        (safe_parse_group_metadata_v3, GROUP_V3, []),
+        (
+            safe_parse_consolidated_metadata_v3,
+            CONSOLIDATED_V3,
+            [("metadata", "a", *loc) for loc in ARRAY_V3_LOCS],
+        ),
+        (safe_parse_array_metadata_v2, ARRAY_V2, [("dtype",), ("compressor",)]),
+        (safe_parse_node_metadata_v2, {".zarray": ARRAY_V2}, [("dtype",), ("compressor",)]),
+        (
+            safe_parse_consolidated_metadata_v2,
+            CONSOLIDATED_V2,
+            [("metadata", "a/.zarray", "dtype"), ("metadata", "a/.zarray", "compressor")],
+        ),
+    ],
+    ids=[
+        "array_v3",
+        "node_v3",
+        "group_v3",
+        "consolidated_v3",
+        "array_v2",
+        "node_v2",
+        "consolidated_v2",
+    ],
+)
+def test_a_success_holds_the_declarations_of_its_model(
+    parse: Parser, value: object, locs: Locs
+) -> None:
+    """The `declarations` of a `SafeParseSuccess` is a tuple of the declarations its model yields, in the same order. A node read from v2 files locates them in the merged document."""
+    result = parse(value)
+    assert isinstance(result, SafeParseSuccess)
+    assert [loc for loc, _ in result.declarations] == locs
+    assert result.declarations == tuple(result.metadata.declarations())
+
+
+def test_a_group_result_holds_the_context_it_was_given() -> None:
+    """A group parses the same in every context, and its model holds the context the function was given."""
+    context_v3 = ZarrV3Context()
+    result_v3 = safe_parse_group_metadata_v3(GROUP_V3, context=context_v3)
+    assert result_v3.metadata is not None
+    assert result_v3.metadata.context is context_v3
+    context_v2 = ZarrV2Context()
+    result_v2 = safe_parse_group_metadata_v2(GROUP_V2, context=context_v2)
+    assert result_v2.metadata is not None
+    assert result_v2.metadata.context is context_v2
+
+
+def test_failures_with_different_declarations_are_not_equal() -> None:
+    """Two `SafeParseFailure`s are equal when their problems and their declarations are equal."""
+    result = safe_parse_array_metadata_v3(BAD_ARRAY_V3)
+    assert isinstance(result, SafeParseFailure)
+    assert result == SafeParseFailure(result.problems, result.declarations)
+    assert result != SafeParseFailure(result.problems)
+
+
+@pytest.mark.parametrize(
+    "annotated",
+    [
+        safe_parse_array_metadata_v3,
+        safe_parse_group_metadata_v3,
+        safe_parse_consolidated_metadata_v3,
+        safe_parse_node_metadata_v3,
+        safe_parse_openable_node_metadata_v3,
+        safe_parse_array_metadata_v2,
+        safe_parse_group_metadata_v2,
+        safe_parse_consolidated_metadata_v2,
+        safe_parse_node_metadata_v2,
+        safe_parse_repaired_node_metadata_v3,
+        safe_parse_repaired_node_metadata_v2,
+        safe_parse_repaired_consolidated_metadata_v2,
+        SafeParseSuccess,
+        SafeParseFailure,
+        RepairedSafeParseResult,
+    ],
+    ids=lambda annotated: annotated.__name__,
+)
+def test_annotations_resolve_at_run_time(annotated: Callable[..., object]) -> None:
+    """`typing.get_type_hints` resolves the annotations of each `safe_parse_*` function and of each result class."""
+    assert len(get_type_hints(annotated)) > 0
 
 
 def test_a_failure_holds_a_refused_declaration() -> None:
@@ -216,11 +318,19 @@ def test_error_a_result_does_not_take_its_fixed_fields(
         build(**arguments)
 
 
-def test_error_a_result_is_frozen() -> None:
-    """A field of a result cannot be assigned."""
-    result = safe_parse_group_metadata_v3(GROUP_V3)
+@pytest.mark.parametrize(
+    ("result", "field"),
+    [
+        (safe_parse_group_metadata_v3(GROUP_V3), "metadata"),
+        (safe_parse_group_metadata_v3(NOT_A_DOCUMENT), "problems"),
+        (safe_parse_repaired_node_metadata_v3(GROUP_V3), "repairs"),
+    ],
+    ids=["success", "failure", "repaired"],
+)
+def test_error_a_result_is_frozen(result: object, field: str) -> None:
+    """A field of a `SafeParseSuccess`, a `SafeParseFailure` or a `RepairedSafeParseResult` cannot be assigned."""
     with pytest.raises(dataclasses.FrozenInstanceError):
-        setattr(result, "metadata", None)  # noqa: B010
+        setattr(result, field, None)
 
 
 def test_a_v3_array_model_has_the_pipeline_of_its_codecs() -> None:

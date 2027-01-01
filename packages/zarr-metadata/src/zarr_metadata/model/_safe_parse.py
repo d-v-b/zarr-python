@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import dataclasses
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Generic, Literal, Protocol, TypeVar
+from typing import Any, Generic, Literal, Protocol, TypeVar
 
 from typing_extensions import TypeAliasType
 
@@ -34,14 +34,15 @@ from zarr_metadata.model._group_v3 import (
 from zarr_metadata.v2.definition import CORE_V2_CONTEXT
 from zarr_metadata.v3._core import CORE_AND_EXTENSIONS_CONTEXT
 
-if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping
-
-    from zarr_metadata._json import ValidationProblem
-    from zarr_metadata._typed_json import Loc
-    from zarr_metadata.definition._definition import ResolvedDeclaration
-    from zarr_metadata.v2._context import ZarrV2Context
-    from zarr_metadata.v3._context import ZarrV3Context
+# The names below are used only in annotations. They are imported at run time so
+# that `typing.get_type_hints` resolves the annotations of the public functions and
+# classes in this module.
+from collections.abc import Iterator, Mapping  # noqa: TC003  # isort: skip
+from zarr_metadata._json import ValidationProblem  # noqa: TC001  # isort: skip
+from zarr_metadata._typed_json import Loc  # noqa: TC001  # isort: skip
+from zarr_metadata.definition._definition import ResolvedDeclaration  # noqa: TC001  # isort: skip
+from zarr_metadata.v2._context import ZarrV2Context  # noqa: TC001  # isort: skip
+from zarr_metadata.v3._context import ZarrV3Context  # noqa: TC001  # isort: skip
 
 
 class _Model(Protocol):
@@ -94,7 +95,8 @@ class SafeParseFailure:
 
     A declaration is an `AcceptedDeclaration`, an `UnclaimedDeclaration` or a
     `RefusedDeclaration`. Each is followed by the declarations nested in it. Empty when
-    the input is not an object, or is neither an array nor a group.
+    the input is not an object, or is neither an array nor a group. Always empty for
+    consolidated metadata.
     """
     metadata: None = dataclasses.field(default=None, init=False, repr=False, compare=False)
     """None. The constructor does not take it."""
@@ -494,7 +496,7 @@ def safe_parse_consolidated_metadata_v2(
     -------
     SafeParseSuccess or SafeParseFailure
         A `SafeParseSuccess` with the model, or a `SafeParseFailure` with every problem
-        the read finds.
+        the read finds. The failure holds no declarations.
 
     Raises
     ------
