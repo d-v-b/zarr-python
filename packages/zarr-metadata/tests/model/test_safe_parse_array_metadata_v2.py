@@ -103,7 +103,7 @@ def test_a_reading_holds_each_declaration_as_the_context_read_it(
 def test_error_a_reading_reports_every_problem(
     value: object, problems: list[tuple[Loc, str]]
 ) -> None:
-    """Reading an invalid document reports every problem. A refused declaration is held as a `RefusedDeclaration`, and the reading has no model."""
+    """Reading an invalid document reports every problem. A refused declaration is held as a `RefusedDeclaration`, and the result is a `SafeParseFailure`."""
     reading = safe_parse_array_metadata_v2(value)
     assert [(p.loc, p.kind) for p in reading.problems] == problems
     assert reading.metadata is None

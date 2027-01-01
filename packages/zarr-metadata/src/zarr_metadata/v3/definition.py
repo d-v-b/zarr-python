@@ -81,8 +81,10 @@ the shape of an array:
   grid fits. It is a set per axis, because the chunks of a rectilinear grid differ in
   length.
 
-When an array document is read, the problems are reported, and the lengths are the
-chunk that the first codec receives. The lengths have an entry for each dimension of the shape, with None where they are unknown.
+When an array document is read, the problems are reported. For an accepted document,
+the lengths are the `lengths` of the chunk that the first codec receives, which is
+`model.pipeline[0].incoming`. The lengths have an entry for each dimension of the
+shape, with None where they are unknown.
 
 **Codec pipelines.** A codec is checked against its input, a `Chunk`. The first codec
 of an array receives the lengths of the grid's chunks along each dimension and the

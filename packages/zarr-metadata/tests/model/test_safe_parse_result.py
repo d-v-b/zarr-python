@@ -227,7 +227,7 @@ def test_a_success_holds_the_declarations_of_its_model(
 
 
 def test_a_group_result_holds_the_context_it_was_given() -> None:
-    """A group parses the same in every context, and its model holds the context the function was given."""
+    """The model of a group holds the context that the function was given, not the default context."""
     context_v3 = ZarrV3Context()
     result_v3 = safe_parse_group_metadata_v3(GROUP_V3, context=context_v3)
     assert result_v3.metadata is not None
@@ -319,16 +319,19 @@ def test_error_a_result_does_not_take_its_fixed_fields(
 
 
 @pytest.mark.parametrize(
-    ("result", "field"),
+    ("parse", "value", "field"),
     [
-        (safe_parse_group_metadata_v3(GROUP_V3), "metadata"),
-        (safe_parse_group_metadata_v3(NOT_A_DOCUMENT), "problems"),
-        (safe_parse_repaired_node_metadata_v3(GROUP_V3), "repairs"),
+        (safe_parse_group_metadata_v3, GROUP_V3, "metadata"),
+        (safe_parse_group_metadata_v3, NOT_A_DOCUMENT, "problems"),
+        (safe_parse_repaired_node_metadata_v3, GROUP_V3, "repairs"),
     ],
     ids=["success", "failure", "repaired"],
 )
-def test_error_a_result_is_frozen(result: object, field: str) -> None:
+def test_error_a_result_is_frozen(
+    parse: Callable[[object], object], value: object, field: str
+) -> None:
     """A field of a `SafeParseSuccess`, a `SafeParseFailure` or a `RepairedSafeParseResult` cannot be assigned."""
+    result = parse(value)
     with pytest.raises(dataclasses.FrozenInstanceError):
         setattr(result, field, None)
 
@@ -355,25 +358,21 @@ def test_a_model_has_no_reading_attribute(case: tuple[Parser, Any, type]) -> Non
 
 
 @pytest.mark.parametrize(
-    ("repaired", "strict"),
+    ("parse_repaired", "parse", "value"),
     [
-        (safe_parse_repaired_node_metadata_v3(ARRAY_V3), safe_parse_node_metadata_v3(ARRAY_V3)),
+        (safe_parse_repaired_node_metadata_v3, safe_parse_node_metadata_v3, ARRAY_V3),
+        (safe_parse_repaired_node_metadata_v3, safe_parse_node_metadata_v3, NOT_A_DOCUMENT),
+        (safe_parse_repaired_node_metadata_v2, safe_parse_node_metadata_v2, {".zarray": ARRAY_V2}),
+        (safe_parse_repaired_node_metadata_v2, safe_parse_node_metadata_v2, {}),
         (
-            safe_parse_repaired_node_metadata_v3(NOT_A_DOCUMENT),
-            safe_parse_node_metadata_v3(NOT_A_DOCUMENT),
+            safe_parse_repaired_consolidated_metadata_v2,
+            safe_parse_consolidated_metadata_v2,
+            CONSOLIDATED_V2,
         ),
         (
-            safe_parse_repaired_node_metadata_v2({".zarray": ARRAY_V2}),
-            safe_parse_node_metadata_v2({".zarray": ARRAY_V2}),
-        ),
-        (safe_parse_repaired_node_metadata_v2({}), safe_parse_node_metadata_v2({})),
-        (
-            safe_parse_repaired_consolidated_metadata_v2(CONSOLIDATED_V2),
-            safe_parse_consolidated_metadata_v2(CONSOLIDATED_V2),
-        ),
-        (
-            safe_parse_repaired_consolidated_metadata_v2(NOT_A_DOCUMENT),
-            safe_parse_consolidated_metadata_v2(NOT_A_DOCUMENT),
+            safe_parse_repaired_consolidated_metadata_v2,
+            safe_parse_consolidated_metadata_v2,
+            NOT_A_DOCUMENT,
         ),
     ],
     ids=[
@@ -386,12 +385,13 @@ def test_a_model_has_no_reading_attribute(case: tuple[Parser, Any, type]) -> Non
     ],
 )
 def test_a_repaired_result_holds_the_result_of_the_repaired_input(
-    repaired: RepairedSafeParseResult[Model], strict: SafeParseResult[Model]
+    parse_repaired: Callable[[Any], RepairedSafeParseResult[Model]], parse: Parser, value: object
 ) -> None:
     """Each `safe_parse_repaired_*` function returns a `RepairedSafeParseResult`. It holds the repairs and, as `safe_parse_result`, the `SafeParseSuccess` or `SafeParseFailure` of the repaired input. For an input that needs no repair, that is the result of the strict function. It has no `problems`, `metadata` or `reading` of its own, and a pickled copy equals it."""
+    repaired = parse_repaired(value)
     assert isinstance(repaired, RepairedSafeParseResult)
     assert repaired.repairs == ()
-    assert repaired.safe_parse_result == strict
+    assert repaired.safe_parse_result == parse(value)
     assert [field.name for field in dataclasses.fields(repaired)] == [
         "safe_parse_result",
         "repairs",

@@ -18,7 +18,8 @@ context of the other format raises `TypeError`.
 `SafeParseResult`: a `SafeParseSuccess` or a `SafeParseFailure`. A `SafeParseSuccess`
 holds the model in `metadata`. A `SafeParseFailure` holds every problem found in
 `problems` (a tuple of `ValidationProblem`, each with a machine-readable `kind`), and
-the declarations that were resolved in `declarations`. Its `metadata` is None, so
+the declarations that were resolved in `declarations` (none for consolidated
+metadata). Its `metadata` is None, so
 `result.metadata is not None` tells the two apart. A reader returns the problems that
 the model's constructor raises.
 

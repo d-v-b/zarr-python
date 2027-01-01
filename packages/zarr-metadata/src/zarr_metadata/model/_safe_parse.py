@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import dataclasses
 from dataclasses import dataclass
-from typing import Any, Generic, Literal, Protocol, TypeVar
+from typing import TYPE_CHECKING, Any, Generic, Literal, Protocol, TypeVar
 
 from typing_extensions import TypeAliasType
 
@@ -37,12 +37,15 @@ from zarr_metadata.v3._core import CORE_AND_EXTENSIONS_CONTEXT
 # The names below are used only in annotations. They are imported at run time so
 # that `typing.get_type_hints` resolves the annotations of the public functions and
 # classes in this module.
-from collections.abc import Iterator, Mapping  # noqa: TC003  # isort: skip
+from collections.abc import Mapping  # noqa: TC003  # isort: skip
 from zarr_metadata._json import ValidationProblem  # noqa: TC001  # isort: skip
 from zarr_metadata._typed_json import Loc  # noqa: TC001  # isort: skip
 from zarr_metadata.definition._definition import ResolvedDeclaration  # noqa: TC001  # isort: skip
 from zarr_metadata.v2._context import ZarrV2Context  # noqa: TC001  # isort: skip
 from zarr_metadata.v3._context import ZarrV3Context  # noqa: TC001  # isort: skip
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 
 class _Model(Protocol):
@@ -60,7 +63,7 @@ ModelT_co = TypeVar("ModelT_co", bound=_Model, covariant=True)
 
 @dataclass(frozen=True, slots=True)
 class SafeParseSuccess(Generic[ModelT_co]):
-    """What a `safe_parse_*` function returns for an input with no problems.
+    """The result of a `safe_parse_*` function for an input with no problems.
 
     An instance is frozen.
     """
@@ -83,7 +86,7 @@ class SafeParseSuccess(Generic[ModelT_co]):
 
 @dataclass(frozen=True, slots=True)
 class SafeParseFailure:
-    """What a `safe_parse_*` function returns for an input with a problem.
+    """The result of a `safe_parse_*` function for an input with a problem.
 
     An instance is frozen.
     """
@@ -113,7 +116,10 @@ class SafeParseFailure:
 SafeParseResult = TypeAliasType(
     "SafeParseResult", SafeParseSuccess[ModelT] | SafeParseFailure, type_params=(ModelT,)
 )
-"""What a `safe_parse_*` function returns: a `SafeParseSuccess` or a `SafeParseFailure`.
+"""A `SafeParseSuccess` or a `SafeParseFailure`.
+
+Each `safe_parse_*` function returns one. A `safe_parse_repaired_*` function returns
+it in a `RepairedSafeParseResult`.
 
 Both have `success`, `metadata`, `problems` and `declarations`. `result.metadata is not None`,
 `result.success is True` and `isinstance(result, SafeParseSuccess)` each narrow a result
