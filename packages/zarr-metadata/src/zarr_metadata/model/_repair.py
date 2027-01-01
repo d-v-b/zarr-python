@@ -26,7 +26,7 @@ import json
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Annotated, Any, Literal, TypeAlias, TypedDict, cast
+from typing import Annotated, Any, Generic, Literal, TypeAlias, TypedDict, cast
 
 from annotated_types import Ge
 
@@ -49,14 +49,20 @@ from zarr_metadata.definition._definition import (
     resolve,
 )
 from zarr_metadata.model._group_v2 import (
-    ZarrV2ConsolidatedMetadataSafeParseResult,
-    ZarrV2NodeMetadataSafeParseResult,
-    safe_parse_consolidated_metadata_v2,
-    safe_parse_node_metadata_v2,
+    ZarrV2ConsolidatedMetadata,
+    ZarrV2NodeMetadata,
+    resolve_consolidated_document_v2,
+    resolve_node_document_v2,
 )
 from zarr_metadata.model._group_v3 import (
-    ZarrV3NodeMetadataSafeParseResult,
-    safe_parse_node_metadata_v3,
+    ZarrV3NodeMetadata,
+    resolve_node_document_v3,
+)
+from zarr_metadata.model._safe_parse import (
+    ModelT_co,
+    SafeParseFailure,
+    SafeParseSuccess,
+    as_safe_parse_result,
 )
 from zarr_metadata.v2._context import ZarrV2Context
 from zarr_metadata.v2._definition import ZarrV2DataTypeDefinition
@@ -375,22 +381,22 @@ def _consolidated(
 
 
 @dataclass(frozen=True, slots=True)
-class ZarrV3RepairedNodeMetadataSafeParseResult:
-    """A v3 `zarr.json` document read after its known writer bugs were undone."""
+class RepairedSafeParseResult(Generic[ModelT_co]):
+    """What a `safe_parse_repaired_*` function returns.
 
-    reading: ZarrV3NodeMetadataSafeParseResult
-    """The reading of the repaired document, from `safe_parse_node_metadata_v3`.
-
-    Its problems are those of the repaired document. Its model is present when
-    there are no problems.
+    It holds the result of parsing the repaired input, and the repairs. An instance is
+    frozen.
     """
+
+    safe_parse_result: SafeParseSuccess[ModelT_co] | SafeParseFailure
+    """The result of parsing the repaired input."""
     repairs: tuple[Repair, ...]
-    """The changes that produced the document that was read."""
+    """The changes that produced the input that was parsed."""
 
 
 def safe_parse_repaired_node_metadata_v3(
     value: object, *, context: ZarrV3Context = CORE_AND_EXTENSIONS_CONTEXT
-) -> ZarrV3RepairedNodeMetadataSafeParseResult:
+) -> RepairedSafeParseResult[ZarrV3NodeMetadata]:
     """Read a Zarr v3 `zarr.json` document after undoing each known writer bug in it.
 
     `repair_node_metadata_v3` repairs `value`, and `safe_parse_node_metadata_v3` reads the
@@ -407,8 +413,8 @@ def safe_parse_repaired_node_metadata_v3(
 
     Returns
     -------
-    ZarrV3RepairedNodeMetadataSafeParseResult
-        The strict reading of the repaired document, and the repairs.
+    RepairedSafeParseResult
+        The result of parsing the repaired document, and the repairs.
 
     Raises
     ------
@@ -417,9 +423,8 @@ def safe_parse_repaired_node_metadata_v3(
     """
     require_context(context, ZarrV3Context)
     repaired, repairs = repair_node_metadata_v3(value, context=context)
-    return ZarrV3RepairedNodeMetadataSafeParseResult(
-        safe_parse_node_metadata_v3(repaired, context=context), repairs
-    )
+    result = resolve_node_document_v3(repaired, context=context)
+    return RepairedSafeParseResult(as_safe_parse_result(result), repairs)
 
 
 class ZarrV2ZGroupWithConsolidatedMetadataJSON(TypedDict):
@@ -741,23 +746,9 @@ def _written_by_name(before: object, after: object, loc: Loc, found: list[Repair
     return before
 
 
-@dataclass(frozen=True, slots=True)
-class ZarrV2RepairedNodeMetadataSafeParseResult:
-    """The files of a v2 node read after their known writer bugs were undone."""
-
-    reading: ZarrV2NodeMetadataSafeParseResult
-    """The reading of the repaired files, from `safe_parse_node_metadata_v2`.
-
-    Its problems are those of the repaired files. Its model is present when there
-    are no problems.
-    """
-    repairs: tuple[Repair, ...]
-    """The changes that produced the files that were read."""
-
-
 def safe_parse_repaired_node_metadata_v2(
     files: Mapping[str, object], *, context: ZarrV2Context = CORE_V2_CONTEXT
-) -> ZarrV2RepairedNodeMetadataSafeParseResult:
+) -> RepairedSafeParseResult[ZarrV2NodeMetadata]:
     """Read the files of a Zarr v2 node after undoing each known writer bug in them.
 
     `repair_node_metadata_v2` repairs `files`, and `safe_parse_node_metadata_v2` reads the
@@ -773,8 +764,8 @@ def safe_parse_repaired_node_metadata_v2(
 
     Returns
     -------
-    ZarrV2RepairedNodeMetadataSafeParseResult
-        The strict reading of the repaired files, and the repairs.
+    RepairedSafeParseResult
+        The result of parsing the repaired files, and the repairs.
 
     Raises
     ------
@@ -783,28 +774,13 @@ def safe_parse_repaired_node_metadata_v2(
     """
     require_context(context, ZarrV2Context)
     repaired, repairs = repair_node_metadata_v2(files, context=context)
-    return ZarrV2RepairedNodeMetadataSafeParseResult(
-        safe_parse_node_metadata_v2(repaired, context=context), repairs
-    )
-
-
-@dataclass(frozen=True, slots=True)
-class ZarrV2RepairedConsolidatedMetadataSafeParseResult:
-    """A v2 `.zmetadata` document read after its known writer bugs were undone."""
-
-    reading: ZarrV2ConsolidatedMetadataSafeParseResult
-    """The reading of the repaired document, from `safe_parse_consolidated_metadata_v2`.
-
-    Its problems are those of the repaired document. Its model is present when
-    there are no problems.
-    """
-    repairs: tuple[Repair, ...]
-    """The changes that produced the document that was read."""
+    result = resolve_node_document_v2(repaired, context=context)
+    return RepairedSafeParseResult(as_safe_parse_result(result), repairs)
 
 
 def safe_parse_repaired_consolidated_metadata_v2(
     value: object, *, context: ZarrV2Context = CORE_V2_CONTEXT
-) -> ZarrV2RepairedConsolidatedMetadataSafeParseResult:
+) -> RepairedSafeParseResult[ZarrV2ConsolidatedMetadata]:
     """Read a Zarr v2 `.zmetadata` document after undoing each known writer bug in it.
 
     `repair_consolidated_metadata_v2` repairs `value`, and
@@ -824,8 +800,8 @@ def safe_parse_repaired_consolidated_metadata_v2(
 
     Returns
     -------
-    ZarrV2RepairedConsolidatedMetadataSafeParseResult
-        The strict reading of the repaired document, and the repairs.
+    RepairedSafeParseResult
+        The result of parsing the repaired document, and the repairs.
 
     Raises
     ------
@@ -834,21 +810,18 @@ def safe_parse_repaired_consolidated_metadata_v2(
     """
     require_context(context, ZarrV2Context)
     repaired, repairs = repair_consolidated_metadata_v2(value, context=context)
-    return ZarrV2RepairedConsolidatedMetadataSafeParseResult(
-        safe_parse_consolidated_metadata_v2(repaired, context=context), repairs
-    )
+    result = resolve_consolidated_document_v2(repaired, context=context)
+    return RepairedSafeParseResult(as_safe_parse_result(result), repairs)
 
 
 __all__ = [
     "Repair",
     "RepairKind",
+    "RepairedSafeParseResult",
     "ZarrV2NonFiniteFillValueArrayMetadataJSON",
-    "ZarrV2RepairedConsolidatedMetadataSafeParseResult",
-    "ZarrV2RepairedNodeMetadataSafeParseResult",
     "ZarrV2ZGroupWithConsolidatedMetadataJSON",
     "ZarrV3NonFiniteFillValueArrayMetadataJSON",
     "ZarrV3NullConsolidatedGroupMetadataJSON",
-    "ZarrV3RepairedNodeMetadataSafeParseResult",
     "ZarrV3ZeroChunkArrayMetadataJSON",
     "ZarrV3ZeroChunkRegularGridConfigurationJSON",
     "ZarrV3ZeroChunkRegularGridJSON",

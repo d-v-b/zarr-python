@@ -39,12 +39,12 @@ from zarr_metadata.definition import (
 from zarr_metadata.definition._definition import declarations_of
 from zarr_metadata.model import (
     UNSET,
+    SafeParseFailure,
+    SafeParseResult,
     ZarrV2ArrayMetadata,
-    ZarrV2ArrayMetadataSafeParseResult,
     ZarrV2ArrayMetadataUpdate,
     ZarrV2GroupMetadata,
     ZarrV3ArrayMetadata,
-    ZarrV3ArrayMetadataSafeParseResult,
     ZarrV3ArrayMetadataUpdate,
     ZarrV3ConsolidatedMetadata,
     ZarrV3GroupMetadata,
@@ -1888,7 +1888,7 @@ ALL_DOC_CASES = [
 @pytest.mark.parametrize(("read", "model", "case"), ALL_DOC_CASES)
 def test_array_metadata_reader_and_model_agree(
     read: Callable[
-        [object], ZarrV2ArrayMetadataSafeParseResult | ZarrV3ArrayMetadataSafeParseResult
+        [object], SafeParseResult[ZarrV2ArrayMetadata] | SafeParseResult[ZarrV3ArrayMetadata]
     ],
     model: type[ZarrV2ArrayMetadata | ZarrV3ArrayMetadata],
     case: Expect[Callable[[], object], frozenset[tuple[str | int, ...]]],
@@ -2094,7 +2094,7 @@ def test_v2_dtype_must_be_string_or_records() -> None:
 )
 def test_error_bytes_are_not_an_array(
     read: Callable[
-        [object], ZarrV2ArrayMetadataSafeParseResult | ZarrV3ArrayMetadataSafeParseResult
+        [object], SafeParseResult[ZarrV2ArrayMetadata] | SafeParseResult[ZarrV3ArrayMetadata]
     ],
     document: dict[str, object],
     loc: tuple[str | int, ...],
@@ -2168,7 +2168,9 @@ def test_v3_dimension_names_must_name_each_dimension() -> None:
         **ZarrV3ArrayMetadata.create_default(shape=(2, 3)).to_json(),
         "dimension_names": ("x",),
     }
-    (problem,) = safe_parse_array_metadata_v3(doc).problems
+    failure = safe_parse_array_metadata_v3(doc)
+    assert isinstance(failure, SafeParseFailure)
+    (problem,) = failure.problems
     assert (problem.loc, problem.kind) == (("dimension_names",), "invalid_value")
     assert problem.message == "expected one name per dimension of shape"
 
@@ -2224,7 +2226,7 @@ def test_v3_zarr_format_literal_enforced() -> None:
 def test_array_zarr_format_rejects_float(
     document: object,
     read: Callable[
-        [object], ZarrV2ArrayMetadataSafeParseResult | ZarrV3ArrayMetadataSafeParseResult
+        [object], SafeParseResult[ZarrV2ArrayMetadata] | SafeParseResult[ZarrV3ArrayMetadata]
     ],
 ) -> None:
     """Integer-valued floats do not satisfy integer format literals. The float is the wrong type, as `4.0` is in `shape` and `1.0` in a codec's integer literal."""
@@ -2429,7 +2431,8 @@ def test_a_codec_that_is_not_json_is_placed_by_the_definition_that_claims_its_na
     assert [(p.loc, p.kind) for p in reading.problems] == [
         (("codecs", 0, "configuration", "level"), "invalid_type"),
     ]
-    codec = reading.pipeline[0].codec
+    assert isinstance(reading, SafeParseFailure)
+    codec = dict(reading.declarations)["codecs", 0]
     assert isinstance(codec, RefusedDeclaration)
     assert codec.definition is not None
     assert codec.definition.kind == "bytes_bytes"
@@ -2993,7 +2996,7 @@ def test_dimension_names_absent_and_all_null_are_distinct() -> None:
 )
 def test_error_a_member_outside_the_values_it_takes(
     read: Callable[
-        [object], ZarrV2ArrayMetadataSafeParseResult | ZarrV3ArrayMetadataSafeParseResult
+        [object], SafeParseResult[ZarrV2ArrayMetadata] | SafeParseResult[ZarrV3ArrayMetadata]
     ],
     document: type[ZarrV3ArrayMetadata | ZarrV2ArrayMetadata],
     member: str,
@@ -3014,7 +3017,9 @@ def test_error_a_document_nested_deeper_than_a_reader_walks_is_a_problem() -> No
     for _ in range(2_000):
         deep = {"a": deep}
     document = {**ZarrV3ArrayMetadata.create_default().to_json(), "attributes": deep}
-    problems = safe_parse_array_metadata_v3(document).problems
+    failure = safe_parse_array_metadata_v3(document)
+    assert isinstance(failure, SafeParseFailure)
+    problems = failure.problems
     assert [(len(p.loc), p.kind) for p in problems] == [(JSON_DEPTH, "invalid_value")]
     assert problems[0].loc[:2] == ("attributes", "a")
     assert not is_json(document)
@@ -3062,7 +3067,9 @@ def test_a_problem_shows_an_integer_too_long_to_write_by_its_size(
     for document, read in zip(
         documents, (safe_parse_array_metadata_v2, safe_parse_array_metadata_v3), strict=True
     ):
-        (problem,) = read(document).problems
+        failure = read(document)
+        assert isinstance(failure, SafeParseFailure)
+        (problem,) = failure.problems
         assert (problem.loc, problem.message) == (
             ("zarr_format",),
             (
@@ -3077,7 +3084,9 @@ def test_a_problem_shows_an_integer_too_long_to_write_by_its_size(
     # No TypedDict types the `zarr_consolidated_format` of a v2 listing. The reader
     # compares it with its one value, and the message shows the integer by its size.
     listing = {"zarr_consolidated_format": 10**5000, "metadata": {}}
-    (problem,) = safe_parse_consolidated_metadata_v2(listing).problems
+    failure = safe_parse_consolidated_metadata_v2(listing)
+    assert isinstance(failure, SafeParseFailure)
+    (problem,) = failure.problems
     assert (problem.loc, problem.message) == (
         ("zarr_consolidated_format",),
         f"expected 1, got an integer of {(10**5000).bit_length()} bits",
@@ -3086,7 +3095,9 @@ def test_a_problem_shows_an_integer_too_long_to_write_by_its_size(
     # message says the interpreter will not write the value.
     for held in ([10**5000], [10**5000, object()]):
         document = {**ZarrV2ArrayMetadata.create_default().to_json(), "zarr_format": held}
-        (problem,) = safe_parse_array_metadata_v2(document).problems
+        failure = safe_parse_array_metadata_v2(document)
+        assert isinstance(failure, SafeParseFailure)
+        (problem,) = failure.problems
         assert (
             problem.message == "expected 2, got a value of type list the interpreter will not write"
         )
@@ -3097,7 +3108,9 @@ def test_a_problem_shows_an_integer_too_long_to_write_by_its_size(
     # The same applies to a value that `refine_json` reports as not JSON at
     # all: a set holding such an integer.
     document = {**ZarrV3ArrayMetadata.create_default().to_json(), "attributes": {"a": {10**5000}}}
-    (problem,) = safe_parse_array_metadata_v3(document).problems
+    failure = safe_parse_array_metadata_v3(document)
+    assert isinstance(failure, SafeParseFailure)
+    (problem,) = failure.problems
     assert (problem.loc, problem.message) == (
         ("attributes", "a"),
         "not a JSON-serializable value: a value of type set the interpreter will not write",

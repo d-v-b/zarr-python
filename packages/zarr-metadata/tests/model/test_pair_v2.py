@@ -7,7 +7,7 @@ import dataclasses
 import json
 import pickle
 from collections.abc import Mapping
-from typing import Any, cast, get_args
+from typing import Any, cast, get_args, get_origin
 
 import pytest
 
@@ -58,7 +58,7 @@ def _document(changes: dict[str, Any]) -> dict[str, Any]:
 
 
 def test_a_model_is_its_document_read_in_its_context() -> None:
-    """The constructor reads the document in the given context (`CORE_V2_CONTEXT` by default). `to_json` returns the refined document (arrays as tuples), which shares nothing with the model. A missing `dimension_separator` stays missing. `context` is the `Context` the document was read in, and the reading holds the model."""
+    """The constructor reads the document in the given context (`CORE_V2_CONTEXT` by default). `to_json` returns the refined document (arrays as tuples), which shares nothing with the model. A missing `dimension_separator` stays missing. `context` is the `Context` the document was read in."""
     model = ZarrV2ArrayMetadata(ARRAY)
     assert model.context is CORE_V2_CONTEXT
     document = model.to_json()
@@ -66,7 +66,6 @@ def test_a_model_is_its_document_read_in_its_context() -> None:
     assert document.get("attributes") == {"a": (1, 2)}
     without = {k: v for k, v in ARRAY.items() if k != "dimension_separator"}
     assert "dimension_separator" not in ZarrV2ArrayMetadata(without).to_json()
-    assert model.reading.metadata is model
     assert safe_parse_array_metadata_v2(ARRAY).metadata == model
     assert ZarrV2ArrayMetadata(ARRAY, SMALL).context is SMALL
 
@@ -204,7 +203,8 @@ def test_a_model_round_trips_through_its_document_pickle_and_copy(
     assert loaded == model
     assert loaded.context == model.context
     assert copy.deepcopy(model) == model
-    assert pickle.loads(pickle.dumps(model.reading)).metadata == model
+    result = safe_parse_array_metadata_v2(model.to_json(), context=model.context)
+    assert pickle.loads(pickle.dumps(result)).metadata == model
 
 
 @pytest.mark.parametrize(
@@ -549,20 +549,13 @@ def test_each_node_alias_holds_its_union_at_run_time() -> None:
         model.ZarrV2ArrayMetadata,
         model.ZarrV2GroupMetadata,
     )
-    assert get_args(model.ZarrV2NodeMetadataSafeParseResult.__value__) == (
-        model.ZarrV2ArrayMetadataSafeParseResult,
-        model.ZarrV2GroupMetadataSafeParseResult,
-        model.ZarrV2UnknownNodeMetadataSafeParseResult,
-    )
     assert get_args(model.ZarrV3NodeMetadata.__value__) == (
         model.ZarrV3ArrayMetadata,
         model.ZarrV3GroupMetadata,
     )
-    assert get_args(model.ZarrV3NodeMetadataSafeParseResult.__value__) == (
-        model.ZarrV3ArrayMetadataSafeParseResult,
-        model.ZarrV3GroupMetadataSafeParseResult,
-        model.ZarrV3UnknownNodeMetadataSafeParseResult,
-    )
+    success, failure = get_args(model.SafeParseResult.__value__)
+    assert get_origin(success) is model.SafeParseSuccess
+    assert failure is model.SafeParseFailure
 
 
 def test_error_a_misnamed_node_file_key_hides_no_other_problem() -> None:

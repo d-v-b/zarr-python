@@ -86,7 +86,7 @@ Now read the same document in the new context. `safe_parse_array_metadata_v3` re
 
 ```python test="true" session="context"
 reading = safe_parse_array_metadata_v3(document, context=new_context)
-for loc, declaration in reading.declarations():
+for loc, declaration in reading.declarations:
     if loc[0] == "codecs":
         print(loc, type(declaration).__name__)
 # ('codecs', 0) AcceptedDeclaration

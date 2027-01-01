@@ -194,7 +194,8 @@ def claims_of(
     ----------
     declarations : iterable of (Loc, ResolvedDeclaration)
         Each declaration, paired with its location. They must come from one reading:
-        the output of `declarations_of` or of a reading's `declarations()`. A
+        the output of `declarations_of`, the `declarations` of one `safe_parse_*`
+        result, or one model's `declarations()`. A
         declaration with no claim key is skipped.
 
     Returns

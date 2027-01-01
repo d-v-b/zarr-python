@@ -94,7 +94,7 @@ def test_a_model_is_accepted_as_a_consolidated_entry_when_it_refines_into_the_co
     assert (node == child) is not gained
     if not gained and isinstance(child, ZarrV3ArrayMetadata):
         assert isinstance(node, ZarrV3ArrayMetadata)
-        assert node.reading.pipeline is child.reading.pipeline
+        assert node.pipeline is child.pipeline
     written = {path: _documents(entry) for path, entry in beside.items()}
     assert held == _consolidated(context, a=child.to_json(), **written)
     group = ZarrV3GroupMetadata.create_default(context=context, consolidated_metadata=held)

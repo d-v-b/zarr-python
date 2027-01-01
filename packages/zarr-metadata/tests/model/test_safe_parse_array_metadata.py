@@ -25,10 +25,11 @@ from zarr_metadata.definition import (
 from zarr_metadata.definition._definition import declarations_of
 from zarr_metadata.model import (
     UNSET,
+    SafeParseFailure,
     ZarrV3ArrayMetadata,
-    ZarrV3ArrayMetadataSafeParseResult,
     safe_parse_array_metadata_v3,
 )
+from zarr_metadata.model._array_v3 import resolve_array_document_v3
 from zarr_metadata.problems import ValidationProblem
 from zarr_metadata.v3.definition import (
     CORE_AND_EXTENSIONS_CONTEXT,
@@ -240,7 +241,7 @@ def test_a_document_reads_as_each_declaration_where_it_sits_and_its_codecs_as_a_
     declarations: list[tuple[Loc, type[Definition[Any]], type]],
     handed: list[Lengths | None],
 ) -> None:
-    reading = safe_parse_array_metadata_v3(document, context=context)
+    reading = resolve_array_document_v3(document, context=context)
     # A model exists only for a document with no problem.
     assert (reading.metadata is None) is (reading.problems != ())
     assert [
@@ -272,7 +273,7 @@ def _array_declarations(
     document: object,
 ) -> Iterator[tuple[Loc, ResolvedDeclaration[Any], tuple[ValidationProblem, ...]]]:
     reading = safe_parse_array_metadata_v3(document)
-    return with_problems(reading.declarations(), reading.problems)
+    return with_problems(reading.declarations, reading.problems)
 
 
 def _codec_declarations(
@@ -337,7 +338,7 @@ def test_each_declaration_comes_with_the_problems_located_in_it(
 def test_a_document_with_no_problem_reads_as_its_model_holding_the_declarations_read() -> None:
     # The model holds the declarations the read produced, not a second reading of them.
     document = _document(codecs=[{"name": "transpose", "configuration": {"order": [0]}}, LITTLE])
-    reading = safe_parse_array_metadata_v3(document)
+    reading = resolve_array_document_v3(document)
     model = reading.metadata
     assert reading.problems == ()
     assert model is not None
@@ -353,8 +354,8 @@ def test_a_document_with_no_problem_reads_as_its_model_holding_the_declarations_
 def test_error_a_value_that_is_not_a_mapping_reads_as_nothing() -> None:
     reading = safe_parse_array_metadata_v3(["not", "a", "document"])
     not_an_object = ValidationProblem((), "expected an object", "invalid_type")
-    assert reading == ZarrV3ArrayMetadataSafeParseResult(problems=(not_an_object,))
-    assert list(reading.declarations()) == []
+    assert reading == SafeParseFailure(problems=(not_an_object,))
+    assert reading.declarations == ()
 
 
 @pytest.mark.parametrize(
@@ -366,7 +367,7 @@ def test_error_a_list_of_declarations_that_is_not_a_list_reads_as_empty(
 ) -> None:
     document = _document()
     document[member] = "bytes"
-    reading = safe_parse_array_metadata_v3(document)
+    reading = resolve_array_document_v3(document)
     assert getattr(reading, attribute) == ()
     assert [(p.loc, p.kind) for p in reading.problems] == [((member,), "invalid_type")]
 
@@ -375,7 +376,7 @@ def test_error_a_list_of_declarations_that_is_not_a_list_reads_as_empty(
 def test_error_a_document_without_a_declaration_reads_it_as_unset(member: str) -> None:
     document = _document()
     del document[member]
-    reading = safe_parse_array_metadata_v3(document)
+    reading = resolve_array_document_v3(document)
     assert getattr(reading, member) is UNSET
     assert (member,) not in [loc for loc, _ in reading.declarations()]
     missing = ValidationProblem((member,), f"missing required key {member!r}", "missing_key")
@@ -385,5 +386,5 @@ def test_error_a_document_without_a_declaration_reads_it_as_unset(member: str) -
 def test_error_a_document_without_a_shape_hands_its_codecs_no_chunk() -> None:
     document = _document()
     del document["shape"]
-    reading = safe_parse_array_metadata_v3(document)
+    reading = resolve_array_document_v3(document)
     assert [stage.incoming for stage in reading.pipeline] == [None]

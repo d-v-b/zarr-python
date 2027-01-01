@@ -14,22 +14,24 @@ model. This page is about using it.
 ## Readers and readings
 
 Every document type has a reader in `zarr_metadata.model`. A reader does
-one read and returns a **reading**. A reading holds everything the read
-found, as values. Nothing is raised.
+one read and returns a **reading**: a `SafeParseSuccess` when the document
+has no problems, and a `SafeParseFailure` when it has one. Nothing is
+raised for a problem.
 
-`safe_parse_array_metadata_v3` returns:
+Both hold these, for `safe_parse_array_metadata_v3`:
 
-- Each declaration as the context read it, with its location and the kind
-  it was read as. The declaration is one of:
+- `declarations`: each declaration as the context read it, with its
+  location and the kind it was read as. The declaration is one of:
     - an `AcceptedDeclaration`, when a definition claims its name,
     - an `UnclaimedDeclaration`, when no definition does,
     - a `RefusedDeclaration`, when a definition claims it but finds problems.
-- Each codec, with the chunk it receives once the members are compared.
-- Every problem the read found. The members are compared with each other
+- `problems`: every problem the read found, empty in a `SafeParseSuccess`. The members are compared with each other
   only on a document that meets the conditions in
   [Checks across the document](validation-rules.md#checks-across-the-document).
   So fixing a problem can show another.
-- The model, when there are no problems.
+- `metadata`: the model in a `SafeParseSuccess`, None in a
+  `SafeParseFailure`. The model's `pipeline` pairs each codec with the
+  chunk it receives.
 
 The model's `from_json` returns that model, or raises
 `MetadataValidationError` with the same problems.
@@ -60,14 +62,14 @@ with open("zarr.json", "rb") as f:
 reading = safe_parse_array_metadata_v3(raw)
 beyond_core = [
     loc
-    for loc, declaration in reading.declarations()
+    for loc, declaration in reading.declarations
     if declaration.name is not None and CORE_CONTEXT.claimant(declaration.read_as, declaration.name) is None
 ]
 simplest = {
     loc: canonical_of(declaration, problems)
-    for loc, declaration, problems in with_problems(reading.declarations(), reading.problems)
+    for loc, declaration, problems in with_problems(reading.declarations, reading.problems)
 }
-metadata = reading.metadata  # None when reading.problems is not empty
+metadata = reading.metadata  # None when reading is a SafeParseFailure
 ```
 
 The other v3 readers work the same way:
@@ -79,7 +81,7 @@ The other v3 readers work the same way:
   kind from the document's
   [`node_type`](https://zarr-specs.readthedocs.io/en/v3.1.0/v3/core/index.html#node-type).
   If `node_type` names neither kind, the reading is a
-  `ZarrV3UnknownNodeMetadataSafeParseResult` with the problems. Only `zarr_format`
+  `SafeParseFailure` with the problems and no declarations. Only `zarr_format`
   is read in that case, so a document of another format is reported as
   not v3.
 - `node_metadata_from_json_v3` and `node_metadata_from_key_value_v3` build
@@ -94,11 +96,8 @@ other, on a document that meets the conditions in
 
 - `safe_parse_array_metadata_v2` reads an array document with its attributes
   under `attributes`. Its declarations are the `dtype`, the `compressor`
-  and each entry of `filters`. In the reading, a `compressor` or
-  `filters` that the document writes as `null` is `None`. A `compressor`
-  is `UNSET` when the document does not have it, or when it is neither an
-  object nor `null`. A `filters` is `UNSET` when the document does not
-  have it, or when it is neither an array nor `null`.
+  and each entry of `filters`. In the model, a `compressor` or
+  `filters` that the document writes as `null` is `None`.
 - `safe_parse_group_metadata_v2` reads a group document. A group has no
   declarations, and no member that depends on another.
 - `safe_parse_node_metadata_v2` reads the files of a node, each as decoded

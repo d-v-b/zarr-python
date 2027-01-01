@@ -45,7 +45,7 @@ def _accepts(read: Callable[..., object]) -> Callable[[Context], bool]:
             found = read(context=context)
         except MetadataValidationError:
             return False
-        reading = getattr(found, "reading", found)
+        reading = getattr(found, "safe_parse_result", found)
         metadata = getattr(reading, "metadata", found)
         return metadata is not None
 

@@ -84,15 +84,16 @@ def test_what_zarr_python_writes_reads_without_a_problem_in_zarr_python(
 ) -> None:
     # In `ZARR_PYTHON_CONTEXT` every declaration is read by a definition and has no problem.
     reading = safe_parse_array_metadata_v3(document, context=ZARR_PYTHON_CONTEXT)
-    assert reading.problems == ()
+    assert reading.metadata is not None
     assert all(
-        isinstance(declaration, AcceptedDeclaration) for _, declaration in reading.declarations()
+        isinstance(declaration, AcceptedDeclaration)
+        for _, declaration in reading.metadata.declarations()
     )
     # `CORE_AND_EXTENSIONS_CONTEXT` reads the registered extensions, and leaves
     # zarr-python's own data types unclaimed.
-    data_type = safe_parse_array_metadata_v3(
-        document, context=CORE_AND_EXTENSIONS_CONTEXT
-    ).data_type
+    model = safe_parse_array_metadata_v3(document, context=CORE_AND_EXTENSIONS_CONTEXT).metadata
+    assert model is not None
+    data_type = model.data_type
     assert isinstance(data_type, AcceptedDeclaration) is in_core_and_extensions
     assert isinstance(data_type, UnclaimedDeclaration) is not in_core_and_extensions
 

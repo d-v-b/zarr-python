@@ -15,6 +15,7 @@ from zarr_metadata.model import (
     safe_parse_array_metadata_v2,
     safe_parse_group_metadata_v2,
 )
+from zarr_metadata.model._array_v2 import resolve_array_document_v2
 from zarr_metadata.v2.array import ZarrV2ArrayMetadataJSON
 from zarr_metadata.v2.group import ZarrV2GroupMetadataJSON
 
@@ -284,7 +285,7 @@ def test_a_fill_value_is_not_checked_against_a_dtype_nothing_claims() -> None:
     """A dtype that nothing in the context claims says nothing about the fill value, so the comparison finds nothing, and the document is valid."""
     unclaimed = safe_parse_array_metadata_v2(_array(dtype="<x4", fill_value="anything"))
     assert unclaimed.problems == ()
-    assert isinstance(unclaimed.dtype, UnclaimedDeclaration)
+    assert isinstance(dict(unclaimed.declarations)[("dtype",)], UnclaimedDeclaration)
     assert unclaimed.metadata is not None
 
 
@@ -294,7 +295,7 @@ def test_error_a_fill_value_is_not_checked_against_a_dtype_the_context_refuses()
     assert [(problem.loc, problem.kind) for problem in refused.problems] == [
         (("dtype",), "invalid_value")
     ]
-    assert isinstance(refused.dtype, RefusedDeclaration)
+    assert isinstance(dict(refused.declarations)[("dtype",)], RefusedDeclaration)
 
 
 def test_error_a_v2_dtype_with_a_problem_the_context_reads_does_not_stop_the_fill_value_check() -> (
@@ -306,7 +307,7 @@ def test_error_a_v2_dtype_with_a_problem_the_context_reads_does_not_stop_the_fil
         (("dtype", 0, 1), "invalid_value"),
         (("fill_value",), "invalid_type"),
     ]
-    assert isinstance(reading.dtype, AcceptedDeclaration)
+    assert isinstance(dict(reading.declarations)[("dtype",)], AcceptedDeclaration)
 
 
 @pytest.mark.parametrize(
@@ -385,7 +386,7 @@ def test_error_no_check_between_v2_members_runs_in_a_document_that_is_not_typed(
     reading = safe_parse_array_metadata_v2(doc)
     assert reading.metadata is None
     assert [(problem.loc, problem.kind) for problem in reading.problems] == expected
-    assert {loc for loc, _ in reading.declarations() if len(loc) <= 2} == {
+    assert {loc for loc, _ in reading.declarations if len(loc) <= 2} == {
         declaration.loc for declaration in typed_document(doc, ZarrV2ArrayMetadataJSON).declarations
     }
 
@@ -424,14 +425,14 @@ def test_error_a_reading_shows_the_codecs_of_a_v2_document_that_is_not_typed(
     doc: dict[object, object], compressor: object, filters: object
 ) -> None:
     """The reading of a document with a problem still tells a `compressor` or `filters` written as `null` (None) from one the document does not have, or a `compressor` that is neither an object nor `null`, or `filters` that are neither an array nor `null` (`UNSET`). It holds each codec that was read. That includes a codec the context refused, and an empty list of filters."""
-    reading = safe_parse_array_metadata_v2(doc)
+    reading = resolve_array_document_v2(doc)
     assert reading.metadata is None
     assert (_kinds(reading.compressor), _kinds(reading.filters)) == (compressor, filters)
 
 
 def test_error_a_reading_of_a_v2_document_with_no_dtype_holds_no_dtype() -> None:
     """The reading of a document with no `dtype` holds no dtype (`UNSET`), not a `null`."""
-    reading = safe_parse_array_metadata_v2(_without("dtype"))
+    reading = resolve_array_document_v2(_without("dtype"))
     assert [(problem.loc, problem.kind) for problem in reading.problems] == [
         (("dtype",), "missing_key")
     ]

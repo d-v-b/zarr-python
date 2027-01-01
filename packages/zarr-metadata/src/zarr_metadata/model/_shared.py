@@ -603,11 +603,14 @@ def dimension_lengths(
     return tuple(value), ()
 
 
-class _HoldsReading(Protocol):
-    """A model: an object that holds the reading it was built from."""
+ResultT_co = TypeVar("ResultT_co", covariant=True)
+"""The class of the resolved document that a model holds."""
 
-    @property
-    def reading(self) -> object: ...
+
+class _HoldsResolvedDocument(Protocol[ResultT_co]):
+    """A model: an object that returns its resolved document."""
+
+    def _resolved_document(self) -> ResultT_co: ...
 
 
 def refined_document(
@@ -643,22 +646,9 @@ def refined_document(
     }
 
 
-def reading_of(model: _HoldsReading) -> object:
-    """Return the reading that `model` holds.
-
-    Unpickling a reading that held a model rebuilds it with this function.
-
-    Parameters
-    ----------
-    model : _HoldsReading
-        A model.
-
-    Returns
-    -------
-    object
-        The model's `reading`.
-    """
-    return model.reading
+def resolved_document_of(model: _HoldsResolvedDocument[ResultT_co]) -> ResultT_co:
+    """Return the resolved document that `model` holds, whose `metadata` is `model`."""
+    return model._resolved_document()  # pyright: ignore[reportPrivateUsage]
 
 
 StoreKey = TypeVar("StoreKey", bound=str)

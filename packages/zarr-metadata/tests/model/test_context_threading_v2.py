@@ -45,7 +45,7 @@ def _accepts(read: Callable[..., object]) -> Callable[[Context], bool]:
             return False
         if isinstance(found, tuple) and len(found) == 2 and isinstance(found[1], tuple):
             return len(found[1]) == 0  # a resolved declaration and its problems
-        reading = getattr(found, "reading", found)
+        reading = getattr(found, "safe_parse_result", found)
         metadata = getattr(reading, "metadata", found)
         return metadata is not None
 
