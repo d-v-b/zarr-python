@@ -14,6 +14,7 @@ from zarr_metadata.definition import (
 )
 from zarr_metadata.model import (
     UNSET,
+    SafeParseFailure,
     ZarrV2ArrayMetadata,
     safe_parse_array_metadata_v2,
 )
@@ -106,7 +107,7 @@ def test_error_a_reading_reports_every_problem(
     """Reading an invalid document reports every problem. A refused declaration is held as a `RefusedDeclaration`, and the result is a `SafeParseFailure`."""
     reading = safe_parse_array_metadata_v2(value)
     assert [(p.loc, p.kind) for p in reading.problems] == problems
-    assert reading.metadata is None
+    assert isinstance(reading, SafeParseFailure)
     if isinstance(value, dict) and "dtype" in problems[0][0]:
         assert isinstance(dict(reading.declarations)[("dtype",)], RefusedDeclaration)
 

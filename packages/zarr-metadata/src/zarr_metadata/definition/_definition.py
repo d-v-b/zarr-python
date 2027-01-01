@@ -2737,8 +2737,9 @@ def with_problems(
     ----------
     declarations : Iterable of (Loc, ResolvedDeclaration)
         Each declaration with its location. These come from the `declarations` of a
-        `safe_parse_*` result, from a model's `declarations()`, or from `declarations_of` applied to a declaration that
-        `resolve` returned. `declarations_of` is in
+        `safe_parse_*` result, from a model's `declarations()`, or from
+        `declarations_of` applied to a declaration that `resolve` returned.
+        `declarations_of` is in
         `zarr_metadata.definition._definition`. `zarr_metadata.definition` does not
         export it.
     problems : Sequence of ValidationProblem

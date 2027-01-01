@@ -118,8 +118,8 @@ SafeParseResult = TypeAliasType(
 )
 """A `SafeParseSuccess` or a `SafeParseFailure`.
 
-Each `safe_parse_*` function returns one. A `safe_parse_repaired_*` function returns
-it in a `RepairedSafeParseResult`.
+Each `safe_parse_*` function that does not repair returns one. A
+`safe_parse_repaired_*` function returns it in a `RepairedSafeParseResult`.
 
 Both have `success`, `metadata`, `problems` and `declarations`. `result.metadata is not None`,
 `result.success is True` and `isinstance(result, SafeParseSuccess)` each narrow a result
