@@ -265,7 +265,7 @@ def test_all_is_grouped_and_unique() -> None:
 
 # Core document/model names: the format version comes first (`ZarrV2` /
 # `ZarrV3`), then the CamelCase entity, then an optional role suffix
-# (`JSON`, `Update`, `SafeParseResult`, `StoreKey`) — validated loosely here
+# (`JSON`, `Update`, `StoreKey`) — validated loosely here
 # because `JSON` decomposes into single-letter words under any strict
 # word-splitting regex.
 _CORE_NAME = re.compile(r"^ZarrV[23](?:[A-Z][a-z0-9]*)+$")
@@ -375,9 +375,12 @@ _STANDALONE_VOCAB = frozenset(
         # `ValidationProblem` and `ProblemKind` describe what a read found.
         "Repair",
         "RepairKind",
-        # The base class of what every `safe_parse_*` function returns. The
-        # result of one document has a version-first name that ends in it.
+        # What the `safe_parse_*` functions return: a success or a failure,
+        # their union, and the result of a repaired input.
+        "RepairedSafeParseResult",
+        "SafeParseFailure",
         "SafeParseResult",
+        "SafeParseSuccess",
         "ScalarMap",
         "ScalarMapEntry",
         "ShardingIndexLocation",

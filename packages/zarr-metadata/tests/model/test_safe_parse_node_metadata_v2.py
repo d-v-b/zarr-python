@@ -4,24 +4,23 @@ from __future__ import annotations
 
 import json
 import pickle
-from typing import Any, cast
+from typing import Any
 
 import pytest
 
 from zarr_metadata.definition import with_problems
 from zarr_metadata.model import (
+    SafeParseFailure,
+    SafeParseSuccess,
     ZarrV2ArrayMetadata,
-    ZarrV2ArrayMetadataSafeParseResult,
     ZarrV2ConsolidatedMetadata,
     ZarrV2GroupMetadata,
-    ZarrV2GroupMetadataSafeParseResult,
-    ZarrV2UnknownNodeMetadataSafeParseResult,
     node_metadata_from_key_value_v2,
     safe_parse_consolidated_metadata_v2,
     safe_parse_group_metadata_v2,
     safe_parse_node_metadata_v2,
 )
-from zarr_metadata.model._shared import safe_parse_result_of
+from zarr_metadata.model._group_v2 import resolve_node_document_v2
 from zarr_metadata.problems import MetadataValidationError
 
 ZARRAY: dict[str, Any] = {
@@ -47,14 +46,14 @@ def _store(**files: object) -> dict[str, bytes]:
 
 
 def test_safe_parse_group_metadata_v2_reads_a_group() -> None:
-    """`safe_parse_group_metadata_v2` returns a reading with no problems, whose model equals the group read from the same document, and the result of that model equals the reading. A group has no declarations for a context to read."""
+    """`safe_parse_group_metadata_v2` returns a `SafeParseSuccess` whose model equals the group read from the same document. A group has no declarations for a context to read."""
     document = {"zarr_format": 2, "attributes": {"a": 1}}
     reading = safe_parse_group_metadata_v2(document)
     assert reading.problems == ()
     assert reading.metadata == ZarrV2GroupMetadata(document)
+    assert reading == SafeParseSuccess(ZarrV2GroupMetadata(document))
     assert reading.metadata is not None
-    assert safe_parse_result_of(reading.metadata) == reading
-    assert list(reading.declarations()) == []
+    assert list(reading.metadata.declarations()) == []
 
 
 def test_error_read_group_metadata_v2_reports_the_problems_of_a_bad_group() -> None:
@@ -65,31 +64,23 @@ def test_error_read_group_metadata_v2_reports_the_problems_of_a_bad_group() -> N
 
 
 @pytest.mark.parametrize(
-    ("files", "kind", "model"),
+    ("files", "model"),
     [
-        ({"_zarray": ZARRAY}, ZarrV2ArrayMetadataSafeParseResult, ZarrV2ArrayMetadata),
-        (
-            {"_zarray": ZARRAY, "_zattrs": {"a": 1}},
-            ZarrV2ArrayMetadataSafeParseResult,
-            ZarrV2ArrayMetadata,
-        ),
-        ({"_zgroup": {"zarr_format": 2}}, ZarrV2GroupMetadataSafeParseResult, ZarrV2GroupMetadata),
-        (
-            {"_zgroup": {"zarr_format": 2}, "_zattrs": {"a": 1}},
-            ZarrV2GroupMetadataSafeParseResult,
-            ZarrV2GroupMetadata,
-        ),
+        ({"_zarray": ZARRAY}, ZarrV2ArrayMetadata),
+        ({"_zarray": ZARRAY, "_zattrs": {"a": 1}}, ZarrV2ArrayMetadata),
+        ({"_zgroup": {"zarr_format": 2}}, ZarrV2GroupMetadata),
+        ({"_zgroup": {"zarr_format": 2}, "_zattrs": {"a": 1}}, ZarrV2GroupMetadata),
     ],
     ids=["array", "array-with-attributes", "group", "group-with-attributes"],
 )
 def test_a_v2_node_is_read_as_the_file_it_has(
-    files: dict[str, object], kind: type, model: object
+    files: dict[str, object], model: type[ZarrV2ArrayMetadata | ZarrV2GroupMetadata]
 ) -> None:
-    """A v2 node is an array when its files include `.zarray` and a group when they include `.zgroup`, with the attributes at `.zattrs`. `safe_parse_node_metadata_v2` reads the decoded files and gives the reading of that node type, whose model is what the model's `from_key_value` builds from the same files in a store. `node_metadata_from_key_value_v2` returns that model from the store."""
+    """A v2 node is an array when its files include `.zarray` and a group when they include `.zgroup`, with the attributes at `.zattrs`. `safe_parse_node_metadata_v2` reads the decoded files and gives a `SafeParseSuccess` whose model is of that node type and is what the model's `from_key_value` builds from the same files in a store. `node_metadata_from_key_value_v2` returns that model from the store."""
     reading = safe_parse_node_metadata_v2(_files(**files))
-    assert type(reading) is kind
-    assert reading.problems == ()
-    assert reading.metadata == cast("Any", model).from_key_value(_store(**files))
+    assert isinstance(reading, SafeParseSuccess)
+    assert type(reading.metadata) is model
+    assert reading.metadata == model.from_key_value(_store(**files))
     assert node_metadata_from_key_value_v2(_store(**files)) == reading.metadata
 
 
@@ -106,9 +97,10 @@ def test_a_v2_node_reads_the_same_from_zmetadata_entries_as_from_a_store() -> No
 
 
 def test_error_files_with_no_node_file_are_no_node() -> None:
-    """Files with neither `.zarray` nor `.zgroup` describe no node: the reading is a `ZarrV2UnknownNodeMetadataSafeParseResult` with one `missing_key` problem, and building a model from such a store raises."""
+    """Files with neither `.zarray` nor `.zgroup` describe no node: the result is a `SafeParseFailure` with one `missing_key` problem and no declarations, and building a model from such a store raises."""
     reading = safe_parse_node_metadata_v2(_files(_zattrs={"a": 1}))
-    assert type(reading) is ZarrV2UnknownNodeMetadataSafeParseResult
+    assert isinstance(reading, SafeParseFailure)
+    assert reading.declarations == ()
     assert [(p.loc, p.kind) for p in reading.problems] == [((), "missing_key")]
     assert reading.metadata is None
     with pytest.raises(MetadataValidationError):
@@ -116,9 +108,10 @@ def test_error_files_with_no_node_file_are_no_node() -> None:
 
 
 def test_error_files_with_both_node_files_are_no_node() -> None:
-    """A node is an array or a group, not both: files with `.zarray` and `.zgroup` give a `ZarrV2UnknownNodeMetadataSafeParseResult` with an `invalid_value` problem at `.zgroup`."""
+    """A node is an array or a group, not both: files with `.zarray` and `.zgroup` give a `SafeParseFailure` with an `invalid_value` problem at `.zgroup` and no declarations."""
     reading = safe_parse_node_metadata_v2(_files(_zarray=ZARRAY, _zgroup={"zarr_format": 2}))
-    assert type(reading) is ZarrV2UnknownNodeMetadataSafeParseResult
+    assert isinstance(reading, SafeParseFailure)
+    assert reading.declarations == ()
     assert [(p.loc, p.kind) for p in reading.problems] == [((".zgroup",), "invalid_value")]
 
 
@@ -143,8 +136,8 @@ def test_error_a_node_file_that_holds_attributes_is_refused_alike_in_a_store_and
     assert [(p.loc, p.kind) for p in from_entries] == [
         (("metadata", f"a/{name}", "attributes"), "invalid_value")
     ]
-    assert from_files[0].message == from_entries[0].message
-    assert "belong in .zattrs" in from_files[0].message
+    assert [p.message for p in from_files] == [p.message for p in from_entries]
+    assert all("belong in .zattrs" in p.message for p in from_files)
 
 
 @pytest.mark.parametrize(
@@ -221,34 +214,39 @@ def test_error_a_store_file_that_is_not_json_raises_when_building_a_node() -> No
     assert [(p.loc, p.kind) for p in raised.value.problems] == [((".zarray",), "invalid_json")]
 
 
-def test_a_v2_node_reading_locates_its_declarations_in_the_files_it_read() -> None:
-    """A node's reading is of its files, so each declaration is under `.zarray`, as each problem is, and `with_problems` pairs a declaration with the problems in it. The model reads the merged document, so its `declarations()` locate the same declaration at `dtype`. A pickled node reading keeps where its declarations are."""
+def test_a_v2_node_failure_locates_its_declarations_in_the_files_it_read() -> None:
+    """A `SafeParseFailure` of a node is of its files, so each declaration is under `.zarray`, as each problem is, and `with_problems` pairs a declaration with the problems in it. The model reads the merged document, so its `declarations()` locate the same declaration at `dtype`. A pickled result equals the result. The internal record of a valid node locates its declarations under `.zarray` too."""
     struct = {**ZARRAY, "dtype": [["a", "<i4"]], "fill_value": None}
     valid = safe_parse_node_metadata_v2(_files(_zarray=struct))
-    assert isinstance(valid, ZarrV2ArrayMetadataSafeParseResult)
-    assert valid.metadata is not None
-    assert [loc for loc, _ in valid.declarations()] == [
-        (".zarray", "dtype"),
-        (".zarray", "dtype", 0, 1),
-    ]
+    assert isinstance(valid, SafeParseSuccess)
     assert [loc for loc, _ in valid.metadata.declarations()] == [
         ("dtype",),
         ("dtype", 0, 1),
     ]
+    assert [loc for loc, _ in resolve_node_document_v2(_files(_zarray=struct)).declarations()] == [
+        (".zarray", "dtype"),
+        (".zarray", "dtype", 0, 1),
+    ]
     assert pickle.loads(pickle.dumps(valid)) == valid
     refused = safe_parse_node_metadata_v2(_files(_zarray={**struct, "dtype": [["a", "float32"]]}))
+    assert isinstance(refused, SafeParseFailure)
+    assert [loc for loc, _ in refused.declarations] == [
+        (".zarray", "dtype"),
+        (".zarray", "dtype", 0, 1),
+    ]
+    assert pickle.loads(pickle.dumps(refused)) == refused
     paired = {
         loc: [p.loc for p in problems]
-        for loc, _, problems in with_problems(refused.declarations(), refused.problems)
+        for loc, _, problems in with_problems(refused.declarations, refused.problems)
     }
     assert paired[(".zarray", "dtype", 0, 1)] == [(".zarray", "dtype", 0, 1)]
 
 
 def test_error_a_v2_node_with_a_bad_document_reports_its_problems() -> None:
-    """A node whose document has a problem gives the reading of its node type with the problems, located in the file that holds each, and no model."""
+    """A node whose document has a problem gives a `SafeParseFailure` with the problems, located in the file that holds each, and no model."""
     files = _files(_zarray={**ZARRAY, "shape": [-1]})
     reading = safe_parse_node_metadata_v2(files)
-    assert type(reading) is ZarrV2ArrayMetadataSafeParseResult
+    assert isinstance(reading, SafeParseFailure)
     assert [(p.loc, p.kind) for p in reading.problems] == [
         ((".zarray", "shape", 0), "invalid_value")
     ]
@@ -266,13 +264,14 @@ CONSOLIDATED: dict[str, Any] = {
 
 
 def test_safe_parse_consolidated_metadata_v2_reads_a_zmetadata() -> None:
-    """`safe_parse_consolidated_metadata_v2` returns a reading with no problems whose model equals the one the constructor builds, and the result of that model equals the reading. `declarations()` gives each node's declarations located in the `.zmetadata`."""
+    """`safe_parse_consolidated_metadata_v2` returns a `SafeParseSuccess` whose model equals the one the constructor builds. The model's `declarations()` gives each node's declarations located in the `.zmetadata`."""
     reading = safe_parse_consolidated_metadata_v2(CONSOLIDATED)
     assert reading.problems == ()
     assert reading.metadata == ZarrV2ConsolidatedMetadata(CONSOLIDATED)
     assert reading.metadata is not None
-    assert safe_parse_result_of(reading.metadata) == reading
-    assert [loc for loc, _ in reading.declarations()] == [("metadata", "a/.zarray", "dtype")]
+    assert [loc for loc, _ in reading.metadata.declarations()] == [
+        ("metadata", "a/.zarray", "dtype")
+    ]
 
 
 @pytest.mark.parametrize(
@@ -298,8 +297,8 @@ def test_consolidated_declarations_are_located_at_the_keys_the_document_writes(
     reading = safe_parse_consolidated_metadata_v2(
         {"zarr_consolidated_format": 1, "metadata": entries}
     )
-    assert reading.problems == ()
-    assert [loc for loc, _ in reading.declarations()] == [("metadata", key, "dtype")]
+    assert reading.metadata is not None
+    assert [loc for loc, _ in reading.metadata.declarations()] == [("metadata", key, "dtype")]
 
 
 def test_error_read_consolidated_metadata_v2_reports_problems_instead_of_raising() -> None:

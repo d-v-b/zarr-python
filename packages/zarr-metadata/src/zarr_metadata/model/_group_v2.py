@@ -6,7 +6,7 @@ import dataclasses
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Final, Literal, Never, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 from typing_extensions import TypeAliasType, TypedDict, Unpack
 
@@ -34,8 +34,8 @@ from zarr_metadata.definition._context import disagreements, require_context
 from zarr_metadata.definition._definition import typed_document
 from zarr_metadata.model._array_v2 import (
     ARRAY_FILE_ATTRIBUTES,
+    ResolvedZarrV2ArrayDocument,
     ZarrV2ArrayMetadata,
-    ZarrV2ArrayMetadataSafeParseResult,
     decoded_node_files_v2,
     in_files,
     missing_store_key,
@@ -46,7 +46,6 @@ from zarr_metadata.model._array_v2 import (
 from zarr_metadata.model._json_writer import DEFAULT_JSON_WRITER, JSONWriter, JSONWriterLike
 from zarr_metadata.model._keyed import Keyed
 from zarr_metadata.model._shared import (
-    SafeParseResult,
     StoreKey,
     canonical_members,
     check_literal,
@@ -55,7 +54,7 @@ from zarr_metadata.model._shared import (
     located_conflicts,
     member_changes,
     refined_document,
-    safe_parse_result_of,
+    resolved_document_of,
     unexpected_keys,
     whole_document,
 )
@@ -144,7 +143,7 @@ would drop the attributes this one holds.
 
 
 @dataclass(frozen=True, slots=True)
-class ZarrV2GroupMetadataSafeParseResult(SafeParseResult["ZarrV2GroupMetadata"]):
+class ResolvedZarrV2GroupDocument:
     """The reading of a Zarr v2 group document: its problems, or its model.
 
     A reader fills exactly one of `problems` and `metadata`. A group has no
@@ -166,50 +165,22 @@ class ZarrV2GroupMetadataSafeParseResult(SafeParseResult["ZarrV2GroupMetadata"])
         """
         return iter(())
 
-    def __reduce__(self) -> str | tuple[object, ...]:
-        # Same as the other readings: pickle through the model, when there is one.
-        if self.metadata is not None:
-            return (safe_parse_result_of, (self.metadata,))
-        return object.__reduce__(self)
 
-
-def safe_parse_group_metadata_v2(
+def resolve_group_document_v2(
     value: object, *, context: ZarrV2Context = CORE_V2_CONTEXT
-) -> ZarrV2GroupMetadataSafeParseResult:
-    """Read a Zarr v2 group document, returning its problems instead of raising.
-
-    `value` is in the merged form: the `.zgroup` members, plus an optional `attributes`
-    object from `.zattrs`. Any other member is a problem.
-
-    Parameters
-    ----------
-    value : object
-        The document to read.
-    context : ZarrV2Context, optional
-        The context the model holds. Defaults to `CORE_V2_CONTEXT`. A group has no
-        declarations, so `context` does not affect the reading.
-
-    Returns
-    -------
-    ZarrV2GroupMetadataSafeParseResult
-        Every problem found, or the model when there is none.
-
-    Raises
-    ------
-    TypeError
-        If `context` is not a `ZarrV2Context`.
-    """
+) -> ResolvedZarrV2GroupDocument:
+    """Read a Zarr v2 group document, returning its problems instead of raising."""
     require_context(context, ZarrV2Context)
     problems, members = read_group_v2(value)
     if members is None:
-        return ZarrV2GroupMetadataSafeParseResult(problems=problems)
+        return ResolvedZarrV2GroupDocument(problems=problems)
     # The document was read above, so the model is built without reading
     # it again, as for a group in a `.zmetadata`.
-    return safe_parse_result_of(ZarrV2GroupMetadata._of(members, context))  # pyright: ignore[reportPrivateUsage]
+    return resolved_document_of(ZarrV2GroupMetadata._of(members, context))  # pyright: ignore[reportPrivateUsage]
 
 
 @dataclass(frozen=True, slots=True)
-class ZarrV2UnknownNodeMetadataSafeParseResult(SafeParseResult[Never]):
+class ResolvedZarrV2UnknownNodeDocument:
     """The reading of node files that hold both a `.zarray` and a `.zgroup`, or neither.
 
     It always has a problem and never a model. The problem says which case applies.
@@ -232,64 +203,20 @@ class ZarrV2UnknownNodeMetadataSafeParseResult(SafeParseResult[Never]):
         return iter(())
 
 
-ZarrV2NodeMetadataSafeParseResult = TypeAliasType(
-    "ZarrV2NodeMetadataSafeParseResult",
-    ZarrV2ArrayMetadataSafeParseResult
-    | ZarrV2GroupMetadataSafeParseResult
-    | ZarrV2UnknownNodeMetadataSafeParseResult,
+ResolvedZarrV2NodeDocument = TypeAliasType(
+    "ResolvedZarrV2NodeDocument",
+    ResolvedZarrV2ArrayDocument | ResolvedZarrV2GroupDocument | ResolvedZarrV2UnknownNodeDocument,
 )
-"""The reading of a v2 node that `safe_parse_node_metadata_v2` returns.
+"""The reading of a v2 node that `resolve_node_document_v2` returns.
 
 It is the reading of an array, of a group, or of files that describe neither.
 """
 
 
-def safe_parse_node_metadata_v2(
+def resolve_node_document_v2(
     files: Mapping[str, object], *, context: ZarrV2Context = CORE_V2_CONTEXT
-) -> ZarrV2NodeMetadataSafeParseResult:
-    """Read the Zarr v2 node that `files` describe, as the node type the files declare.
-
-    A v2 document does not name its node type. The file name does. A `.zarray` makes the
-    node an array, read as `safe_parse_array_metadata_v2` reads it. A `.zgroup` makes it a
-    group, read as `safe_parse_group_metadata_v2` reads it. In both cases the attributes come
-    from `.zattrs`.
-
-    Parameters
-    ----------
-    files : Mapping of str to object
-        The decoded JSON of each of the node's files, keyed by file name: `.zarray` or
-        `.zgroup`, and `.zattrs` when there is one. Any other key is ignored. The JSON
-        can come from a store, or from the entries of a `.zmetadata`.
-    context : ZarrV2Context, optional
-        The context an array's declarations are read in. Defaults to `CORE_V2_CONTEXT`.
-
-    Returns
-    -------
-    ZarrV2NodeMetadataSafeParseResult
-        The reading of the array or of the group. A `ZarrV2UnknownNodeMetadataSafeParseResult`
-        with one problem when `files` hold both a `.zarray` and a `.zgroup`, or neither.
-
-    Raises
-    ------
-    TypeError
-        If `context` is not a `ZarrV2Context`.
-
-    See Also
-    --------
-    node_metadata_from_key_value_v2 : Decode the bytes a store holds, then read them.
-    safe_parse_node_metadata_v3 : The v3 counterpart, which reads one `zarr.json`.
-
-    Notes
-    -----
-    A `.zarray` or `.zgroup` that holds `attributes` itself gives the reading of its
-    node type with no model. That problem comes first, followed by the problems of the
-    rest of the file.
-
-    Each problem is located in the file that holds it, such as `(".zarray", "order")` or
-    `(".zattrs", "x")`. The declarations of an array's reading are located the same way:
-    the `at` of the reading is `(".zarray",)`. The `declarations` of a model are located
-    in the merged document instead, at `("dtype",)`.
-    """
+) -> ResolvedZarrV2NodeDocument:
+    """Read the Zarr v2 node that `files` describe, as the node type the files declare."""
     require_context(context, ZarrV2Context)
     is_array = ZARR_V2_ARRAY_METADATA_STORE_KEY in files
     is_group = ZARR_V2_GROUP_METADATA_STORE_KEY in files
@@ -299,7 +226,7 @@ def safe_parse_node_metadata_v2(
             f"a node is an array or a group, not both: a {ZARR_V2_ARRAY_METADATA_STORE_KEY} is beside it",
             "invalid_value",
         )
-        return ZarrV2UnknownNodeMetadataSafeParseResult((both,))
+        return ResolvedZarrV2UnknownNodeDocument((both,))
     if is_array:
         return read_array_node_v2(files, context)
     if is_group:
@@ -309,24 +236,24 @@ def safe_parse_node_metadata_v2(
         f"expected a {ZARR_V2_ARRAY_METADATA_STORE_KEY} or a {ZARR_V2_GROUP_METADATA_STORE_KEY}",
         "missing_key",
     )
-    return ZarrV2UnknownNodeMetadataSafeParseResult((neither,))
+    return ResolvedZarrV2UnknownNodeDocument((neither,))
 
 
 def _read_group_node_v2(
     files: Mapping[str, object], context: ZarrV2Context
-) -> ZarrV2GroupMetadataSafeParseResult:
+) -> ResolvedZarrV2GroupDocument:
     """Read the v2 group node in `files`, locating each problem in its file.
 
-    `files` must hold a `.zgroup`. The reading is the one `safe_parse_node_metadata_v2`
+    `files` must hold a `.zgroup`. The reading is the one `resolve_node_document_v2`
     returns for a group.
     """
     document, problems = node_document_v2(
         files, ZARR_V2_GROUP_METADATA_STORE_KEY, _GROUP_FILE_ATTRIBUTES
     )
-    reading = safe_parse_group_metadata_v2(document, context=context)
+    reading = resolve_group_document_v2(document, context=context)
     problems = (*problems, *in_files(reading.problems, ZARR_V2_GROUP_METADATA_STORE_KEY, files))
     if len(problems) != 0:
-        return ZarrV2GroupMetadataSafeParseResult(problems=problems)
+        return ResolvedZarrV2GroupDocument(problems=problems)
     return reading
 
 
@@ -365,7 +292,7 @@ def node_metadata_from_key_value_v2(
     files, problems = decoded_node_files_v2(mapping)
     if len(problems) != 0:
         raise MetadataValidationError(problems)
-    reading = safe_parse_node_metadata_v2(files, context=context)
+    reading = resolve_node_document_v2(files, context=context)
     if reading.metadata is None:
         raise MetadataValidationError(reading.problems)
     return reading.metadata
@@ -460,15 +387,14 @@ class ZarrV2GroupMetadata(Keyed):
         # The attributes the model exposes, read-only at every level.
         self._shown = frozen({} if members.attributes is UNSET else members.attributes)
 
-    def _safe_parse_result(self) -> ZarrV2GroupMetadataSafeParseResult:
+    def _resolved_document(self) -> ResolvedZarrV2GroupDocument:
         # The result that holds this model and no problems.
-        return ZarrV2GroupMetadataSafeParseResult(metadata=self)
+        return ResolvedZarrV2GroupDocument(metadata=self)
 
     def declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
         """Yield every declaration in the document with its location.
 
-        The declarations and their order are those that the `declarations` method of
-        `ZarrV2GroupMetadataSafeParseResult` describes.
+        A v2 group document has no declarations, so nothing is yielded.
 
         Yields
         ------
@@ -476,7 +402,7 @@ class ZarrV2GroupMetadata(Keyed):
             The location of a declaration in the document, and the declaration as the
             context read it.
         """
-        return safe_parse_result_of(self).declarations()
+        return resolved_document_of(self).declarations()
 
     @property
     def context(self) -> ZarrV2Context:
@@ -867,7 +793,7 @@ one for each node.
 
 
 @dataclass(frozen=True, slots=True)
-class ZarrV2ConsolidatedMetadataSafeParseResult(SafeParseResult["ZarrV2ConsolidatedMetadata"]):
+class ResolvedZarrV2ConsolidatedDocument:
     """The reading of a Zarr v2 `.zmetadata` document: its problems, or its model.
 
     A reader fills exactly one of `problems` and `metadata`.
@@ -894,46 +820,17 @@ class ZarrV2ConsolidatedMetadataSafeParseResult(SafeParseResult["ZarrV2Consolida
             return
         yield from self.metadata._located_declarations()  # pyright: ignore[reportPrivateUsage]
 
-    def __reduce__(self) -> str | tuple[object, ...]:
-        # Same as the other readings: pickle through the model, when there is one.
-        if self.metadata is not None:
-            return (safe_parse_result_of, (self.metadata,))
-        return object.__reduce__(self)
 
-
-def safe_parse_consolidated_metadata_v2(
+def resolve_consolidated_document_v2(
     value: object, *, context: ZarrV2Context = CORE_V2_CONTEXT
-) -> ZarrV2ConsolidatedMetadataSafeParseResult:
-    """Read a Zarr v2 `.zmetadata` document, returning its problems instead of raising.
-
-    `ZarrV2ConsolidatedMetadata(value, context)` reads the same way and raises the
-    problems. Problems in the document's own members and in entries that are not JSON
-    are reported first. When there are none, every misnamed entry key, every invalid
-    node and every break in the hierarchy is reported together.
-
-    Parameters
-    ----------
-    value : object
-        The document to read.
-    context : ZarrV2Context, optional
-        The context the nodes are read in. Defaults to `CORE_V2_CONTEXT`.
-
-    Returns
-    -------
-    ZarrV2ConsolidatedMetadataSafeParseResult
-        Every problem the read finds, or the model when there is none.
-
-    Raises
-    ------
-    TypeError
-        If `context` is not a `ZarrV2Context`.
-    """
+) -> ResolvedZarrV2ConsolidatedDocument:
+    """Read a Zarr v2 `.zmetadata` document, returning its problems instead of raising."""
     require_context(context, ZarrV2Context)
     document, nodes, files, problems = _read_consolidated_v2(value, context)
     if len(problems) != 0:
-        return ZarrV2ConsolidatedMetadataSafeParseResult(problems=problems)
+        return ResolvedZarrV2ConsolidatedDocument(problems=problems)
     model = ZarrV2ConsolidatedMetadata._of(document, context, nodes, files)  # pyright: ignore[reportPrivateUsage]
-    return safe_parse_result_of(model)
+    return resolved_document_of(model)
 
 
 class ZarrV2ConsolidatedMetadata(Keyed):
@@ -1017,15 +914,15 @@ class ZarrV2ConsolidatedMetadata(Keyed):
         # file name, as the document writes it.
         self._files = files
 
-    def _safe_parse_result(self) -> ZarrV2ConsolidatedMetadataSafeParseResult:
+    def _resolved_document(self) -> ResolvedZarrV2ConsolidatedDocument:
         # The result that holds this model and no problems.
-        return ZarrV2ConsolidatedMetadataSafeParseResult(metadata=self)
+        return ResolvedZarrV2ConsolidatedDocument(metadata=self)
 
     def declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
         """Yield every declaration in the document with its location.
 
-        The declarations and their order are those that the `declarations` method of
-        `ZarrV2ConsolidatedMetadataSafeParseResult` describes.
+        These are the declarations of each array node. Each location starts with
+        `"metadata"` and the key the document writes for the node's `.zarray` entry.
 
         Yields
         ------
@@ -1033,7 +930,7 @@ class ZarrV2ConsolidatedMetadata(Keyed):
             The location of a declaration in the document, and the declaration as the
             context read it.
         """
-        return safe_parse_result_of(self).declarations()
+        return resolved_document_of(self).declarations()
 
     @property
     def context(self) -> ZarrV2Context:

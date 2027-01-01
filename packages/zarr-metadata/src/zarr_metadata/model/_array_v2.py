@@ -42,7 +42,6 @@ from zarr_metadata.definition._definition import (
 from zarr_metadata.model._json_writer import DEFAULT_JSON_WRITER, JSONWriter, JSONWriterLike
 from zarr_metadata.model._keyed import Keyed
 from zarr_metadata.model._shared import (
-    SafeParseResult,
     StoreKey,
     canonical_members,
     created,
@@ -53,7 +52,7 @@ from zarr_metadata.model._shared import (
     member_changes,
     read_declarations,
     refined_document,
-    safe_parse_result_of,
+    resolved_document_of,
     simplest,
     unclaimed_declarations_of,
     whole_document,
@@ -154,7 +153,7 @@ class ArrayMembersV2:
 
 
 @dataclass(frozen=True, slots=True)
-class ZarrV2ArrayMetadataSafeParseResult(SafeParseResult["ZarrV2ArrayMetadata"]):
+class ResolvedZarrV2ArrayDocument:
     """The reading of a v2 array document in a context, valid or not.
 
     It holds the dtype, compressor and filter declarations, every problem the read
@@ -162,7 +161,7 @@ class ZarrV2ArrayMetadataSafeParseResult(SafeParseResult["ZarrV2ArrayMetadata"])
     `chunks`, `order`, `fill_value`, the attributes) are available only on `metadata`.
 
     Each problem and each declaration is located in what was read. That is the
-    document, or the documents of a node that `safe_parse_node_metadata_v2` reads, where
+    document, or the documents of a node that `resolve_node_document_v2` reads, where
     `at` is `(".zarray",)`.
     """
 
@@ -202,12 +201,6 @@ class ZarrV2ArrayMetadataSafeParseResult(SafeParseResult["ZarrV2ArrayMetadata"])
     `declarations()` of a model are located in its merged document, at `()`.
     """
 
-    def __reduce__(self) -> str | tuple[object, ...]:
-        # Same as the v3 reading: pickle through the model, when there is one.
-        if self.metadata is not None:
-            return (_reading_at, (self.metadata, self.at))
-        return object.__reduce__(self)
-
     def declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
         """Yield each declaration in the document with its location under `at`.
 
@@ -229,17 +222,9 @@ class ZarrV2ArrayMetadataSafeParseResult(SafeParseResult["ZarrV2ArrayMetadata"])
                 yield from declarations_of(entry, (*self.at, "filters", index))
 
 
-def _reading_at(model: ZarrV2ArrayMetadata, at: Loc) -> ZarrV2ArrayMetadataSafeParseResult:
-    """Return the reading that `model` holds, with its declarations at `at`.
-
-    Unpickling a reading that held a model rebuilds it with this function.
-    """
-    return dataclasses.replace(safe_parse_result_of(model), at=at)
-
-
 def read_array_v2(
     value: object, context: ZarrV2Context
-) -> tuple[ZarrV2ArrayMetadataSafeParseResult, ArrayMembersV2 | None]:
+) -> tuple[ResolvedZarrV2ArrayDocument, ArrayMembersV2 | None]:
     """Read a v2 array document once in a context, without building its model.
 
     A dtype or codec that `context` refuses is a problem. One that `context` does
@@ -256,13 +241,13 @@ def read_array_v2(
 
     Returns
     -------
-    tuple of (ZarrV2ArrayMetadataSafeParseResult, ArrayMembersV2 or None)
+    tuple of (ResolvedZarrV2ArrayDocument, ArrayMembersV2 or None)
         The reading, without a model, and the other members, refined. The members
         are None when the document has a problem. The problems are located in the
         document.
     """
     if not is_object(value):
-        return ZarrV2ArrayMetadataSafeParseResult(problems=not_an_object(value)), None
+        return ResolvedZarrV2ArrayDocument(problems=not_an_object(value)), None
     # The document is read in the two steps of a v3 document. First its
     # TypedDict types each member. Then what the annotations cannot say is
     # checked: each declaration as the context reads it, and then each
@@ -290,7 +275,7 @@ def read_array_v2(
     document = typed.document
     if document is not None and "dtype" in declared:
         problems.extend(compare_members_v2(document, declared["dtype"]))
-    reading = ZarrV2ArrayMetadataSafeParseResult(
+    reading = ResolvedZarrV2ArrayDocument(
         dtype=declared.get("dtype", UNSET),
         compressor=declared.get("compressor", UNSET),
         filters=declared.get("filters", UNSET),
@@ -491,7 +476,7 @@ def node_document_v2(
 
 def read_array_node_v2(
     files: Mapping[str, object], context: ZarrV2Context
-) -> ZarrV2ArrayMetadataSafeParseResult:
+) -> ResolvedZarrV2ArrayDocument:
     """Read the v2 array node whose decoded documents are `files`.
 
     Parameters
@@ -504,7 +489,7 @@ def read_array_node_v2(
 
     Returns
     -------
-    ZarrV2ArrayMetadataSafeParseResult
+    ResolvedZarrV2ArrayDocument
         The reading, with `at` set to `(".zarray",)`. Each problem and each
         declaration is located under the store key of the document that holds it.
 
@@ -516,7 +501,7 @@ def read_array_node_v2(
     document, problems = node_document_v2(
         files, ZARR_V2_ARRAY_METADATA_STORE_KEY, ARRAY_FILE_ATTRIBUTES
     )
-    reading = safe_parse_array_metadata_v2(document, context=context)
+    reading = resolve_array_document_v2(document, context=context)
     problems = (*problems, *in_files(reading.problems, ZARR_V2_ARRAY_METADATA_STORE_KEY, files))
     return dataclasses.replace(
         reading,
@@ -589,44 +574,16 @@ kind is `invalid_value`, not `unknown_key`.
 """
 
 
-def safe_parse_array_metadata_v2(
+def resolve_array_document_v2(
     value: object, *, context: ZarrV2Context = CORE_V2_CONTEXT
-) -> ZarrV2ArrayMetadataSafeParseResult:
-    """Read a v2 array document in a context, without raising for an invalid document.
-
-    The reading holds the dtype, the compressor and each filter as `context` read
-    them. Each is an `AcceptedDeclaration` read by the definition that claims the
-    typestr or codec id, an `UnclaimedDeclaration`, or a `RefusedDeclaration`. A
-    dtype or codec that `context` refuses is a problem. One that `context` does not
-    claim is not a problem. `chunks` is checked against `shape`, and `fill_value`
-    against a dtype that `context` accepts. These two checks run only on a document
-    that meets the conditions listed under "Checks across the document" on the docs
-    page "What the readers check".
-
-    Parameters
-    ----------
-    value : object
-        The document: the `.zarray` members, optionally with the attributes under
-        `attributes`.
-    context : ZarrV2Context, optional
-        The context to read the document in. Defaults to `CORE_V2_CONTEXT`.
-
-    Returns
-    -------
-    ZarrV2ArrayMetadataSafeParseResult
-        The declarations, every problem, and the model when there are no problems.
-
-    Raises
-    ------
-    TypeError
-        If `context` is not a `ZarrV2Context`.
-    """
+) -> ResolvedZarrV2ArrayDocument:
+    """Read a v2 array document in a context, without raising for an invalid document."""
     require_context(context, ZarrV2Context)
     reading, members = read_array_v2(value, context)
     if members is None:
         return reading
     model = ZarrV2ArrayMetadata._of(members.document, context, reading, members)  # pyright: ignore[reportPrivateUsage]
-    return safe_parse_result_of(model)
+    return resolved_document_of(model)
 
 
 class ZarrV2ArrayMetadataUpdate(TypedDict, total=False, closed=True):
@@ -764,7 +721,7 @@ class ZarrV2ArrayMetadata(Keyed):
         cls,
         document: dict[str, JSONValue],
         context: ZarrV2Context,
-        reading: ZarrV2ArrayMetadataSafeParseResult,
+        reading: ResolvedZarrV2ArrayDocument,
         members: ArrayMembersV2,
     ) -> ZarrV2ArrayMetadata:
         """Build a model from a reading that found no problems, without reading again.
@@ -780,7 +737,7 @@ class ZarrV2ArrayMetadata(Keyed):
         self,
         document: dict[str, JSONValue],
         context: ZarrV2Context,
-        reading: ZarrV2ArrayMetadataSafeParseResult,
+        reading: ResolvedZarrV2ArrayDocument,
         members: ArrayMembersV2,
     ) -> None:
         self._document = document
@@ -804,7 +761,7 @@ class ZarrV2ArrayMetadata(Keyed):
         """
         return self._context
 
-    def _safe_parse_result(self) -> ZarrV2ArrayMetadataSafeParseResult:
+    def _resolved_document(self) -> ResolvedZarrV2ArrayDocument:
         # The result this model was built from. It holds the dtype, the
         # compressor and each filter as the context read them, no problems,
         # and this model as its `metadata`.
@@ -813,8 +770,10 @@ class ZarrV2ArrayMetadata(Keyed):
     def declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
         """Yield every declaration in the document with its location.
 
-        The declarations and their order are those that the `declarations` method of
-        `ZarrV2ArrayMetadataSafeParseResult` describes.
+        The order is the dtype at `("dtype",)`, then the compressor at `("compressor",)`,
+        then each filter at `("filters", index)`. Each declaration is followed by the
+        declarations nested in it, such as the field types of a struct dtype. A
+        compressor or a `filters` of None yields nothing.
 
         Yields
         ------
@@ -822,7 +781,7 @@ class ZarrV2ArrayMetadata(Keyed):
             The location of a declaration in the document, and the declaration as the
             context read it.
         """
-        return safe_parse_result_of(self).declarations()
+        return resolved_document_of(self).declarations()
 
     def to_json(self) -> ZarrV2ArrayMetadataJSON:
         """Return the merged document as new JSON.

@@ -218,8 +218,8 @@ def test_a_v2_codec_declaration_is_read_as_a_codec_wherever_its_alias_annotates_
     assert declaration_kind(ZarrV2CodecDeclaration) is ZarrV2CodecDefinition
     assert {"ZarrV2CodecDeclaration", "ZarrV2DataTypeDeclaration"} <= set(v2_definition.__all__)
     reading = safe_parse_array_metadata_v2(_WRAPPED, context=_WRAP_CONTEXT)
-    assert reading.problems == ()
-    assert [(loc, type(found), found.name) for loc, found in reading.declarations()] == [
+    assert reading.metadata is not None
+    assert [(loc, type(found), found.name) for loc, found in reading.metadata.declarations()] == [
         (("dtype",), AcceptedDeclaration, "|u1"),
         (("compressor",), AcceptedDeclaration, "acme_wrap"),
         (("compressor", "inner"), AcceptedDeclaration, "zlib"),

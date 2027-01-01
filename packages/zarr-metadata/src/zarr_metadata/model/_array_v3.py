@@ -40,7 +40,6 @@ from zarr_metadata.definition._definition import (
 from zarr_metadata.model._json_writer import DEFAULT_JSON_WRITER, JSONWriter, JSONWriterLike
 from zarr_metadata.model._keyed import Keyed, normal_key
 from zarr_metadata.model._shared import (
-    SafeParseResult,
     StoreKey,
     canonical_members,
     created,
@@ -51,7 +50,7 @@ from zarr_metadata.model._shared import (
     member_changes,
     read_declarations,
     refined_document,
-    safe_parse_result_of,
+    resolved_document_of,
     simplest,
     simplest_members,
     unclaimed_declarations_of,
@@ -102,19 +101,16 @@ def no_extra_fields() -> Mapping[str, ResolvedDeclaration[Any]]:
 
 
 @dataclass(frozen=True, slots=True)
-class ZarrV3ArrayMetadataSafeParseResult(SafeParseResult["ZarrV3ArrayMetadata"]):
+class ResolvedZarrV3ArrayDocument:
     """A Zarr v3 array document as a context read it.
 
-    Returned by `safe_parse_array_metadata_v3`. It holds each declaration as the context
+    Returned by `resolve_array_document_v3`. It holds each declaration as the context
     read it, every problem the read found, and the model when there are no problems. An
     instance is frozen.
 
     `data_type`, `chunk_grid` and `chunk_key_encoding` are `UNSET` when the document has
     no such member. `pipeline` and `storage_transformers` are empty when the document
     has no such list.
-
-    A reading that holds a model pickles as that model. It is restored as the reading of
-    the restored model.
     """
 
     data_type: ResolvedDeclaration[DataTypeDefinition[Any]] | UNSET = UNSET
@@ -171,17 +167,6 @@ class ZarrV3ArrayMetadataSafeParseResult(SafeParseResult["ZarrV3ArrayMetadata"])
     metadata: ZarrV3ArrayMetadata | None = None
     """The model of the document when `problems` is empty, None otherwise."""
 
-    def __reduce__(self) -> str | tuple[object, ...]:
-        # A reading that holds a model pickles and copies the same way the
-        # model does (as the pair, read once on load). It is restored as
-        # that model's own reading, so there is still one model per
-        # document.
-        if self.metadata is not None:
-            return (safe_parse_result_of, (self.metadata,))
-        # A read-only view does not pickle, so the extra fields go as a dict.
-        values = {item.name: getattr(self, item.name) for item in dataclasses.fields(self)}
-        return (_array_reading, ({**values, "extra_fields": dict(self.extra_fields)},))
-
     def declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
         """Yield every declaration in the document with its location.
 
@@ -219,15 +204,6 @@ class ZarrV3ArrayMetadataSafeParseResult(SafeParseResult["ZarrV3ArrayMetadata"])
             yield from declarations_of(extra, (key,))
 
 
-def _array_reading(values: dict[str, Any]) -> ZarrV3ArrayMetadataSafeParseResult:
-    """Rebuild a reading from the values its `__reduce__` returns.
-
-    The extra fields are wrapped in a read-only mapping.
-    """
-    values["extra_fields"] = MappingProxyType(values["extra_fields"])
-    return ZarrV3ArrayMetadataSafeParseResult(**values)
-
-
 @dataclass(frozen=True, slots=True)
 class ArrayMembersV3:
     """The members of a valid v3 array document that hold no declaration, refined.
@@ -252,10 +228,10 @@ class ArrayMembersV3:
 
 def read_array_v3(
     value: object, context: ZarrV3Context, *, at: Loc = ()
-) -> tuple[ZarrV3ArrayMetadataSafeParseResult, ArrayMembersV3 | None]:
+) -> tuple[ResolvedZarrV3ArrayDocument, ArrayMembersV3 | None]:
     """Read `value` as a v3 array document in `context`, without building its model.
 
-    `safe_parse_array_metadata_v3` builds the model from the two values returned. A
+    `resolve_array_document_v3` builds the model from the two values returned. A
     declaration object in the document, such as an `AcceptedDeclaration` built by hand,
     is not JSON and is refused as such.
 
@@ -272,13 +248,13 @@ def read_array_v3(
 
     Returns
     -------
-    tuple of (ZarrV3ArrayMetadataSafeParseResult, ArrayMembersV3 or None)
+    tuple of (ResolvedZarrV3ArrayDocument, ArrayMembersV3 or None)
         The reading, whose `metadata` is None, and the members that hold no declaration,
         refined. The members are None when the document has a problem. The problems are
         located relative to this document.
     """
     if not is_object(value):
-        return ZarrV3ArrayMetadataSafeParseResult(problems=not_an_object(value)), None
+        return ResolvedZarrV3ArrayDocument(problems=not_an_object(value)), None
     # The document is read in two steps. First its TypedDict types each
     # member, as its annotation says: the one statement of what a member
     # holds. Then what the annotations cannot say is checked: each
@@ -319,7 +295,7 @@ def read_array_v3(
             document, declared["data_type"], declared["chunk_grid"], declared["codecs"]
         )
         problems.extend(found)
-    reading = ZarrV3ArrayMetadataSafeParseResult(
+    reading = ResolvedZarrV3ArrayDocument(
         data_type=declared.get("data_type", UNSET),
         chunk_grid=declared.get("chunk_grid", UNSET),
         chunk_key_encoding=declared.get("chunk_key_encoding", UNSET),
@@ -624,7 +600,7 @@ class ZarrV3ArrayMetadata(Keyed):
         cls,
         document: dict[str, JSONValue],
         context: ZarrV3Context,
-        reading: ZarrV3ArrayMetadataSafeParseResult,
+        reading: ResolvedZarrV3ArrayDocument,
         members: ArrayMembersV3,
     ) -> ZarrV3ArrayMetadata:
         """Build a model from a reading that found no problems, without reading again.
@@ -640,12 +616,12 @@ class ZarrV3ArrayMetadata(Keyed):
         self,
         document: dict[str, JSONValue],
         context: ZarrV3Context,
-        reading: ZarrV3ArrayMetadataSafeParseResult,
+        reading: ResolvedZarrV3ArrayDocument,
         members: ArrayMembersV3,
     ) -> None:
         self._document = document
         self._context = context
-        # The reading holds this model, in the form `safe_parse_array_metadata_v3`
+        # The reading holds this model, in the form `resolve_array_document_v3`
         # returns it, no matter how the model was built.
         self._reading = dataclasses.replace(reading, metadata=self)
         self._members = members
@@ -664,7 +640,7 @@ class ZarrV3ArrayMetadata(Keyed):
         """The context the document was read in."""
         return self._context
 
-    def _safe_parse_result(self) -> ZarrV3ArrayMetadataSafeParseResult:
+    def _resolved_document(self) -> ResolvedZarrV3ArrayDocument:
         # The result this model was built from. It holds the same declarations
         # as the model, no problems, and this model as its `metadata`.
         return self._reading
@@ -673,16 +649,24 @@ class ZarrV3ArrayMetadata(Keyed):
     def pipeline(self) -> tuple[Stage, ...]:
         """The codecs as a pipeline, one `Stage` per codec in document order.
 
-        Each stage pairs a codec with the chunk it receives, as
-        `ZarrV3ArrayMetadataSafeParseResult.pipeline` describes.
+        Each stage holds a codec and the chunk it receives. The first codec receives a
+        chunk of the chunk grid, with the array's data type. A codec that receives bytes
+        has an `incoming` of None.
         """
         return self._reading.pipeline
 
     def declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
         """Yield every declaration in the document with its location.
 
-        The declarations and their order are those that the `declarations` method of
-        `ZarrV3ArrayMetadataSafeParseResult` describes.
+        The order is:
+
+        - `data_type`, `chunk_grid` and `chunk_key_encoding`, each at `(name,)`.
+        - Each codec, at `("codecs", index)`.
+        - Each storage transformer, at `("storage_transformers", index)`.
+        - Each extra field, at `(name,)`.
+
+        Each declaration is followed by the declarations nested in it, such as a shard's
+        codecs or a struct's field types.
 
         Yields
         ------
@@ -690,7 +674,7 @@ class ZarrV3ArrayMetadata(Keyed):
             The location of a declaration in the document, and the declaration as the
             context read it.
         """
-        return safe_parse_result_of(self).declarations()
+        return resolved_document_of(self).declarations()
 
     def to_json(self) -> ZarrV3ArrayMetadataJSON:
         """Return a copy of the document as written.
@@ -1354,7 +1338,7 @@ def default_array_metadata_v3(
 
 
 def array_key_of(
-    reading: ZarrV3ArrayMetadataSafeParseResult, members: ArrayMembersV3
+    reading: ResolvedZarrV3ArrayDocument, members: ArrayMembersV3
 ) -> tuple[object, ...]:
     """Return a key for what a v3 array document means.
 
@@ -1364,7 +1348,7 @@ def array_key_of(
 
     Parameters
     ----------
-    reading : ZarrV3ArrayMetadataSafeParseResult
+    reading : ResolvedZarrV3ArrayDocument
         The reading of the document, with no problems.
     members : ArrayMembersV3
         The refined members of the document.
@@ -1380,7 +1364,7 @@ def array_key_of(
 
 
 def canonical_array_document_v3(
-    reading: ZarrV3ArrayMetadataSafeParseResult, members: ArrayMembersV3
+    reading: ResolvedZarrV3ArrayDocument, members: ArrayMembersV3
 ) -> dict[str, JSONValue]:
     """Return a v3 array document in its simplest equivalent spelling.
 
@@ -1391,7 +1375,7 @@ def canonical_array_document_v3(
 
     Parameters
     ----------
-    reading : ZarrV3ArrayMetadataSafeParseResult
+    reading : ResolvedZarrV3ArrayDocument
         The reading of the document, with no problems.
     members : ArrayMembersV3
         The refined members of the document.
@@ -1434,78 +1418,13 @@ def _codec_spelled(stage: Stage) -> JSONValue:
     return spelled
 
 
-def safe_parse_array_metadata_v3(
+def resolve_array_document_v3(
     value: object, *, context: ZarrV3Context = CORE_AND_EXTENSIONS_CONTEXT
-) -> ZarrV3ArrayMetadataSafeParseResult:
-    """Read `value` as a v3 array document in `context` and return the reading.
-
-    A document with a problem does not raise. Its reading lists every problem and has no
-    model. The reading holds each declaration as `context` read it: an
-    `AcceptedDeclaration` read by the definition that claims its name, an
-    `UnclaimedDeclaration`, or a `RefusedDeclaration`. It also pairs each codec with the
-    chunk it receives.
-
-    To apply a policy over the declarations, for example to allow only the core spec's
-    declarations, iterate over the reading's `declarations()`. A value that is not an
-    object has no declarations.
-
-    Parameters
-    ----------
-    value : object
-        The document to read.
-    context : ZarrV3Context, optional
-        The context to read the document in. Defaults to `CORE_AND_EXTENSIONS_CONTEXT`.
-
-    Returns
-    -------
-    ZarrV3ArrayMetadataSafeParseResult
-        The reading. Its `metadata` is the document's model when `problems` is empty,
-        and None otherwise.
-
-    Raises
-    ------
-    TypeError
-        If `context` is not a `ZarrV3Context`.
-
-    See Also
-    --------
-    safe_parse_openable_node_metadata_v3 : Report unclaimed declarations as problems.
-
-    Notes
-    -----
-    The read checks:
-
-    - The structure: every required member is present, and each member has its type.
-    - Each declaration, through the definition that claims its name in `context`.
-      Examples of problems: a gzip `level` out of range, or a member that a codec's
-      configuration does not declare.
-    - The chunk grid, against the shape. Example: a regular grid with chunk lengths for
-      two dimensions, over an array with three.
-    - The fill value, against the data type as `context` read it. Example: an `int8`
-      fill value of 300.
-    - The codecs, as a pipeline, in order, each against the chunk it receives. Examples:
-      a `transpose` whose `order` has a different number of axes, or a shard that its
-      inner chunks do not divide. A shard's inner and index codecs are checked too.
-    - The dimension names, against the shape. There is one name for each dimension.
-
-    A name that nothing in `context` claims is not checked. Neither is a fill value of a
-    data type with such a name. After a codec with such a name, the next codec receives
-    a chunk with unknown shape and data type.
-
-    The last four checks compare one member with another. They run only on a document
-    that meets the conditions listed under "Checks across the document" on the docs
-    page "What the readers check". Any other document reports the problems of each
-    member and of each declaration on its own. Its codecs are not read as a pipeline.
-    Fixing one of those problems can therefore reveal a problem between two members.
-
-    Unknown top-level members are allowed, and are held in `extra_fields`. A reader must
-    understand each one that does not say `"must_understand": false`. The model reports
-    these as `must_understand_fields`. It reports every declaration a reader must
-    understand, at any depth, as `unclaimed_declarations`.
-    """
+) -> ResolvedZarrV3ArrayDocument:
+    """Read `value` as a v3 array document in `context` and return the reading."""
     require_context(context, ZarrV3Context)
     reading, members = read_array_v3(value, context)
     if members is None:
         return reading
     model = ZarrV3ArrayMetadata._of(members.document, context, reading, members)  # pyright: ignore[reportPrivateUsage]
-    return safe_parse_result_of(model)
+    return resolved_document_of(model)

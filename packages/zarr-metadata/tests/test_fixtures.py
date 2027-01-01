@@ -105,8 +105,8 @@ def test_every_fixture_is_read() -> None:
 )
 def test_document(path: Path) -> None:
     reading = READERS[_directory(path)](json.loads(path.read_text()))
-    assert reading.problems == ()
-    assert _unclaimed(reading.declarations()) == UNCLAIMED.get(
+    assert reading.metadata is not None
+    assert _unclaimed(reading.metadata.declarations()) == UNCLAIMED.get(
         path.relative_to(TESTS).as_posix(), []
     )
 

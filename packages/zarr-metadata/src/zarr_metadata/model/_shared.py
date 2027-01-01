@@ -10,10 +10,8 @@ from __future__ import annotations
 import dataclasses
 import functools
 import json
-from abc import ABC, abstractmethod
-from dataclasses import dataclass
 from itertools import repeat
-from typing import TYPE_CHECKING, Any, Generic, Protocol, TypeGuard, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Protocol, TypeGuard, TypeVar, cast
 
 from zarr_metadata._json import (
     JSON_DEPTH,
@@ -42,7 +40,7 @@ from zarr_metadata.definition._definition import (
 from zarr_metadata.v3._definition import ExtraFieldDefinition
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+    from collections.abc import Callable, Iterable, Mapping, Sequence
 
     from zarr_metadata._common import JSONValue
     from zarr_metadata._typed_json import Loc
@@ -605,44 +603,14 @@ def dimension_lengths(
     return tuple(value), ()
 
 
-ModelT_co = TypeVar("ModelT_co", covariant=True)
-"""The model class of a `SafeParseResult`."""
-
 ResultT_co = TypeVar("ResultT_co", covariant=True)
-"""The result class of a model."""
+"""The class of the resolved document that a model holds."""
 
 
-@dataclass(frozen=True, slots=True)
-class SafeParseResult(ABC, Generic[ModelT_co]):
-    """What a `safe_parse_*` function returns instead of raising.
+class _HoldsResolvedDocument(Protocol[ResultT_co]):
+    """A model: an object that returns its resolved document."""
 
-    It holds every problem found, and the model when there are no problems. Each
-    `safe_parse_*` function returns a subclass, such as
-    `ZarrV3ArrayMetadataSafeParseResult`. A subclass can hold more, such as the
-    declarations of the document. An instance is frozen. This class is abstract, and
-    only a subclass can be built.
-    """
-
-    problems: tuple[ValidationProblem, ...]
-    """Every problem found. Empty when the input is valid in the context."""
-    metadata: ModelT_co | None = None
-    """The model when `problems` is empty, None otherwise."""
-
-    @abstractmethod
-    def declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
-        """Yield every declaration in the input with its location.
-
-        Yields
-        ------
-        tuple of (Loc, ResolvedDeclaration)
-            The location of a declaration, and the declaration as the context read it.
-        """
-
-
-class _HoldsSafeParseResult(Protocol[ResultT_co]):
-    """A model: an object that returns the result of parsing its document."""
-
-    def _safe_parse_result(self) -> ResultT_co: ...
+    def _resolved_document(self) -> ResultT_co: ...
 
 
 def refined_document(
@@ -678,23 +646,9 @@ def refined_document(
     }
 
 
-def safe_parse_result_of(model: _HoldsSafeParseResult[ResultT_co]) -> ResultT_co:
-    """Return the result of parsing the document that `model` holds.
-
-    The result has no problems, and its `metadata` is `model`. Unpickling a result
-    that held a model rebuilds it with this function.
-
-    Parameters
-    ----------
-    model : _HoldsSafeParseResult
-        A model.
-
-    Returns
-    -------
-    SafeParseResult
-        The result of the model's class.
-    """
-    return model._safe_parse_result()  # pyright: ignore[reportPrivateUsage]
+def resolved_document_of(model: _HoldsResolvedDocument[ResultT_co]) -> ResultT_co:
+    """Return the resolved document that `model` holds, whose `metadata` is `model`."""
+    return model._resolved_document()  # pyright: ignore[reportPrivateUsage]
 
 
 StoreKey = TypeVar("StoreKey", bound=str)

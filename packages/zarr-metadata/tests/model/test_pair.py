@@ -21,16 +21,15 @@ from zarr_metadata.definition import (
 )
 from zarr_metadata.model import (
     UNSET,
+    SafeParseResult,
     ZarrV3ArrayMetadata,
     ZarrV3ConsolidatedMetadata,
-    ZarrV3ConsolidatedMetadataSafeParseResult,
     ZarrV3GroupMetadata,
-    ZarrV3GroupMetadataSafeParseResult,
     safe_parse_array_metadata_v3,
     safe_parse_consolidated_metadata_v3,
     safe_parse_group_metadata_v3,
 )
-from zarr_metadata.model._shared import safe_parse_result_of
+from zarr_metadata.model._array_v3 import resolve_array_document_v3
 from zarr_metadata.problems import MetadataValidationError
 from zarr_metadata.v3.codec.bytes import BYTES_CODEC
 from zarr_metadata.v3.codec.zstd import ZSTD_CODEC
@@ -122,11 +121,11 @@ def test_properties_are_what_the_reading_holds() -> None:
     )
 
 
-def test_a_reading_without_problems_builds_the_model_without_reading_again() -> None:
-    """`safe_parse_array_metadata_v3` passes its reading to the model it builds, so the model's `pipeline` is that reading's pipeline, not a second one."""
-    reading = safe_parse_array_metadata_v3(ARRAY)
-    assert reading.metadata is not None
-    assert reading.metadata.pipeline is reading.pipeline
+def test_a_record_without_problems_builds_the_model_without_reading_again() -> None:
+    """`resolve_array_document_v3` passes its record to the model it builds, so the model's `pipeline` is that record's pipeline, not a second one."""
+    record = resolve_array_document_v3(ARRAY)
+    assert record.metadata is not None
+    assert record.metadata.pipeline is record.pipeline
 
 
 def test_error_a_document_with_a_problem_is_refused_at_construction() -> None:
@@ -632,7 +631,6 @@ def test_consolidated_metadata_reads_on_its_own() -> None:
     reading = safe_parse_consolidated_metadata_v3(MEMBER, context=CORE_CONTEXT)
     assert reading.problems == ()
     assert reading.metadata == held
-    assert safe_parse_result_of(held).metadata is held
 
 
 def test_error_consolidated_metadata_with_a_problem_is_refused_at_the_documents_path() -> None:
@@ -696,12 +694,9 @@ def test_a_context_conflict_says_where_each_conflict_sits() -> None:
 def test_with_context_moves_every_listed_model_without_reading_again(
     build: Callable[[], ZarrV3ConsolidatedMetadata | None],
 ) -> None:
-    """However consolidated metadata was built, its reading holds it, and each listed model's reading holds that model. `with_context` into a context that reads every claim identically moves every listed model to the new context without reading again."""
+    """`with_context` into a context that reads every claim identically moves every listed model to the new context without reading again."""
     held = build()
     assert held is not None
-    assert safe_parse_result_of(held).metadata is held
-    for node in held.metadata.values():
-        assert safe_parse_result_of(node).metadata is node
     context = CORE_CONTEXT.union(ZarrV3Context(codecs=[ZSTD_CODEC]))
     moved = held.with_context(context)
     assert moved.context is context
@@ -712,7 +707,6 @@ def test_with_context_moves_every_listed_model_without_reading_again(
     assert after.pipeline is before.pipeline  # not read again
     for node in moved.metadata.values():
         assert node.context is context
-        assert safe_parse_result_of(node).metadata is node
     # What the model and each listed model computed moves with it, and is
     # what a read in the new context computes.
     hash(held)
@@ -785,23 +779,20 @@ def test_a_models_views_cannot_be_changed_in_place(
     ids=["group", "consolidated", "group-problem", "member", "member-problem"],
 )
 def test_a_group_or_consolidated_reading_pickles_and_copies(
-    reading: ZarrV3GroupMetadataSafeParseResult | ZarrV3ConsolidatedMetadataSafeParseResult,
+    reading: SafeParseResult[ZarrV3GroupMetadata] | SafeParseResult[ZarrV3ConsolidatedMetadata],
 ) -> None:
-    """A group's reading and a consolidated-metadata reading pickle and deep-copy, with the model they hold, and compare equal afterwards, as an array's reading does. A reading that holds a model is restored through that model, which reads once."""
+    """The result of a group and of consolidated metadata pickles and deep-copies, with the model it holds, and compares equal afterwards."""
     for again in (pickle.loads(pickle.dumps(reading)), copy.deepcopy(reading)):
         assert again == reading
         assert again.metadata == reading.metadata
-        if again.metadata is not None:
-            assert safe_parse_result_of(again.metadata) == again
 
 
-def test_an_array_reading_pickles_through_its_model() -> None:
-    """An array's reading that holds a model pickles and deep-copies the same way that model does, and is restored as the model's own reading."""
+def test_an_array_result_pickles_and_copies() -> None:
+    """The result of an array pickles and deep-copies, with its model, and compares equal afterwards."""
     reading = safe_parse_array_metadata_v3(ARRAY)
     for again in (pickle.loads(pickle.dumps(reading)), copy.deepcopy(reading)):
         assert again == reading
-        assert again.metadata is not None
-        assert safe_parse_result_of(again.metadata) is again
+        assert again.metadata == reading.metadata
 
 
 def test_error_a_models_declarations_cannot_be_changed_in_place() -> None:

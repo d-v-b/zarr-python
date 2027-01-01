@@ -20,18 +20,16 @@ from zarr_metadata.definition import (
 )
 from zarr_metadata.model import (
     UNSET,
+    SafeParseFailure,
+    SafeParseResult,
     ZarrV2ConsolidatedMetadata,
     ZarrV2GroupMetadata,
-    ZarrV2GroupMetadataSafeParseResult,
     ZarrV2GroupMetadataUpdate,
     ZarrV3ArrayMetadata,
-    ZarrV3ArrayMetadataSafeParseResult,
     ZarrV3ArrayMetadataUpdate,
     ZarrV3ConsolidatedMetadata,
     ZarrV3GroupMetadata,
-    ZarrV3GroupMetadataSafeParseResult,
     ZarrV3GroupMetadataUpdate,
-    ZarrV3UnknownNodeMetadataSafeParseResult,
     node_metadata_from_json_v3,
     node_metadata_from_key_value_v3,
     safe_parse_consolidated_metadata_v3,
@@ -137,7 +135,7 @@ def test_group_v3_bad_attributes() -> None:
 def test_group_zarr_format_rejects_float(
     document: object,
     read: Callable[
-        [object], ZarrV2GroupMetadataSafeParseResult | ZarrV3GroupMetadataSafeParseResult
+        [object], SafeParseResult[ZarrV2GroupMetadata] | SafeParseResult[ZarrV3GroupMetadata]
     ],
 ) -> None:
     """Integer-valued floats do not satisfy integer format literals. The float is the wrong type, as `4.0` is in `shape` and `1.0` in a codec's integer literal."""
@@ -422,7 +420,9 @@ def test_a_listing_key_too_long_to_write_is_shown_by_its_size(
     interpreter_writes_4300_digits: None,
 ) -> None:
     member = {"kind": "inline", "must_understand": False, "metadata": {10**5000: 1}}
-    (problem,) = safe_parse_consolidated_metadata_v3(member).problems
+    failure = safe_parse_consolidated_metadata_v3(member)
+    assert isinstance(failure, SafeParseFailure)
+    (problem,) = failure.problems
     assert problem.message == f"non-string key an integer of {(10**5000).bit_length()} bits"
 
 
@@ -723,7 +723,7 @@ def test_consolidated_metadata_reads_each_document_it_lists(
     assert reading.problems == ()
     assert reading.metadata is not None
     assert list(reading.metadata.metadata) == paths
-    assert [loc for loc, _ in reading.declarations()] == locs
+    assert [loc for loc, _ in reading.metadata.declarations()] == locs
     assert reading.metadata == ZarrV3ConsolidatedMetadata(member)
 
 
@@ -900,9 +900,7 @@ def test_each_document_its_consolidated_metadata_holds_is_read_once() -> None:
 
 def test_error_a_group_document_that_is_not_an_object_reads_as_nothing() -> None:
     not_an_object = ValidationProblem((), "expected an object", "invalid_type")
-    assert safe_parse_group_metadata_v3([1]) == ZarrV3GroupMetadataSafeParseResult(
-        problems=(not_an_object,)
-    )
+    assert safe_parse_group_metadata_v3([1]) == SafeParseFailure(problems=(not_an_object,))
 
 
 def test_error_a_group_document_with_a_problem_reads_as_no_model() -> None:
@@ -940,31 +938,23 @@ def test_error_consolidated_metadata_with_a_problem_reads_as_no_model(
 
 
 @pytest.mark.parametrize(
-    ("document", "reading", "problems"),
+    ("document", "model", "problems"),
     [
-        (_array(), ZarrV3ArrayMetadataSafeParseResult, []),
-        (_group(attributes={"a": 1}), ZarrV3GroupMetadataSafeParseResult, []),
-        (
-            _array(fill_value=300),
-            ZarrV3ArrayMetadataSafeParseResult,
-            [(("fill_value",), "invalid_value")],
-        ),
-        (
-            _group(attributes=5),
-            ZarrV3GroupMetadataSafeParseResult,
-            [(("attributes",), "invalid_type")],
-        ),
+        (_array(), ZarrV3ArrayMetadata, []),
+        (_group(attributes={"a": 1}), ZarrV3GroupMetadata, []),
+        (_array(fill_value=300), None, [(("fill_value",), "invalid_value")]),
+        (_group(attributes=5), None, [(("attributes",), "invalid_type")]),
     ],
     ids=["array", "group", "array-with-a-problem", "group-with-a-problem"],
 )
 def test_a_node_is_read_as_the_node_its_node_type_says(
     document: dict[str, object],
-    reading: type[ZarrV3ArrayMetadataSafeParseResult | ZarrV3GroupMetadataSafeParseResult],
+    model: type[ZarrV3ArrayMetadata | ZarrV3GroupMetadata] | None,
     problems: list[tuple[tuple[str | int, ...], str]],
 ) -> None:
     """The node is read the same way its own read would read it, and it has a model only when it has no problem."""
     read = safe_parse_node_metadata_v3(document)
-    assert type(read) is reading
+    assert (None if read.metadata is None else type(read.metadata)) is model
     assert [(p.loc, p.kind) for p in read.problems] == problems
     assert [(p.loc, p.kind) for p in safe_parse_node_metadata_v3(document).problems] == problems
     assert (read.metadata is not None) is (len(problems) == 0)
@@ -978,16 +968,16 @@ def test_a_node_is_read_as_the_node_its_node_type_says(
 def test_error_a_node_type_the_spec_does_not_define(node_type: object, kind: str) -> None:
     """Only the document's `zarr_format` (3 here) is read, so nothing else is checked."""
     read = safe_parse_node_metadata_v3({**_array(), "node_type": node_type, "shape": "not a shape"})
-    assert isinstance(read, ZarrV3UnknownNodeMetadataSafeParseResult)
+    assert isinstance(read, SafeParseFailure)
     assert [(p.loc, p.kind) for p in read.problems] == [(("node_type",), kind)]
     assert read.metadata is None
-    assert list(read.declarations()) == []
+    assert read.declarations == ()
 
 
 def test_error_a_document_without_a_node_type() -> None:
     document = {key: value for key, value in _array().items() if key != "node_type"}
     read = safe_parse_node_metadata_v3(document)
-    assert isinstance(read, ZarrV3UnknownNodeMetadataSafeParseResult)
+    assert isinstance(read, SafeParseFailure)
     assert [(p.loc, p.kind) for p in read.problems] == [(("node_type",), "missing_key")]
 
 
@@ -1020,7 +1010,7 @@ def test_error_a_document_of_another_format_says_so(
     document: dict[str, object], problems: list[tuple[tuple[str | int, ...], str]]
 ) -> None:
     read = safe_parse_node_metadata_v3(document)
-    assert isinstance(read, ZarrV3UnknownNodeMetadataSafeParseResult)
+    assert isinstance(read, SafeParseFailure)
     assert [(p.loc, p.kind) for p in read.problems] == problems
     # The validator reads a node's type as the reader does.
     assert [(p.loc, p.kind) for p in safe_parse_node_metadata_v3(document).problems] == problems
@@ -1028,7 +1018,7 @@ def test_error_a_document_of_another_format_says_so(
 
 def test_error_a_node_that_is_not_an_object() -> None:
     read = safe_parse_node_metadata_v3([_array()])
-    assert isinstance(read, ZarrV3UnknownNodeMetadataSafeParseResult)
+    assert isinstance(read, SafeParseFailure)
     assert [(p.loc, p.kind) for p in read.problems] == [((), "invalid_type")]
 
 
@@ -1414,7 +1404,9 @@ def test_error_a_listed_group_s_own_listing_holds_the_documents_the_group_lists(
     agreed = _inline(b=_group(consolidated_metadata=_inline(c=same)), **{"b/c": same})
     assert safe_parse_consolidated_metadata_v3(agreed).problems == ()
     contradicted = _inline(b=_group(consolidated_metadata=_inline(c=other)), **{"b/c": same})
-    found = safe_parse_consolidated_metadata_v3(contradicted).problems
+    failure = safe_parse_consolidated_metadata_v3(contradicted)
+    assert isinstance(failure, SafeParseFailure)
+    found = failure.problems
     at = ("metadata", "b", "consolidated_metadata", "metadata", "c")
     assert [(p.loc, p.kind) for p in found] == [(at, "invalid_value")]
     assert "/b/c" in found[0].message
