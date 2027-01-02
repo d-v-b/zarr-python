@@ -32,12 +32,12 @@ from zarr_metadata.definition._definition import (
     ResolvedDeclaration,
     UnclaimedDeclaration,
     declarations_of,
-    default_fill_value,
-    fill_value_problems,
+    get_default_fill_value,
     held,
     resolve,
     spelled_canonically,
     typed_document,
+    validate_fill_value,
 )
 from zarr_metadata.model._json_writer import DEFAULT_JSON_WRITER, JSONWriter, JSONWriterLike
 from zarr_metadata.model._keyed import Keyed
@@ -198,10 +198,10 @@ class ResolvedZarrV2ArrayDocument:
     """The location of the document's declarations in what was read.
 
     `()` for a document read alone. `(".zarray",)` for the documents of a node. The
-    `declarations()` of a model are located in its merged document, at `()`.
+    `iter_declarations()` of a model are located in its merged document, at `()`.
     """
 
-    def declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
+    def iter_declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
         """Yield each declaration in the document with its location under `at`.
 
         The order is the dtype, then the compressor, then each filter at its index. Each
@@ -354,7 +354,7 @@ def compare_members_v2(
         )
     # The fill value is checked against the dtype the context read. If
     # nothing in the context claims the dtype, the fill value is not checked.
-    problems.extend(fill_value_problems(dtype, document["fill_value"], ("fill_value",)))
+    problems.extend(validate_fill_value(dtype, document["fill_value"], ("fill_value",)))
     return problems
 
 
@@ -691,7 +691,7 @@ class ZarrV2ArrayMetadata(Keyed):
     members of an object is not compared.
 
     `replace` reads new members in the model's context. `with_context` and
-    `refined_in` read the document in another context. Pickling stores the document
+    `refine` read the document in another context. Pickling stores the document
     and the context.
     """
 
@@ -767,7 +767,7 @@ class ZarrV2ArrayMetadata(Keyed):
         # and this model as its `metadata`.
         return self._reading
 
-    def declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
+    def iter_declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
         """Yield every declaration in the document with its location.
 
         The order is the dtype at `("dtype",)`, then the compressor at `("compressor",)`,
@@ -781,7 +781,7 @@ class ZarrV2ArrayMetadata(Keyed):
             The location of a declaration in the document, and the declaration as the
             context read it.
         """
-        return resolved_document_of(self).declarations()
+        return resolved_document_of(self).iter_declarations()
 
     def to_json(self) -> ZarrV2ArrayMetadataJSON:
         """Return the merged document as new JSON.
@@ -862,7 +862,7 @@ class ZarrV2ArrayMetadata(Keyed):
 
     def _claims(self) -> Claims:
         """Return the claim the context made for each name the document uses."""
-        return claims_of(self._reading.declarations())
+        return claims_of(self._reading.iter_declarations())
 
     def __reduce__(self) -> tuple[type[ZarrV2ArrayMetadata], tuple[object, ZarrV2Context]]:
         return type(self), (self._document, self._context)
@@ -906,7 +906,7 @@ class ZarrV2ArrayMetadata(Keyed):
         """The declarations that nothing in the context claims, by location.
 
         The mapping is empty when the context claims the dtype and every codec. Each
-        location is the one `declarations()` gives. A field type of a struct
+        location is the one `iter_declarations()` gives. A field type of a struct
         dtype is located at its record and position.
 
         Use it to decide whether a reader can open the array. A reader cannot decode
@@ -914,7 +914,7 @@ class ZarrV2ArrayMetadata(Keyed):
         reader understands. The model only reports these declarations. Refusing to open
         is up to the reader.
         """
-        return unclaimed_declarations_of(self._reading.declarations())
+        return unclaimed_declarations_of(self._reading.iter_declarations())
 
     @property
     def attributes(self) -> Mapping[str, JSONValue]:
@@ -1024,8 +1024,8 @@ class ZarrV2ArrayMetadata(Keyed):
         `to_key_value` to get identical bytes for equal models. Those bytes are a key
         for what the document means.
 
-        The dtype, the compressor and each filter are written as `canonical_of` writes
-        them. The fill value is written as `canonical_fill_value` writes it for the
+        The dtype, the compressor and each filter are written as `canonicalize_declaration` writes
+        them. The fill value is written as `canonicalize_fill_value` writes it for the
         dtype. A `dimension_separator` of `"."` and empty `attributes` are left out,
         because a document without them means the same. Everything else is kept
         unchanged: `shape`, `chunks`, `order`, the attributes, the members the spec does
@@ -1067,7 +1067,7 @@ class ZarrV2ArrayMetadata(Keyed):
             return self._carried_to(self._of(self._document, context, self._reading, self._members))
         return type(self)(self._document, context=context)
 
-    def refined_in(self, context: ZarrV2Context = CORE_V2_CONTEXT) -> ZarrV2ArrayMetadata:
+    def refine(self, context: ZarrV2Context = CORE_V2_CONTEXT) -> ZarrV2ArrayMetadata:
         """Return this document read in a context that contradicts none of its claims.
 
         `context` may claim names that this model's context left unclaimed. The method
@@ -1098,7 +1098,7 @@ class ZarrV2ArrayMetadata(Keyed):
         found = disagreements(context, self._model_claims)
         if len(found.conflicts) != 0:
             raise ContextConflictError(
-                located_conflicts(self._reading.declarations(), found.conflicts)
+                located_conflicts(self._reading.iter_declarations(), found.conflicts)
             )
         return self.with_context(context)
 
@@ -1232,7 +1232,7 @@ class ZarrV2ArrayMetadata(Keyed):
         mapping : Mapping of str to bytes
             Store keys and the bytes stored at them. `.zarray` is required. The
             attributes are read from `.zattrs` when that key exists. Every other key is
-            ignored, including a `.zgroup`. `node_metadata_from_key_value_v2` reports a
+            ignored, including a `.zgroup`. `parse_node_metadata_from_key_value_v2` reports a
             `.zgroup` beside the `.zarray` as a problem.
         context : ZarrV2Context, optional
             The context to read the document in. Defaults to `CORE_V2_CONTEXT`.
@@ -1308,7 +1308,7 @@ def _derived_fill_value(document: Mapping[str, object], context: ZarrV2Context) 
     dtype, problems = resolve(document["dtype"], ZarrV2DataTypeDefinition, context)
     if len(problems) != 0:
         return document["fill_value"]
-    found = default_fill_value(dtype)
+    found = get_default_fill_value(dtype)
     if found is UNSET:
         default, _ = resolve(_DEFAULT_MEMBERS["dtype"], ZarrV2DataTypeDefinition, context)
         return document["fill_value"] if dtype == default else None
@@ -1326,7 +1326,7 @@ _DERIVED_MEMBERS: Final[Mapping[str, Callable[[Mapping[str, object], ZarrV2Conte
 """The members that `ZarrV2ArrayMetadata.create_default` derives from another member."""
 
 
-def default_array_metadata_v2(
+def create_default_array_metadata_json_v2(
     *, context: ZarrV2Context = CORE_V2_CONTEXT, **members: Unpack[ZarrV2ArrayMetadataUpdate]
 ) -> ZarrV2ArrayMetadataJSON:
     """Return the document that `ZarrV2ArrayMetadata.create_default` reads.

@@ -20,7 +20,7 @@ from zarr_metadata.definition import (
     EmptyConfiguration,
     Nested,
     ResolvedDeclaration,
-    canonical_of,
+    canonicalize_declaration,
     resolve,
 )
 from zarr_metadata.model import (
@@ -47,7 +47,7 @@ from zarr_metadata.v3.definition import (
     ZarrV3CodecDeclaration,
     ZarrV3Context,
     ZarrV3DataTypeDeclaration,
-    codec_for_chunk,
+    canonicalize_codec_for_chunk,
 )
 
 if TYPE_CHECKING:
@@ -705,7 +705,7 @@ def _simplest(codecs: list[JSONValue], chunk: Chunk) -> list[JSONValue]:
     """Each codec of a pipeline that receives `chunk`, in its simplest spelling for the chunk it receives."""
     stages, problems = _read(codecs, chunk)
     assert problems == ()
-    return [codec_for_chunk(stage) for stage in stages]
+    return [canonicalize_codec_for_chunk(stage) for stage in stages]
 
 
 @pytest.mark.parametrize(
@@ -745,14 +745,14 @@ def _simplest(codecs: list[JSONValue], chunk: Chunk) -> list[JSONValue]:
 def test_a_codec_is_written_in_the_simplest_spelling_for_the_chunk_it_receives(
     data_type: JSONValue, codecs: list[JSONValue], simplest: list[JSONValue]
 ) -> None:
-    """`codec_for_chunk` writes each codec as its `chunk_canonical` simplifies it for the chunk it receives, and each codec of a pipeline it contains for the chunk that one receives. A codec with nothing to simplify is written as `canonical_of` writes it."""
+    """`canonicalize_codec_for_chunk` writes each codec as its `chunk_canonical` simplifies it for the chunk it receives, and each codec of a pipeline it contains for the chunk that one receives. A codec with nothing to simplify is written as `canonicalize_declaration` writes it."""
     found = _simplest(codecs, _of(data_type))
     assert json_text(found) == json_text(simplest)
     # The simplest spelling reads without a problem, and has nothing left to simplify.
     assert json_text(_simplest(found, _of(data_type))) == json_text(simplest)
     stages, _ = _read(simplest, _of(data_type))
-    assert [codec_for_chunk(stage) for stage in stages] == [
-        canonical_of(stage.codec, ()) for stage in stages
+    assert [canonicalize_codec_for_chunk(stage) for stage in stages] == [
+        canonicalize_declaration(stage.codec, ()) for stage in stages
     ]
 
 
@@ -761,12 +761,12 @@ def test_a_codec_with_a_problem_for_its_chunk_is_not_simplified() -> None:
     # `bytes` does not encode values that vary in size, and `gzip` requires a level.
     stages, problems = _read([LITTLE, {"name": "gzip", "configuration": {}}], _of("string"))
     assert [problem.loc for problem in problems] == [(1, "configuration", "level"), (0,)]
-    assert [codec_for_chunk(stage) for stage in stages] == [LITTLE, None]
+    assert [canonicalize_codec_for_chunk(stage) for stage in stages] == [LITTLE, None]
     # A `chunk_canonical` that would drop the `endian` whatever the chunk is not asked either.
     eager = _bytes_with(lambda configuration, nested, chunk: {})
     stages, problems = read_pipeline([eager], _of("string"))
     assert [problem.loc for problem in problems] == [(0,)]
-    assert codec_for_chunk(stages[0]) == {
+    assert canonicalize_codec_for_chunk(stages[0]) == {
         "name": "acme.bytes",
         "configuration": {"endian": "little"},
     }
@@ -801,7 +801,7 @@ def test_a_chunk_canonical_that_simplifies_its_own_members_is_taken_at_its_word(
         LITTLE,
         GZIP,
     )
-    assert codec_for_chunk(stage) == {
+    assert canonicalize_codec_for_chunk(stage) == {
         "name": "acme.leveled",
         "configuration": {"codecs": (LITTLE, GZIP)},
     }
@@ -829,16 +829,22 @@ def test_a_codec_that_holds_a_refused_declaration_has_no_simplest_spelling(
     """A codec that holds a declaration its definition refused, at any depth, has no simplest spelling, and its `chunk_canonical` is not asked."""
     asked: list[object] = []
     stage = _leveled(lambda configuration, nested, chunk: asked.append(configuration), LITTLE, held)
-    assert codec_for_chunk(stage) is None
+    assert canonicalize_codec_for_chunk(stage) is None
     assert asked == []
 
 
-def test_a_codec_with_the_default_chunk_canonical_is_written_as_canonical_of_writes_it() -> None:
-    """A codec whose definition keeps the default `chunk_canonical` is simplified for no chunk: it is written as `canonical_of` writes it, though a `bytes` codec drops its `endian` for the same chunk."""
+def test_a_codec_with_the_default_chunk_canonical_is_written_as_canonicalize_declaration_writes_it() -> (
+    None
+):
+    """A codec whose definition keeps the default `chunk_canonical` is simplified for no chunk: it is written as `canonicalize_declaration` writes it, though a `bytes` codec drops its `endian` for the same chunk."""
     plain = dataclasses.replace(BYTES_CODEC, name="acme.bytes", chunk_canonical=unchanged_for_chunk)
     declaration = {"name": "acme.bytes", "configuration": {"endian": "little"}}
     codec = resolve(declaration, CodecDefinition, CONTEXT.union(ZarrV3Context(codecs=[plain])))[0]
-    assert codec_for_chunk(_stage(codec, CHUNK)) == declaration == canonical_of(codec, ())
+    assert (
+        canonicalize_codec_for_chunk(_stage(codec, CHUNK))
+        == declaration
+        == canonicalize_declaration(codec, ())
+    )
 
 
 def _bytes_with(chunk_canonical: object) -> ResolvedDeclaration[CodecDefinition[Any]]:
@@ -857,14 +863,14 @@ def _stage(codec: ResolvedDeclaration[CodecDefinition[Any]], chunk: Chunk) -> St
 def test_error_a_chunk_canonical_the_definition_does_not_allow() -> None:
     stage = _stage(_bytes_with(lambda configuration, nested, chunk: {"endian": "middle"}), CHUNK)
     with pytest.raises(ValueError, match="'acme.bytes': its chunk_canonical gave"):
-        codec_for_chunk(stage)
+        canonicalize_codec_for_chunk(stage)
 
 
 def test_error_a_chunk_canonical_the_chunk_rules_do_not_allow() -> None:
     # A value of `uint16` takes two bytes, so the chunk rules require `endian`.
     stage = _stage(_bytes_with(lambda configuration, nested, chunk: {}), _of("uint16"))
     with pytest.raises(ValueError, match="'acme.bytes': its chunk_canonical gave {}, which"):
-        codec_for_chunk(stage)
+        canonicalize_codec_for_chunk(stage)
 
 
 def test_error_a_chunk_canonical_with_something_left_to_simplify() -> None:
@@ -878,7 +884,7 @@ def test_error_a_chunk_canonical_with_something_left_to_simplify() -> None:
     with pytest.raises(
         ValueError, match="'acme.bytes': its chunk_canonical gave .* not the simplest"
     ):
-        codec_for_chunk(stage)
+        canonicalize_codec_for_chunk(stage)
 
 
 @pytest.mark.parametrize(
@@ -888,7 +894,7 @@ def test_error_a_chunk_canonical_that_gives_something_else(given: object) -> Non
     """A result that is not an object of JSON is refused by name, before anything reads it."""
     stage = _stage(_bytes_with(lambda configuration, nested, chunk: given), CHUNK)
     with pytest.raises(TypeError, match="'acme.bytes': its chunk_canonical gives a configuration"):
-        codec_for_chunk(stage)
+        canonicalize_codec_for_chunk(stage)
 
 
 def test_error_a_chunk_canonical_that_adds_a_nested_declaration() -> None:
@@ -901,7 +907,7 @@ def test_error_a_chunk_canonical_that_adds_a_nested_declaration() -> None:
         return {"codecs": (*configuration["codecs"], added)}
 
     with pytest.raises(ValueError, match="expected no declaration that the codec did not hold"):
-        codec_for_chunk(_leveled(chunk_canonical, LITTLE, GZIP))
+        canonicalize_codec_for_chunk(_leveled(chunk_canonical, LITTLE, GZIP))
 
 
 def test_error_a_chunk_canonical_that_raises_says_whose_it_is() -> None:
@@ -911,7 +917,7 @@ def test_error_a_chunk_canonical_that_raises_says_whose_it_is() -> None:
         raise KeyError("endian")
 
     with pytest.raises(KeyError) as raised:
-        codec_for_chunk(_stage(_bytes_with(chunk_canonical), CHUNK))
+        canonicalize_codec_for_chunk(_stage(_bytes_with(chunk_canonical), CHUNK))
     assert raised.value.__notes__ == ["raised by the chunk_canonical of 'acme.bytes'"]
 
 
@@ -923,7 +929,7 @@ def test_error_a_chunk_canonical_that_writes_to_the_configuration() -> None:
         return configuration
 
     with pytest.raises(TypeError, match="does not support item deletion"):
-        codec_for_chunk(_stage(_bytes_with(chunk_canonical), CHUNK))
+        canonicalize_codec_for_chunk(_stage(_bytes_with(chunk_canonical), CHUNK))
 
 
 def test_error_a_chunk_canonical_that_changes_a_nested_declaration() -> None:
@@ -944,7 +950,7 @@ def test_error_a_chunk_canonical_that_changes_a_nested_declaration() -> None:
     codec = resolve(declaration, CodecDefinition, CONTEXT.union(ZarrV3Context(codecs=[holder])))[0]
     assert isinstance(codec, AcceptedDeclaration)
     with pytest.raises(ValueError, match="expected the nested declaration to stay as it is"):
-        codec_for_chunk(_stage(codec, CHUNK))
+        canonicalize_codec_for_chunk(_stage(codec, CHUNK))
 
 
 def test_a_chunk_canonical_receives_the_configuration_in_its_simplest_spelling() -> None:
@@ -970,7 +976,7 @@ def test_a_chunk_canonical_receives_the_configuration_in_its_simplest_spelling()
         },
     }
     codec = resolve(declaration, CodecDefinition, CONTEXT.union(ZarrV3Context(codecs=[shard])))[0]
-    written = codec_for_chunk(_stage(codec, _of("uint8")))
+    written = canonicalize_codec_for_chunk(_stage(codec, _of("uint8")))
     # Each inner value takes one byte, an index value eight, and `end` is the default location.
     simplest: JSONValue = {
         "chunk_shape": [2, 1],

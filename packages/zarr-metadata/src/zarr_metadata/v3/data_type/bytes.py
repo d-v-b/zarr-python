@@ -8,7 +8,7 @@ import base64
 from typing import Final
 
 from zarr_metadata._common import EmptyConfiguration
-from zarr_metadata._numpy import Base64Bytes, base64_bytes, base64_spelling
+from zarr_metadata._numpy import Base64Bytes, base64_spelling, parse_base64_bytes
 from zarr_metadata.definition._definition import (
     ConstantFillValue,
     Nested,
@@ -22,7 +22,7 @@ from zarr_metadata.v3._types.data_type import (
     BytesDataTypeName,
     BytesFillValue,
 )
-from zarr_metadata.v3.data_type._byte import base64_fill_value_rules, vlen_bytes_codec
+from zarr_metadata.v3.data_type._byte import validate_base64_fill_value, vlen_bytes_codec
 
 
 def _fill_value_canonical(
@@ -44,7 +44,7 @@ BYTES_DATA_TYPE: Final = DataTypeDefinition(
     configuration=EmptyConfiguration,
     fill_value=BytesFillValue,
     fill_value_default=ConstantFillValue(""),
-    fill_value_rules=base64_fill_value_rules,
+    fill_value_rules=validate_base64_fill_value,
     fill_value_canonical=_fill_value_canonical,
     storage=variable_length,
     array_bytes_codec_default=vlen_bytes_codec,
@@ -69,6 +69,6 @@ __all__ = [
     "Base64Bytes",
     "BytesDataTypeName",
     "BytesFillValue",
-    "base64_bytes",
-    "base64_fill_value_rules",
+    "parse_base64_bytes",
+    "validate_base64_fill_value",
 ]

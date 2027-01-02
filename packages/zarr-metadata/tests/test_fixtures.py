@@ -16,8 +16,8 @@ import pytest
 
 from zarr_metadata.definition import (
     UnclaimedDeclaration,
-    fill_value_problems,
     resolve,
+    validate_fill_value,
 )
 from zarr_metadata.definition._definition import declarations_of
 from zarr_metadata.model import (
@@ -106,7 +106,7 @@ def test_every_fixture_is_read() -> None:
 def test_document(path: Path) -> None:
     reading = READERS[_directory(path)](json.loads(path.read_text()))
     assert reading.metadata is not None
-    assert _unclaimed(reading.metadata.declarations()) == UNCLAIMED.get(
+    assert _unclaimed(reading.metadata.iter_declarations()) == UNCLAIMED.get(
         path.relative_to(TESTS).as_posix(), []
     )
 
@@ -123,4 +123,4 @@ def test_fill_value(data_type: JSONValue, fill_value: JSONValue) -> None:
     resolved, problems = resolve(data_type, DataTypeDefinition, CORE_AND_EXTENSIONS_CONTEXT)
     assert problems == ()
     assert _unclaimed(declarations_of(resolved)) == []
-    assert fill_value_problems(resolved, fill_value) == ()
+    assert validate_fill_value(resolved, fill_value) == ()

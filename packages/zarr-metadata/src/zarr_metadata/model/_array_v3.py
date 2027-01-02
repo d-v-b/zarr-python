@@ -29,13 +29,13 @@ from zarr_metadata.definition._definition import (
     ResolvedDeclaration,
     UnclaimedDeclaration,
     declarations_of,
-    default_fill_value,
-    fill_value_problems,
+    get_default_fill_value,
     held,
     resolve,
     resolve_refined,
     spelled_canonically,
     typed_document,
+    validate_fill_value,
 )
 from zarr_metadata.model._json_writer import DEFAULT_JSON_WRITER, JSONWriter, JSONWriterLike
 from zarr_metadata.model._keyed import Keyed, normal_key
@@ -72,9 +72,14 @@ from zarr_metadata.v3._definition import (
     DataTypeDefinition,
     StorageTransformerDefinition,
     chunk_grid_lengths,
-    default_array_bytes_codec,
+    get_default_array_bytes_codec,
 )
-from zarr_metadata.v3._pipeline import Stage, codec_for_chunk, read_pipeline, unread_pipeline
+from zarr_metadata.v3._pipeline import (
+    Stage,
+    canonicalize_codec_for_chunk,
+    read_pipeline,
+    unread_pipeline,
+)
 from zarr_metadata.v3.array import (
     ZARR_V3_ARRAY_METADATA_STORE_KEY,
     ZarrV3ArrayMetadataJSON,
@@ -167,7 +172,7 @@ class ResolvedZarrV3ArrayDocument:
     metadata: ZarrV3ArrayMetadata | None = None
     """The model of the document when `problems` is empty, None otherwise."""
 
-    def declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
+    def iter_declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
         """Yield every declaration in the document with its location.
 
         The order is:
@@ -179,7 +184,7 @@ class ResolvedZarrV3ArrayDocument:
         - Each extra field, at `(name,)`.
 
         Each declaration is followed by the declarations nested in it, such as a shard's
-        codecs or a struct's field types. `with_problems` pairs each declaration with
+        codecs or a struct's field types. `iter_declarations_with_problems` pairs each declaration with
         its problems.
 
         Yields
@@ -378,7 +383,7 @@ def compare_members(
     # The fill value is checked against the data type the context read. If
     # nothing in the context claims the data type, the fill value is not
     # checked.
-    problems.extend(fill_value_problems(data_type, document["fill_value"], ("fill_value",)))
+    problems.extend(validate_fill_value(data_type, document["fill_value"], ("fill_value",)))
     # The codecs are read as a pipeline. The first codec receives the
     # grid's chunks, of the array's data type. The codecs are checked in
     # order, each against the chunk it receives.
@@ -432,12 +437,12 @@ def read_extra_fields_v3(
     problems: list[ValidationProblem] = []
     for key, value in fields.items():
         member = {key: value}
-        definition = context.claimant(kind, key)
+        definition = context.find_definition(kind, key)
         refined, found = kind._refined(member, (*at, key), definition)  # pyright: ignore[reportPrivateUsage]
         if isinstance(refined, dict):
             values[key] = refined[key]
             if definition is None:
-                declarations[key] = UnclaimedDeclaration(json=refined, name=key, read_as=kind)
+                declarations[key] = UnclaimedDeclaration(json=refined, name=key, kind=kind)
                 continue
         declarations[key], found = resolve_refined(
             member, refined, found, kind, context, (*at, key)
@@ -544,7 +549,7 @@ class ZarrV3ArrayMetadata(Keyed):
     - `shape`, `fill_value`, `dimension_names` and `attributes` are the values as
       written, read-only at every level.
 
-    `replace` reads new members in this model's context. `with_context` and `refined_in`
+    `replace` reads new members in this model's context. `with_context` and `refine`
     read the document in another context.
 
     Parameters
@@ -655,7 +660,7 @@ class ZarrV3ArrayMetadata(Keyed):
         """
         return self._reading.pipeline
 
-    def declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
+    def iter_declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
         """Yield every declaration in the document with its location.
 
         The order is:
@@ -674,7 +679,7 @@ class ZarrV3ArrayMetadata(Keyed):
             The location of a declaration in the document, and the declaration as the
             context read it.
         """
-        return resolved_document_of(self).declarations()
+        return resolved_document_of(self).iter_declarations()
 
     def to_json(self) -> ZarrV3ArrayMetadataJSON:
         """Return a copy of the document as written.
@@ -730,7 +735,7 @@ class ZarrV3ArrayMetadata(Keyed):
 
     def _claims(self) -> Claims:
         """The claims the context made for each name the document uses."""
-        return claims_of(self._reading.declarations())
+        return claims_of(self._reading.iter_declarations())
 
     def __reduce__(self) -> tuple[type[ZarrV3ArrayMetadata], tuple[object, ZarrV3Context]]:
         # Pickle the pair and read it again on load, so a model's reading
@@ -794,7 +799,7 @@ class ZarrV3ArrayMetadata(Keyed):
         To check a document with such a declaration left out, pass the revised document
         to `safe_parse_openable_node_metadata_v3`.
         """
-        return unclaimed_declarations_of(self._reading.declarations())
+        return unclaimed_declarations_of(self._reading.iter_declarations())
 
     @property
     def must_understand_fields(self) -> dict[str, ZarrV3ExtensionField]:
@@ -924,10 +929,10 @@ class ZarrV3ArrayMetadata(Keyed):
 
         The spelling is:
 
-        - Each declaration is written as `canonical_of` writes it.
-        - Each codec is written as `codec_for_chunk` writes it for the chunk it
+        - Each declaration is written as `canonicalize_declaration` writes it.
+        - Each codec is written as `canonicalize_codec_for_chunk` writes it for the chunk it
           receives.
-        - The fill value is written as `canonical_fill_value` writes it for the data
+        - The fill value is written as `canonicalize_fill_value` writes it for the data
           type.
         - `attributes` and `storage_transformers` are left out when empty. A document
           without them means the same.
@@ -957,7 +962,7 @@ class ZarrV3ArrayMetadata(Keyed):
 
         `context` may claim names that this model's context leaves unclaimed. It may
         leave unclaimed a name that this model's context claims, or claim it with
-        another definition. `refined_in` allows only the first of these. The existing
+        another definition. `refine` allows only the first of these. The existing
         reading is reused when `context` claims every name the document uses
         identically.
 
@@ -984,9 +989,7 @@ class ZarrV3ArrayMetadata(Keyed):
             return self._carried_to(self._of(self._document, context, self._reading, self._members))
         return type(self)(self._document, context=context)
 
-    def refined_in(
-        self, context: ZarrV3Context = CORE_AND_EXTENSIONS_CONTEXT
-    ) -> ZarrV3ArrayMetadata:
+    def refine(self, context: ZarrV3Context = CORE_AND_EXTENSIONS_CONTEXT) -> ZarrV3ArrayMetadata:
         """Return the model of this document read in a context that keeps every claim.
 
         `context` may claim names that this model's context leaves unclaimed. It must
@@ -1020,7 +1023,7 @@ class ZarrV3ArrayMetadata(Keyed):
         found = disagreements(context, self._model_claims)
         if len(found.conflicts) != 0:
             raise ContextConflictError(
-                located_conflicts(self._reading.declarations(), found.conflicts)
+                located_conflicts(self._reading.iter_declarations(), found.conflicts)
             )
         return self.with_context(context)
 
@@ -1249,7 +1252,7 @@ def _derived_fill_value(document: Mapping[str, object], context: ZarrV3Context) 
     data_type, problems = resolve(document["data_type"], DataTypeDefinition, context)
     if len(problems) != 0:
         return document["fill_value"]
-    found = default_fill_value(data_type)
+    found = get_default_fill_value(data_type)
     if found is UNSET:
         default, _ = resolve(_DEFAULT_MEMBERS["data_type"], DataTypeDefinition, context)
         if data_type == default:
@@ -1267,7 +1270,7 @@ def _derived_codecs(document: Mapping[str, object], context: ZarrV3Context) -> o
     data_type, problems = resolve(document["data_type"], DataTypeDefinition, context)
     if len(problems) != 0:
         return document["codecs"]
-    codec = default_array_bytes_codec(data_type)
+    codec = get_default_array_bytes_codec(data_type)
     return document["codecs"] if codec is UNSET else (codec,)
 
 
@@ -1283,7 +1286,7 @@ _DERIVED_MEMBERS: Final[Mapping[str, Callable[[Mapping[str, object], ZarrV3Conte
 """The members that `ZarrV3ArrayMetadata.create_default` derives from another member."""
 
 
-def default_array_metadata_v3(
+def create_default_array_metadata_json_v3(
     *,
     context: ZarrV3Context = CORE_AND_EXTENSIONS_CONTEXT,
     **members: Unpack[ZarrV3ArrayMetadataUpdate],
@@ -1359,7 +1362,7 @@ def array_key_of(
         The key.
     """
     return normal_key(
-        claims_of(reading.declarations()), canonical_array_document_v3(reading, members)
+        claims_of(reading.iter_declarations()), canonical_array_document_v3(reading, members)
     )
 
 
@@ -1401,7 +1404,7 @@ def canonical_array_document_v3(
 
 
 def _codec_spelled(stage: Stage) -> JSONValue:
-    """Return the codec of `stage` as `codec_for_chunk` writes it.
+    """Return the codec of `stage` as `canonicalize_codec_for_chunk` writes it.
 
     `stage` comes from a read that found no problems.
 
@@ -1411,7 +1414,7 @@ def _codec_spelled(stage: Stage) -> JSONValue:
         If the codec has no simplest spelling. A read that found no problems cannot
         produce such a codec.
     """
-    spelled = codec_for_chunk(stage)
+    spelled = canonicalize_codec_for_chunk(stage)
     if spelled is None:
         msg = f"expected a codec a read found nothing wrong with, got {stage.codec!r}"
         raise TypeError(msg)

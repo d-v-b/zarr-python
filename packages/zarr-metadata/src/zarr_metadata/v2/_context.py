@@ -19,9 +19,9 @@ from typing_extensions import TypedDict, TypeIs, TypeVar, Unpack
 
 from zarr_metadata.definition._context import (
     Tables,
-    claimant_in,
     definitions_in,
     filed,
+    find_definition_in,
     joined_tables,
     refuse_others,
     slot_contents,
@@ -151,14 +151,14 @@ class ZarrV2Context:
     @property
     def data_types(self) -> Mapping[str, ZarrV2DataTypeDefinition[Any]]:
         """The data type definitions in this context, by the NumPy family each reads."""
-        return self.definitions_of(ZarrV2DataTypeDefinition)
+        return self.get_definitions(ZarrV2DataTypeDefinition)
 
     @property
     def codecs(self) -> Mapping[str, ZarrV2CodecDefinition[Any]]:
         """The codec definitions in this context, by numcodecs id."""
-        return self.definitions_of(ZarrV2CodecDefinition)
+        return self.get_definitions(ZarrV2CodecDefinition)
 
-    def definitions_of(self, kind: type[_K]) -> Mapping[str, _K]:
+    def get_definitions(self, kind: type[_K]) -> Mapping[str, _K]:
         """Return the definitions of `kind` in this context.
 
         Parameters
@@ -179,7 +179,7 @@ class ZarrV2Context:
         """
         return definitions_in(self._tables, kind)
 
-    def claimant(self, kind: type[D], name: str) -> D | None:
+    def find_definition(self, kind: type[D], name: str) -> D | None:
         """Return the definition of `kind` in this context that claims `name`.
 
         Parameters
@@ -201,7 +201,7 @@ class ZarrV2Context:
         TypeError
             If `kind` is not a kind, or is a kind of the other format.
         """
-        return claimant_in(self._tables, kind, name)
+        return find_definition_in(self._tables, kind, name)
 
     def copy(self, *, update: ZarrV2ContextSlots | None = None) -> ZarrV2Context:
         """Return a copy with each slot named in `update` replaced.

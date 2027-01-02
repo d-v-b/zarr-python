@@ -6,7 +6,7 @@ See https://zarr-specs.readthedocs.io/en/latest/v3/codecs/transpose/index.html
 from collections.abc import Iterator
 from typing import Final
 
-from zarr_metadata._json import ValidationProblem, shown
+from zarr_metadata._json import ValidationProblem, format_value
 from zarr_metadata.definition._definition import Nested
 from zarr_metadata.v3._definition import (
     ArrayArrayCodecDefinition,
@@ -32,7 +32,7 @@ def _rules(
     if sorted(order) != list(range(len(order))):
         yield ValidationProblem(
             ("order",),
-            f"expected a permutation of 0..{len(order) - 1}, got {shown(order)}",
+            f"expected a permutation of 0..{len(order) - 1}, got {format_value(order)}",
             "invalid_value",
         )
 

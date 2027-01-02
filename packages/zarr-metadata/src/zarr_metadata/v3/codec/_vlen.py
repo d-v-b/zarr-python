@@ -2,7 +2,7 @@
 
 from collections.abc import Iterator
 
-from zarr_metadata._json import ValidationProblem, shown
+from zarr_metadata._json import ValidationProblem, format_value
 from zarr_metadata.definition._definition import AcceptedDeclaration
 from zarr_metadata.v3._definition import Chunk
 
@@ -31,9 +31,9 @@ def vlen_problems(chunk: Chunk, compatible: frozenset[str]) -> Iterator[Validati
     data_type = chunk.data_type
     if not isinstance(data_type, AcceptedDeclaration) or data_type.definition.name in compatible:
         return
-    expected = " or ".join(shown(name) for name in sorted(compatible))
+    expected = " or ".join(format_value(name) for name in sorted(compatible))
     yield ValidationProblem(
         (),
-        f"expected a chunk of data type {expected}, got {shown(data_type.name)}",
+        f"expected a chunk of data type {expected}, got {format_value(data_type.name)}",
         "invalid_value",
     )

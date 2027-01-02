@@ -276,7 +276,7 @@ def definitions_in(tables: Tables, kind: type[D]) -> Mapping[str, D]:
     return cast("Mapping[str, D]", tables[asked])
 
 
-def claimant_in(tables: Tables, kind: type[D], name: str) -> D | None:
+def find_definition_in(tables: Tables, kind: type[D], name: str) -> D | None:
     """Return the definition of `kind` in `tables` that claims `name`.
 
     Parameters
@@ -451,10 +451,10 @@ def require_context(context: object, expected: type[C]) -> C:
 __all__ = [
     "Given",
     "Tables",
-    "claimant_in",
     "definitions_in",
     "disagreements",
     "filed",
+    "find_definition_in",
     "joined_tables",
     "refuse_others",
     "require_context",

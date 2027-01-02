@@ -223,7 +223,7 @@ def test_a_success_holds_the_declarations_of_its_model(
     result = parse(value)
     assert isinstance(result, SafeParseSuccess)
     assert [loc for loc, _ in result.declarations] == locs
-    assert result.declarations == tuple(result.metadata.declarations())
+    assert result.declarations == tuple(result.metadata.iter_declarations())
 
 
 def test_a_group_result_holds_the_context_it_was_given() -> None:

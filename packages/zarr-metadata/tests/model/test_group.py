@@ -30,8 +30,8 @@ from zarr_metadata.model import (
     ZarrV3ConsolidatedMetadata,
     ZarrV3GroupMetadata,
     ZarrV3GroupMetadataUpdate,
-    node_metadata_from_json_v3,
-    node_metadata_from_key_value_v3,
+    parse_node_metadata_from_key_value_v3,
+    parse_node_metadata_v3,
     safe_parse_consolidated_metadata_v3,
     safe_parse_group_metadata_v2,
     safe_parse_group_metadata_v3,
@@ -723,7 +723,7 @@ def test_consolidated_metadata_reads_each_document_it_lists(
     assert reading.problems == ()
     assert reading.metadata is not None
     assert list(reading.metadata.metadata) == paths
-    assert [loc for loc, _ in reading.metadata.declarations()] == locs
+    assert [loc for loc, _ in reading.metadata.iter_declarations()] == locs
     assert reading.metadata == ZarrV3ConsolidatedMetadata(member)
 
 
@@ -1034,35 +1034,35 @@ def test_a_node_is_built_as_the_model_its_node_type_says(
     model: ZarrV3ArrayMetadata | ZarrV3GroupMetadata,
 ) -> None:
     """A node is built from its JSON and from a store's bytes the same way the model's own class builds it."""
-    built = node_metadata_from_key_value_v3(model.to_key_value())
+    built = parse_node_metadata_from_key_value_v3(model.to_key_value())
     assert type(built) is type(model)
     assert built == model
-    assert node_metadata_from_json_v3(model.to_json()) == model
+    assert parse_node_metadata_v3(model.to_json()) == model
 
 
 def test_error_a_node_built_from_a_store_without_its_document() -> None:
     with pytest.raises(MetadataValidationError) as raised:
-        node_metadata_from_key_value_v3({})
+        parse_node_metadata_from_key_value_v3({})
     assert [(p.loc, p.kind) for p in raised.value.problems] == [(("zarr.json",), "missing_key")]
 
 
 def test_error_a_node_built_from_bytes_that_are_not_json() -> None:
     with pytest.raises(MetadataValidationError) as raised:
-        node_metadata_from_key_value_v3({"zarr.json": b"{"})
+        parse_node_metadata_from_key_value_v3({"zarr.json": b"{"})
     assert [(p.loc, p.kind) for p in raised.value.problems] == [(("zarr.json",), "invalid_json")]
 
 
 def test_error_a_node_built_from_a_document_of_no_node_type() -> None:
     document = json.dumps({**_array(), "node_type": "dataset"}).encode()
     with pytest.raises(MetadataValidationError) as raised:
-        node_metadata_from_key_value_v3({"zarr.json": document})
+        parse_node_metadata_from_key_value_v3({"zarr.json": document})
     assert [(p.loc, p.kind) for p in raised.value.problems] == [(("node_type",), "invalid_value")]
 
 
 def test_error_a_node_built_from_a_document_with_a_problem() -> None:
     """The error holds the problems of the node type that `node_type` names."""
     with pytest.raises(MetadataValidationError) as raised:
-        node_metadata_from_json_v3(_array(fill_value=300))
+        parse_node_metadata_v3(_array(fill_value=300))
     assert [(p.loc, p.kind) for p in raised.value.problems] == [(("fill_value",), "invalid_value")]
 
 

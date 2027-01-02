@@ -51,7 +51,7 @@ if TYPE_CHECKING:
 class _Model(Protocol):
     """A model: an object that yields the declarations of its document."""
 
-    def declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]: ...
+    def iter_declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]: ...
 
 
 ModelT = TypeVar("ModelT", bound=_Model)
@@ -79,9 +79,9 @@ class SafeParseSuccess(Generic[ModelT_co]):
     def declarations(self) -> tuple[tuple[Loc, ResolvedDeclaration[Any]], ...]:
         """Every declaration in the input, each with its location.
 
-        These are the declarations that `metadata.declarations()` yields.
+        These are the declarations that `metadata.iter_declarations()` yields.
         """
-        return tuple(self.metadata.declarations())
+        return tuple(self.metadata.iter_declarations())
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,7 +137,7 @@ class _ResolvedDocument(Protocol[ModelT_co]):
     @property
     def metadata(self) -> ModelT_co | None: ...
 
-    def declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]: ...
+    def iter_declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]: ...
 
 
 def as_safe_parse_result(
@@ -146,7 +146,7 @@ def as_safe_parse_result(
     """Return `resolved` as the result a `safe_parse_*` function returns."""
     if resolved.metadata is not None:
         return SafeParseSuccess(resolved.metadata)
-    return SafeParseFailure(resolved.problems, tuple(resolved.declarations()))
+    return SafeParseFailure(resolved.problems, tuple(resolved.iter_declarations()))
 
 
 def safe_parse_array_metadata_v3(
@@ -464,7 +464,7 @@ def safe_parse_node_metadata_v2(
 
     See Also
     --------
-    node_metadata_from_key_value_v2 : Decode the bytes a store holds, then read them.
+    parse_node_metadata_from_key_value_v2 : Decode the bytes a store holds, then read them.
     safe_parse_node_metadata_v3 : The v3 counterpart, which reads one `zarr.json`.
 
     Notes
@@ -475,7 +475,7 @@ def safe_parse_node_metadata_v2(
 
     Each problem is located in the file that holds it, such as `(".zarray", "order")` or
     `(".zattrs", "x")`. The `declarations` of a `SafeParseFailure` for an array are
-    located the same way, such as `(".zarray", "dtype")`. The `declarations()` of a model are located
+    located the same way, such as `(".zarray", "dtype")`. The `iter_declarations()` of a model are located
     in the merged document instead, at `("dtype",)`.
     """
     return as_safe_parse_result(resolve_node_document_v2(files, context=context))

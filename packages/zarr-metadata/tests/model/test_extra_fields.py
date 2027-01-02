@@ -15,7 +15,7 @@ from zarr_metadata.definition import (
     AcceptedDeclaration,
     RefusedDeclaration,
     UnclaimedDeclaration,
-    canonical_of,
+    canonicalize_declaration,
     resolve,
 )
 from zarr_metadata.json_schema import declaration_json_schema_v3
@@ -124,7 +124,7 @@ def test_a_context_reads_the_extra_fields_it_claims(
     assert _same_json(model.to_json(), type(model)(model.to_json(), context=context).to_json())
     for key, extra in model.extra_fields.items():
         assert _same_json(extra.to_json(), {key: model.to_json()[key]})
-        read, problems = resolve({key: model.to_json()[key]}, extra.read_as, context)
+        read, problems = resolve({key: model.to_json()[key]}, extra.kind, context)
         assert problems == ()
         assert type(read) is type(extra)
 
@@ -152,9 +152,9 @@ def test_unclaimed_extra_fields_compare_as_written(first: object, second: object
 
 
 def test_an_extra_field_is_a_declaration_of_the_reading() -> None:
-    """A claimed extra field takes part in what the model's `declarations()` yields: it is a declaration at its key, read by the definition of its kind and name, and `resolve` reads it as the member alone, `{key: value}`. The JSON Schema of the kind accepts the member, and, like `resolve`, refuses a member the spec defines."""
+    """A claimed extra field takes part in what the model's `iter_declarations()` yields: it is a declaration at its key, read by the definition of its kind and name, and `resolve` reads it as the member alone, `{key: value}`. The JSON Schema of the kind accepts the member, and, like `resolve`, refuses a member the spec defines."""
     model = ZarrV3ArrayMetadata({**ARRAY, "acme.tiling": TILING}, context=CONTEXT)
-    assert dict(model.declarations())[("acme.tiling",)] == model.extra_fields["acme.tiling"]
+    assert dict(model.iter_declarations())[("acme.tiling",)] == model.extra_fields["acme.tiling"]
     tiling = model.extra_fields["acme.tiling"]
     assert isinstance(tiling, AcceptedDeclaration)
     assert tiling.definition is ACME_TILING
@@ -170,9 +170,9 @@ def test_an_extra_field_is_a_declaration_of_the_reading() -> None:
 
 
 def test_the_simplest_spelling_of_an_extra_field_is_plain_json() -> None:
-    """`canonical_of` returns plain JSON for an extra field, with no read-only views inside, so `json.dumps` writes it. `CORE_CONTEXT` claims a group's `consolidated_metadata`, whose configuration holds objects with no nested declaration."""
+    """`canonicalize_declaration` returns plain JSON for an extra field, with no read-only views inside, so `json.dumps` writes it. `CORE_CONTEXT` claims a group's `consolidated_metadata`, whose configuration holds objects with no nested declaration."""
     model = ZarrV3GroupMetadata({**GROUP, "consolidated_metadata": INLINE}, context=CORE_CONTEXT)
-    simplest = canonical_of(model.extra_fields["consolidated_metadata"], ())
+    simplest = canonicalize_declaration(model.extra_fields["consolidated_metadata"], ())
     assert json.loads(json.dumps(simplest)) == {"consolidated_metadata": INLINE}
 
 

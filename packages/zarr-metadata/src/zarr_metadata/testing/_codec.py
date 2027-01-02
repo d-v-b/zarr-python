@@ -42,7 +42,7 @@ from zarr_metadata.testing._draw import (
     read,
 )
 from zarr_metadata.testing._strategy import EMPTY_CONFIGURATIONS, MAX_RANK, CodecStrategy
-from zarr_metadata.v3._definition import Chunk, DataTypeDefinition, storage_of
+from zarr_metadata.v3._definition import Chunk, DataTypeDefinition, get_storage_class
 from zarr_metadata.v3.codec._arithmetic import NO_REAL_NUMBERS
 from zarr_metadata.v3.codec.blosc import (
     BLOSC_CNAME,
@@ -154,7 +154,7 @@ def _bytes(
         configuration with an `endian`. The `endian` is always present for a data type
         whose values take several bytes, and optional for any other.
     """
-    storage = None if chunk.data_type is None else storage_of(chunk.data_type)
+    storage = None if chunk.data_type is None else get_storage_class(chunk.data_type)
     if storage == "variable_length":
         return None
     return _endians(required=storage == "multi_byte")

@@ -17,7 +17,7 @@ from collections.abc import Mapping
 from typing import Final
 
 from zarr_metadata._common import JSONValue, ZarrV3ExtensionName
-from zarr_metadata._json import ValidationProblem, is_object, shown, within
+from zarr_metadata._json import ValidationProblem, format_value, is_object, within
 from zarr_metadata._typed_json import (
     Loc,
     Parsed,
@@ -106,7 +106,7 @@ def _opaque(annotation: object) -> Parser | None:
 def _an_object(value: object, loc: Loc) -> Parsed:
     if is_object(value):
         return value, ()
-    return value, problem(loc, f"expected an object, got {shown(value)}")
+    return value, problem(loc, f"expected an object, got {format_value(value)}")
 
 
 @functools.cache

@@ -182,7 +182,7 @@ StorageClass = Literal["single_byte", "multi_byte", "variable_length"]
 STORAGE_CLASSES: Final[tuple[StorageClass, ...]] = get_args(StorageClass)
 """The values of `StorageClass`.
 
-`storage_of` checks the result of a definition's `storage` against them.
+`get_storage_class` checks the result of a definition's `storage` against them.
 """
 
 
@@ -387,7 +387,7 @@ class DataTypeDefinition(WithFillValue[C], kind=True, format=3):
     It is called with the configuration and the nested declarations as the context read
     them. A struct's storage depends on its field types. The `bytes` codec reads the
     storage to decide whether the data type needs an `endian`. Multi-byte numbers need
-    one. Defaults to `unknown_storage`, which returns None. Read it with `storage_of`,
+    one. Defaults to `unknown_storage`, which returns None. Read it with `get_storage_class`,
     which checks the result.
     """
     array_bytes_codec_default: Callable[[C, Nested], ZarrV3CodecDeclaration] = (
@@ -399,7 +399,7 @@ class DataTypeDefinition(WithFillValue[C], kind=True, format=3):
     the codec for a document built without codecs. For example, `string` gives
     `vlen-utf8`. Defaults to `little_endian_bytes_codec`, which encodes values of any
     fixed size. A data type whose values vary in size declares its own. Read it with
-    `default_array_bytes_codec`, which checks that the result is JSON.
+    `get_default_array_bytes_codec`, which checks that the result is JSON.
     """
     number_class: NumberClass | None = None
     """The kind of numbers the values are, such as `"integral"` for `int8`.
@@ -633,7 +633,7 @@ class ArrayCodecDefinition(CodecDefinition[C]):
     function must change nothing. A result that is not a configuration raises
     `TypeError`. A result that the definition or the chunk rules do not accept, or that
     changes or adds a nested declaration, raises `ValueError`. Defaults to
-    `unchanged_for_chunk`. `codec_for_chunk` writes the codec of a `Stage` in this
+    `unchanged_for_chunk`. `canonicalize_codec_for_chunk` writes the codec of a `Stage` in this
     spelling.
     """
     pipelines: Callable[[C, Nested, Chunk], Mapping[str, Chunk]] = no_pipelines
@@ -1076,7 +1076,7 @@ class Chunk:
 
 def _is_data_type_declaration(value: object) -> bool:
     """Return whether a context resolved `value` as a data type declaration."""
-    return is_declaration(value) and value.read_as is DataTypeDefinition
+    return is_declaration(value) and value.kind is DataTypeDefinition
 
 
 def _is_lengths(value: object) -> TypeGuard[Lengths]:
@@ -1097,7 +1097,9 @@ def _is_lengths(value: object) -> TypeGuard[Lengths]:
     return True
 
 
-def storage_of(data_type: ResolvedDeclaration[DataTypeDefinition[Any]]) -> StorageClass | None:
+def get_storage_class(
+    data_type: ResolvedDeclaration[DataTypeDefinition[Any]],
+) -> StorageClass | None:
     """Return how the values of a data type are stored.
 
     The definition's `storage` is the extension author's code. If it raises an
@@ -1137,7 +1139,7 @@ def storage_of(data_type: ResolvedDeclaration[DataTypeDefinition[Any]]) -> Stora
     return found
 
 
-def default_array_bytes_codec(
+def get_default_array_bytes_codec(
     data_type: ResolvedDeclaration[DataTypeDefinition[Any]],
 ) -> JSONValue | UNSET:
     """Return the array -> bytes codec of an array of a data type built without codecs.
@@ -1283,12 +1285,12 @@ __all__ = [
     "StorageClass",
     "StorageTransformerDefinition",
     "chunk_grid_lengths",
-    "default_array_bytes_codec",
+    "get_default_array_bytes_codec",
+    "get_storage_class",
     "little_endian_bytes_codec",
     "multi_byte",
     "no_pipelines",
     "single_byte",
-    "storage_of",
     "unchanged_for_chunk",
     "unknown_chunk",
     "unknown_lengths",

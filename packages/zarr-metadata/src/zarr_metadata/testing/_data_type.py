@@ -26,7 +26,7 @@ from zarr_metadata.testing._draw import (
     read,
 )
 from zarr_metadata.testing._strategy import CHARACTERS, EMPTY_CONFIGURATIONS, DataTypeStrategy
-from zarr_metadata.v3._definition import DataTypeDefinition, storage_of
+from zarr_metadata.v3._definition import DataTypeDefinition, get_storage_class
 from zarr_metadata.v3._types.data_type import NUMPY_TIME_UNIT, FloatSpecialFillValue
 from zarr_metadata.v3.data_type.bool import BOOL_DATA_TYPE
 from zarr_metadata.v3.data_type.bytes import BYTES_DATA_TYPE
@@ -350,7 +350,8 @@ def _fixed_size(strategies: Strategies) -> st.SearchStrategy[ZarrV3MandatoryDecl
     """
     return data_type_declarations(data_type_names(strategies), strategies).filter(
         lambda declaration: (
-            storage_of(read(declaration, DataTypeDefinition, strategies)) != "variable_length"
+            get_storage_class(read(declaration, DataTypeDefinition, strategies))
+            != "variable_length"
         )
     )
 

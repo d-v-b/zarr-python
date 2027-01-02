@@ -78,20 +78,20 @@ ENTRY_POINTS: dict[str, Callable[..., object]] = {
     "safe_parse_node_metadata_v3": lambda context: zm.safe_parse_node_metadata_v3(
         BAD, context=context
     ),
-    "node_metadata_from_json_v3": lambda context: zm.node_metadata_from_json_v3(
-        BAD, context=context
-    ),
-    "node_metadata_from_key_value_v3": lambda context: zm.node_metadata_from_key_value_v3(
-        STORE_A, context=context
+    "parse_node_metadata_v3": lambda context: zm.parse_node_metadata_v3(BAD, context=context),
+    "parse_node_metadata_from_key_value_v3": lambda context: (
+        zm.parse_node_metadata_from_key_value_v3(STORE_A, context=context)
     ),
     "safe_parse_repaired_node_metadata_v3": lambda context: zm.safe_parse_repaired_node_metadata_v3(
         BAD, context=context
     ),
-    "default_group_metadata_v3": lambda context: zm.default_group_metadata_v3(
-        consolidated_metadata=zm.ZarrV3ConsolidatedMetadata(
-            GROUP["consolidated_metadata"], context=EMPTY
-        ),
-        context=context,
+    "create_default_group_metadata_json_v3": lambda context: (
+        zm.create_default_group_metadata_json_v3(
+            consolidated_metadata=zm.ZarrV3ConsolidatedMetadata(
+                GROUP["consolidated_metadata"], context=EMPTY
+            ),
+            context=context,
+        )
     ),
 }
 """Each entry point that reads `BAD`, as a document or as an entry of consolidated metadata."""
@@ -113,8 +113,8 @@ GROUP_ENTRY_POINTS: dict[str, Callable[..., object]] = {
     "safe_parse_node_metadata_v3-group": lambda context: zm.safe_parse_node_metadata_v3(
         GROUP, context=context
     ),
-    "node_metadata_from_key_value_v3-group": lambda context: zm.node_metadata_from_key_value_v3(
-        STORE_G, context=context
+    "parse_node_metadata_from_key_value_v3-group": lambda context: (
+        zm.parse_node_metadata_from_key_value_v3(STORE_G, context=context)
     ),
 }
 """Each entry point that reads `GROUP`, which lists `BAD` in its consolidated metadata."""
@@ -149,8 +149,8 @@ STORE_READERS: dict[str, Callable[..., object]] = {
     "ZarrV3GroupMetadata.from_key_value": lambda context: zm.ZarrV3GroupMetadata.from_key_value(
         {"zarr.json": NOT_JSON}, context=context
     ),
-    "node_metadata_from_key_value_v3": lambda context: zm.node_metadata_from_key_value_v3(
-        {"zarr.json": NOT_JSON}, context=context
+    "parse_node_metadata_from_key_value_v3": lambda context: (
+        zm.parse_node_metadata_from_key_value_v3({"zarr.json": NOT_JSON}, context=context)
     ),
 }
 """Each v3 entry point that decodes a store's bytes, given bytes that are not JSON."""

@@ -29,8 +29,8 @@ from zarr_metadata._json import (
     within,
 )
 from zarr_metadata.definition import (
-    fill_value_problems,
     resolve,
+    validate_fill_value,
 )
 from zarr_metadata.model import (
     UNSET,
@@ -217,13 +217,13 @@ BAD_ARRAY_LOCS = {
 
 READERS: list[tuple[Callable[[object], Sequence[ValidationProblem]], object]] = [
     (lambda value: check(value, GzipLevelOnly)[1], {"level": 12, "extra": [1]}),
-    (lambda value: GZIP_CODEC.read_configuration(value)[1], {"level": 12, "extra": [1]}),
+    (lambda value: GZIP_CODEC.check_configuration(value)[1], {"level": 12, "extra": [1]}),
     (
         lambda value: resolve(value, CodecDefinition, CORE_AND_EXTENSIONS_CONTEXT)[1],
         {"name": "gzip", "configuration": {"level": 12}, "must_understand": "yes"},
     ),
     (
-        lambda value: fill_value_problems(
+        lambda value: validate_fill_value(
             resolve("uint8", DataTypeDefinition, CORE_AND_EXTENSIONS_CONTEXT)[0], value
         ),
         300,
@@ -271,7 +271,7 @@ READERS: list[tuple[Callable[[object], Sequence[ValidationProblem]], object]] = 
     READERS,
     ids=[
         "check",
-        "read_configuration",
+        "check_configuration",
         "resolve",
         "fill-value-problems",
         "validate-json",
@@ -393,7 +393,7 @@ def test_a_problem_at_the_first_element_holds_it() -> None:
     assert problem.input == 7
     assert value_at([5, 6], (0,)) == 5
     read = resolve("bytes", DataTypeDefinition, CORE_AND_EXTENSIONS_CONTEXT)[0]
-    (found,) = fill_value_problems(read, [-1])
+    (found,) = validate_fill_value(read, [-1])
     assert (found.loc, found.input) == ((0,), -1)
 
 

@@ -19,9 +19,9 @@ from typing_extensions import TypedDict, TypeIs, TypeVar, Unpack
 
 from zarr_metadata.definition._context import (
     Tables,
-    claimant_in,
     definitions_in,
     filed,
+    find_definition_in,
     joined_tables,
     refuse_others,
     slot_contents,
@@ -194,39 +194,39 @@ class ZarrV3Context:
 
         Raw bits are filed under `r*`.
         """
-        return self.definitions_of(DataTypeDefinition)
+        return self.get_definitions(DataTypeDefinition)
 
     @property
     def chunk_grids(self) -> Mapping[str, ChunkGridDefinition[Any]]:
         """The chunk grid definitions in the context, by name."""
-        return self.definitions_of(ChunkGridDefinition)
+        return self.get_definitions(ChunkGridDefinition)
 
     @property
     def chunk_key_encodings(self) -> Mapping[str, ChunkKeyEncodingDefinition[Any]]:
         """The chunk key encoding definitions in the context, by name."""
-        return self.definitions_of(ChunkKeyEncodingDefinition)
+        return self.get_definitions(ChunkKeyEncodingDefinition)
 
     @property
     def codecs(self) -> Mapping[str, CodecDefinition[Any]]:
         """The codec definitions in the context, by name."""
-        return self.definitions_of(CodecDefinition)
+        return self.get_definitions(CodecDefinition)
 
     @property
     def storage_transformers(self) -> Mapping[str, StorageTransformerDefinition[Any]]:
         """The storage transformer definitions in the context, by name."""
-        return self.definitions_of(StorageTransformerDefinition)
+        return self.get_definitions(StorageTransformerDefinition)
 
     @property
     def array_extra_fields(self) -> Mapping[str, ArrayExtraFieldDefinition[Any]]:
         """The definitions of extra fields of an array document, by member name."""
-        return self.definitions_of(ArrayExtraFieldDefinition)
+        return self.get_definitions(ArrayExtraFieldDefinition)
 
     @property
     def group_extra_fields(self) -> Mapping[str, GroupExtraFieldDefinition[Any]]:
         """The definitions of extra fields of a group document, by member name."""
-        return self.definitions_of(GroupExtraFieldDefinition)
+        return self.get_definitions(GroupExtraFieldDefinition)
 
-    def definitions_of(self, kind: type[_K]) -> Mapping[str, _K]:
+    def get_definitions(self, kind: type[_K]) -> Mapping[str, _K]:
         """Return the definitions of `kind` in the context: the slot that holds `kind`.
 
         Parameters
@@ -247,11 +247,11 @@ class ZarrV3Context:
         """
         return definitions_in(self._tables, kind)
 
-    def claimant(self, kind: type[D], name: str) -> D | None:
+    def find_definition(self, kind: type[D], name: str) -> D | None:
         """Return the definition of `kind` in the context that claims `name`.
 
         A name is claimed by the definition filed under it, except for raw bits. There
-        the result differs from `definitions_of(kind).get(name)`. The data type `r16` is
+        the result differs from `get_definitions(kind).get(name)`. The data type `r16` is
         claimed by the definition filed under `r*`. `r*` itself claims nothing, because
         no document uses it.
 
@@ -259,7 +259,7 @@ class ZarrV3Context:
         ----------
         kind : type
             A kind of v3 declaration, with or without type arguments. A type checker
-            accepts any definition class here, unlike `definitions_of`.
+            accepts any definition class here, unlike `get_definitions`.
         name : str
             A name as a document uses it.
 
@@ -273,7 +273,7 @@ class ZarrV3Context:
         TypeError
             If `kind` is not a kind, or is a v2 kind.
         """
-        return claimant_in(self._tables, kind, name)
+        return find_definition_in(self._tables, kind, name)
 
     def copy(self, *, update: ZarrV3ContextSlots | None = None) -> ZarrV3Context:
         """Return this context with each slot in `update` replaced.

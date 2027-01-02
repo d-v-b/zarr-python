@@ -66,18 +66,18 @@ def test_the_context_of_each_format_behaves_alike(
     gzip: Any,  # noqa: ANN401 - either gzip definition
     zarr_format: int,
 ) -> None:
-    """Both context classes implement `Context` in the same way: the format they read, `claimant`, `definitions_of`, a view per slot, `copy` replacing a slot, `union`, equality and hashing by what each slot files, a short repr, and pickling and copying. A declaration is read in either one with `resolve`."""
+    """Both context classes implement `Context` in the same way: the format they read, `find_definition`, `get_definitions`, a view per slot, `copy` replacing a slot, `union`, equality and hashing by what each slot files, a short repr, and pickling and copying. A declaration is read in either one with `resolve`."""
     built = cls(codecs=[gzip])
     assert built.zarr_format == zarr_format
-    assert built.claimant(kind, "gzip") is gzip
-    assert dict(built.definitions_of(kind)) == {"gzip": gzip}
+    assert built.find_definition(kind, "gzip") is gzip
+    assert dict(built.get_definitions(kind)) == {"gzip": gzip}
     assert dict(built.codecs) == {"gzip": gzip}
     assert built == cls(codecs=[gzip, gzip])
     assert hash(built) == hash(cls(codecs=[gzip]))
     assert built != cls()
     assert repr(built) == f"{cls.__name__}(<1 definitions>)"
     replaced = built.copy(update={"codecs": [_other(gzip)]})
-    assert replaced.claimant(kind, "gzip") is not gzip
+    assert replaced.find_definition(kind, "gzip") is not gzip
     assert built.union(cls()) == built
     assert built.union() == built
     assert pickle.loads(pickle.dumps(core)) == core
@@ -199,12 +199,12 @@ def test_error_a_context_refuses_a_kind_of_the_other_format(
     """A context holds the kinds of its own format only, so asking it for the definitions of the other format's codec kind, or for the one that claims a name, raises `TypeError` rather than answering that there are none."""
     other = ZarrV2CodecDefinition if zarr_format == 3 else CodecDefinition
     with pytest.raises(TypeError, match="kinds of its format"):
-        core.definitions_of(other)
+        core.get_definitions(other)
     with pytest.raises(TypeError, match="kinds of its format"):
-        core.claimant(other, "gzip")
+        core.find_definition(other, "gzip")
     other_data_type = ZarrV2DataTypeDefinition if zarr_format == 3 else DataTypeDefinition
     with pytest.raises(TypeError, match="kinds of its format"):
-        core.claimant(other_data_type, "r*")
+        core.find_definition(other_data_type, "r*")
 
 
 class _LooksLikeAContext:
@@ -212,7 +212,7 @@ class _LooksLikeAContext:
 
     zarr_format = 3
 
-    def claimant(self, kind: object, name: str) -> None:
+    def find_definition(self, kind: object, name: str) -> None:
         return None
 
 
@@ -291,7 +291,7 @@ def test_each_declared_slot_has_a_view(cls: Any) -> None:  # noqa: ANN401 - eith
     assert set(cls.kinds.values()) == (V3_KINDS if cls is ZarrV3Context else V2_KINDS)
     context: Any = CORE_CONTEXT if cls is ZarrV3Context else CORE_V2_CONTEXT
     for slot, kind in cls.kinds.items():
-        assert getattr(context, slot) == context.definitions_of(kind)
+        assert getattr(context, slot) == context.get_definitions(kind)
 
 
 @pytest.mark.parametrize(

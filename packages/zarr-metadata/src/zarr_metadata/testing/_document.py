@@ -44,7 +44,7 @@ from zarr_metadata.v3._definition import (
     chunk_grid_lengths,
 )
 from zarr_metadata.v3._hierarchy import name_faults
-from zarr_metadata.v3._pipeline import codec_for_chunk, read_pipeline
+from zarr_metadata.v3._pipeline import canonicalize_codec_for_chunk, read_pipeline
 from zarr_metadata.v3.consolidated import (
     ZARR_V3_CONSOLIDATED_METADATA_KEY,
     ZarrV3ConsolidatedMetadataJSON,
@@ -145,7 +145,7 @@ def spelled_pipeline(
         The strategies whose context the codecs are read in.
     chunk : Chunk or None, optional
         The chunk the first codec receives. When provided and `spellings` is
-        `"canonical"`, each stage is simplified with `codec_for_chunk`.
+        `"canonical"`, each stage is simplified with `canonicalize_codec_for_chunk`.
 
     Returns
     -------
@@ -162,7 +162,8 @@ def spelled_pipeline(
     return tuple(
         cast(
             "ZarrV3DeclarationJSON",
-            codec_for_chunk(stage) or _spelled(codec, CodecDefinition, spellings, strategies),
+            canonicalize_codec_for_chunk(stage)
+            or _spelled(codec, CodecDefinition, spellings, strategies),
         )
         for codec, stage in zip(pipeline, stages, strict=True)
     )

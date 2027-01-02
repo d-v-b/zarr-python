@@ -31,7 +31,7 @@ from zarr_metadata.v3.data_type._float import (
 _HEX_FLOAT64_RE: Final = re.compile(r"^0x[0-9a-fA-F]{16}$")
 
 
-def hex_float64(value: str) -> HexFloat64:
+def parse_hex_float64(value: str) -> HexFloat64:
     """Return `value` typed as `HexFloat64`, after checking it.
 
     Parameters
@@ -59,7 +59,7 @@ FLOAT64_DATA_TYPE: Final = DataTypeDefinition(
     configuration=EmptyConfiguration,
     fill_value=Float64FillValue,
     fill_value_default=ConstantFillValue(0.0),
-    fill_value_rules=float_fill_value_rules("float64", hex_float64),
+    fill_value_rules=float_fill_value_rules("float64", parse_hex_float64),
     fill_value_canonical=float_fill_value_canonical(64),
     fill_value_named=float_fill_value_named,
     storage=multi_byte,
@@ -82,5 +82,5 @@ __all__ = [
     "Float64FillValue",
     "Float64SpecialFillValue",
     "HexFloat64",
-    "hex_float64",
+    "parse_hex_float64",
 ]

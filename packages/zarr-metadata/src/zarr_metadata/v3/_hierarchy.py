@@ -19,7 +19,13 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, NewType, TypeGuard
 
 from zarr_metadata._hierarchy import tree_problems
-from zarr_metadata._json import MetadataValidationError, ValidationProblem, said, shown, with_input
+from zarr_metadata._json import (
+    MetadataValidationError,
+    ValidationProblem,
+    format_value,
+    said,
+    with_input,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -93,7 +99,7 @@ def names_faults(names: list[str]) -> list[str]:
     faults = (
         ['holds an empty name between two "/"']
         if first == ""
-        else [f"holds {shown(first)}, a name that {said(name_faults(first))}"]
+        else [f"holds {format_value(first)}, a name that {said(name_faults(first))}"]
     )
     if len(faulty) > 1:
         more = len(faulty) - 1
@@ -163,14 +169,14 @@ def hierarchy_problems(nodes: Mapping[str, NodeType | None]) -> tuple[Validation
         if len(faults) == 0:
             well_formed.append(path)
         else:
-            message = f"expected a node path, got {shown(path)}, which {said(faults)}"
+            message = f"expected a node path, got {format_value(path)}, which {said(faults)}"
             problems.append(ValidationProblem((path,), message, "invalid_value"))
     problems.extend(tree_problems({path: nodes[path] for path in well_formed}))
     return tuple(problems)
 
 
 def _string_problems(value: object, what: str) -> tuple[ValidationProblem, ...]:
-    return (ValidationProblem((), f"expected {what}, got {shown(value)}", "invalid_type"),)
+    return (ValidationProblem((), f"expected {what}, got {format_value(value)}", "invalid_type"),)
 
 
 def validate_node_name_v3(value: object) -> tuple[ValidationProblem, ...]:
@@ -192,7 +198,7 @@ def validate_node_name_v3(value: object) -> tuple[ValidationProblem, ...]:
     faults = name_faults(value)
     if len(faults) == 0:
         return ()
-    message = f"expected a node name, got {shown(value)}, which {said(faults)}"
+    message = f"expected a node name, got {format_value(value)}, which {said(faults)}"
     return with_input((ValidationProblem((), message, "invalid_value"),), value)
 
 
@@ -257,7 +263,7 @@ def validate_node_path_v3(value: object) -> tuple[ValidationProblem, ...]:
     faults = path_faults(value)
     if len(faults) == 0:
         return ()
-    message = f"expected a node path, got {shown(value)}, which {said(faults)}"
+    message = f"expected a node path, got {format_value(value)}, which {said(faults)}"
     return with_input((ValidationProblem((), message, "invalid_value"),), value)
 
 

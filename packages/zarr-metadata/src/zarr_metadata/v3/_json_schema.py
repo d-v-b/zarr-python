@@ -164,7 +164,7 @@ def _declaration_schema(
     if not is_v3_kind(kind):
         msg = f"{kind.__name__} is a kind of another format, which a v3 schema does not hold"
         raise TypeError(msg)
-    table = context.definitions_of(kind)
+    table = context.get_definitions(kind)
     branches: list[JSONValue] = []
     for definition in table.values():
         if static and isinstance(definition, CodecDefinition) and definition.size != "static":
@@ -186,7 +186,7 @@ def _extra_field_schema(
     configuration declares. It also accepts a member with any other name that the spec
     does not define, with any JSON value.
     """
-    claimed = list(context.definitions_of(kind).values())
+    claimed = list(context.get_definitions(kind).values())
     branches: list[JSONValue] = [
         {
             "type": "object",

@@ -141,7 +141,7 @@ class ContextConflictError(ValueError):
       different definitions under one name.
     - The declarations of one reading read one name with different definitions. No
       single context reads a document that way.
-    - A model's `refined_in` is given a context that reads a claimed name with a
+    - A model's `refine` is given a context that reads a claimed name with a
       different definition, or with none.
 
     Parameters
@@ -181,8 +181,8 @@ def claim_key(declaration: ResolvedDeclaration[Any]) -> ClaimKey | None:
     """
     if declaration.name is None:
         return None
-    filed, _ = filed_under(declaration.read_as, declaration.name)
-    return None if filed is None else (declaration.read_as, filed)
+    filed, _ = filed_under(declaration.kind, declaration.name)
+    return None if filed is None else (declaration.kind, filed)
 
 
 def claims_of(
@@ -195,7 +195,7 @@ def claims_of(
     declarations : iterable of (Loc, ResolvedDeclaration)
         Each declaration, paired with its location. They must come from one reading:
         the output of `declarations_of`, the `declarations` of one `safe_parse_*`
-        result, or one model's `declarations()`. A
+        result, or one model's `iter_declarations()`. A
         declaration with no claim key is skipped.
 
     Returns
@@ -251,13 +251,13 @@ class Disagreements:
 
 
 def disagreements_of(
-    claimant: Callable[[type[Definition[Any]], str], Definition[Any] | None], claims: Claims
+    find_definition: Callable[[type[Definition[Any]], str], Definition[Any] | None], claims: Claims
 ) -> Disagreements:
-    """Return the `Disagreements` between `claimant` and `claims`.
+    """Return the `Disagreements` between `find_definition` and `claims`.
 
     Parameters
     ----------
-    claimant : callable
+    find_definition : callable
         Returns the definition for a kind and a filed name, or None when there is
         none. A context's tables are looked up this way.
     claims : Claims
@@ -266,15 +266,15 @@ def disagreements_of(
     Returns
     -------
     Disagreements
-        A gain for each key that `claims` records as unclaimed and `claimant` returns
+        A gain for each key that `claims` records as unclaimed and `find_definition` returns
         a definition for. A conflict for every other key where the two differ, with
-        `claimed` taken from `claims` and `found` from `claimant`.
+        `claimed` taken from `claims` and `found` from `find_definition`.
     """
     gains: list[ClaimKey] = []
     conflicts: list[Conflict] = []
     for key, claimed in claims.items():
         kind, name = key
-        found = claimant(kind, name)
+        found = find_definition(kind, name)
         if found == claimed:
             continue
         if claimed is None:

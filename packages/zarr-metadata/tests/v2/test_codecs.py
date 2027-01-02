@@ -11,7 +11,7 @@ from zarr_metadata.definition import (
     AcceptedDeclaration,
     RefusedDeclaration,
     UnclaimedDeclaration,
-    canonical_of,
+    canonicalize_declaration,
     resolve,
 )
 from zarr_metadata.v2.codec import CODECS_V2, ZarrV2CodecMetadata
@@ -119,7 +119,10 @@ def test_every_example_reads_and_is_written_back_as_it_was(
     assert resolved.definition.name == name
     assert problems == ()
     assert resolved.to_json() == declaration
-    assert resolve(canonical_of(resolved, problems), ZarrV2CodecDefinition, CONTEXT)[0] == resolved
+    assert (
+        resolve(canonicalize_declaration(resolved, problems), ZarrV2CodecDefinition, CONTEXT)[0]
+        == resolved
+    )
 
 
 BLOSC_DEFAULTS: dict[str, Any] = {
@@ -210,7 +213,7 @@ def test_the_canonical_form_fills_in_defaults_and_writes_each_value_one_way(
     """The canonical form of a codec fills in each parameter that numcodecs gives a default, where the configuration omits it or writes null, as `get_config()` writes it. A blosc `shuffle` of `true` or `false` is 1 or 0, which numcodecs reads it as, and an `astype` left out is the `dtype`. It writes a dtype parameter as NumPy spells it (`<i1` is `|i1`, `μs` is `us`), as an array's dtype compares, since numcodecs reads both spellings alike. So a configuration and its canonical form are one codec: they compare equal, with equal hashes. A codec with nothing to fill in or respell is unchanged. The parameters are in the order `get_config()` writes them."""
     resolved, problems = resolve(declaration, ZarrV2CodecDefinition, CONTEXT)
     filled, _ = resolve(canonical, ZarrV2CodecDefinition, CONTEXT)
-    found = canonical_of(resolved, problems)
+    found = canonicalize_declaration(resolved, problems)
     assert found == canonical
     assert isinstance(found, dict)
     assert list(found) == list(canonical)

@@ -44,9 +44,9 @@ from zarr_metadata._typed_json import Loc, check
 from zarr_metadata.definition._context import require_context
 from zarr_metadata.definition._definition import (
     ResolvedDeclaration,
-    fill_value_problems,
-    named_fill_value,
     resolve,
+    spell_non_finite_fill_value,
+    validate_fill_value,
 )
 from zarr_metadata.model._group_v2 import (
     ZarrV2ConsolidatedMetadata,
@@ -163,7 +163,7 @@ class ZarrV3NonFiniteFillValueArrayMetadataJSON(TypedDict):
     `"NaN"`, `"Infinity"` and `"-Infinity"`.
 
     The repair asks the data type, read in the context, to write each number it
-    names by that name (`named_fill_value`). A float's fill value and each component
+    names by that name (`spell_non_finite_fill_value`). A float's fill value and each component
     of a complex one are written by name.
     """
 
@@ -537,7 +537,7 @@ class ZarrV2NonFiniteFillValueArrayMetadataJSON(TypedDict):
     zarr-python writes the strings since 3.0.7.
 
     The repair reads the `dtype` in its context and asks it to write each number it
-    names by that name (`named_fill_value`). The fill value is not a member here
+    names by that name (`spell_non_finite_fill_value`). The fill value is not a member here
     because its type depends on the dtype. The repair reads it separately.
     """
 
@@ -658,7 +658,7 @@ def _named(
 
     The fill value changes only when the data type's rules refuse it. Each
     non-finite number is then written as the data type names it
-    (`named_fill_value`). Nothing else changes.
+    (`spell_non_finite_fill_value`). Nothing else changes.
 
     Parameters
     ----------
@@ -677,11 +677,11 @@ def _named(
         The repaired document, or `document` itself when nothing changes.
     """
     fill_value = document["fill_value"]
-    if len(fill_value_problems(data_type, fill_value, (*at, "fill_value"))) == 0:
+    if len(validate_fill_value(data_type, fill_value, (*at, "fill_value"))) == 0:
         # A fill value the strict read accepts is left alone, and the data
         # type's `fill_value_named`, which the strict read never runs, is not run.
         return document
-    named = named_fill_value(data_type, fill_value)
+    named = spell_non_finite_fill_value(data_type, fill_value)
     if named is UNSET:
         return document
     found: list[Repair] = []

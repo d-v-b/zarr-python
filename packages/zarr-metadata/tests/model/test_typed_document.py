@@ -307,7 +307,7 @@ def test_error_a_configuration_refuses_a_declaration_in_it_that_is_not_json() ->
     # Without a context, as with one: the declaration is not JSON, and that is
     # reported where it is not.
     definition = ArrayExtraFieldDefinition(name="acme.mix", configuration=_Mix)
-    configuration, problems = definition.read_configuration(
+    configuration, problems = definition.check_configuration(
         _mix({"name": "bytes", "configuration": {"endian": b"little"}}, 1.5)
     )
     assert configuration is None
@@ -429,7 +429,7 @@ def test_error_a_configuration_with_a_nested_declaration_too_deep_is_refused() -
     # Without a context, a nested declaration that is not JSON refuses the
     # configuration that holds it, with every reason.
     definition = ArrayExtraFieldDefinition(name="acme.mix", configuration=_Mix)
-    configuration, problems = definition.read_configuration(
+    configuration, problems = definition.check_configuration(
         _mix({"name": "bytes", "x": _deep(JSON_DEPTH - 1)}, 1.5)
     )
     assert configuration is None
@@ -708,11 +708,11 @@ def test_error_no_check_between_members_runs_in_a_document_that_is_not_typed(
     assert reading.metadata is None
     assert [(problem.loc, problem.kind) for problem in reading.problems] == expected
     assert [stage.codec for stage in reading.pipeline] == [
-        declaration for loc, declaration in reading.declarations() if loc[:-1] == ("codecs",)
+        declaration for loc, declaration in reading.iter_declarations() if loc[:-1] == ("codecs",)
     ]
     assert len(reading.pipeline) == len(doc["codecs"])
     assert all(stage.incoming is None and len(stage.inner) == 0 for stage in reading.pipeline)
-    assert {loc for loc, _ in reading.declarations() if len(loc) <= 2} == {
+    assert {loc for loc, _ in reading.iter_declarations() if len(loc) <= 2} == {
         declaration.loc for declaration in typed_document(doc, ZarrV3ArrayMetadataJSON).declarations
     }
 

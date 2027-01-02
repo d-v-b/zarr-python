@@ -138,7 +138,7 @@ def test_error_a_context_conflict_says_each_disagreement() -> None:
             _read({"name": "gzip", "configuration": {"level": 12}}, CodecDefinition, CORE_CONTEXT),
             {(CodecDefinition, "gzip"): GZIP_CODEC},
         ),
-        (RefusedDeclaration(json=3, name=None, read_as=CodecDefinition), {}),
+        (RefusedDeclaration(json=3, name=None, kind=CodecDefinition), {}),
     ],
     ids=["read", "unclaimed", "raw-bits", "nested", "refused-claimed", "refused-nameless"],
 )
@@ -448,7 +448,7 @@ def test_a_conflict_names_the_declaration_as_the_document_writes_it_and_tells_th
     model = ZarrV3ArrayMetadata(document, CORE_AND_EXTENSIONS_CONTEXT)
     other = dataclasses.replace(RAW_BYTES_DATA_TYPE, configuration=EmptyConfiguration)
     with pytest.raises(ContextConflictError) as raised:
-        model.refined_in(
+        model.refine(
             CORE_AND_EXTENSIONS_CONTEXT.copy(
                 update={"data_types": {**CORE_AND_EXTENSIONS_CONTEXT.data_types, "r*": other}}
             )

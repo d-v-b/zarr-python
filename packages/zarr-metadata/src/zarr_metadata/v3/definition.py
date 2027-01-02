@@ -59,12 +59,12 @@ takes its default when the definition does not declare it.
 
 - `storage` returns a `StorageClass` from the configuration and the nested
   declarations: single bytes, several bytes at a time, or each value in as many bytes
-  as it needs. `storage_of(data_type)` calls it for a data type declaration a context
+  as it needs. `get_storage_class(data_type)` calls it for a data type declaration a context
   read. The `bytes` codec requires an `endian` for multi-byte values. A struct refuses a
   field whose values vary in size. The default leaves the storage unknown.
 - `array_bytes_codec_default` takes the same arguments. It returns the array -> bytes
   codec of an array whose document is built without codecs, such as `vlen-utf8` for
-  `string`. `default_array_bytes_codec(data_type)` calls it for a data type declaration
+  `string`. `get_default_array_bytes_codec(data_type)` calls it for a data type declaration
   a context read. The default is `bytes` with little `endian`.
 - `number_class` is a `NumberClass`: integral, floating-point, complex, or not plain
   numbers. `cast_value` and `scale_offset` refuse a data type that declares complex or
@@ -117,7 +117,7 @@ The next codec receives `Chunk()`, a chunk with nothing known about it, after a 
 the context did not read and after a codec that does not declare its output. `Chunk()`
 never causes a problem. A later codec can still declare its own output.
 
-`codec_for_chunk` writes the codec of a `Stage` in its canonical form for that chunk,
+`canonicalize_codec_for_chunk` writes the codec of a `Stage` in its canonical form for that chunk,
 as JSON. Each codec of the pipelines it contains is written for the chunk that codec
 receives. An array model compares its codecs this way.
 
@@ -169,10 +169,10 @@ from zarr_metadata.v3._definition import (
     NumberClass,
     StorageClass,
     StorageTransformerDefinition,
-    default_array_bytes_codec,
-    storage_of,
+    get_default_array_bytes_codec,
+    get_storage_class,
 )
-from zarr_metadata.v3._pipeline import Stage, codec_for_chunk
+from zarr_metadata.v3._pipeline import Stage, canonicalize_codec_for_chunk
 
 __all__ = [
     "CORE_AND_EXTENSIONS_CONTEXT",
@@ -206,9 +206,9 @@ __all__ = [
     "ZarrV3Kind",
     "ZarrV3StaticCodecDeclaration",
     "ZarrV3StorageTransformerDeclaration",
-    "codec_for_chunk",
-    "default_array_bytes_codec",
-    "storage_of",
+    "canonicalize_codec_for_chunk",
+    "get_default_array_bytes_codec",
+    "get_storage_class",
 ]
 
 

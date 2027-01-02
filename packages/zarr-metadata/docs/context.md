@@ -69,7 +69,7 @@ context = ZarrV3Context(
 # document is valid in this context.
 small = ZarrV3ArrayMetadata(document, context=context)
 print(small.codecs[1])
-# UnclaimedDeclaration(json=mappingproxy({'name': 'gzip', 'configuration': mappingproxy({'level': 99})}), name='gzip', read_as=<class 'zarr_metadata.v3._definition.CodecDefinition'>, configuration=mappingproxy({'level': 99}))
+# UnclaimedDeclaration(json=mappingproxy({'name': 'gzip', 'configuration': mappingproxy({'level': 99})}), name='gzip', kind=<class 'zarr_metadata.v3._definition.CodecDefinition'>, configuration=mappingproxy({'level': 99}))
 ```
 
 The context holds one codec definition, for `bytes`. The document has three codecs. The `gzip` codec is read as an `UnclaimedDeclaration`.
@@ -111,14 +111,14 @@ So one JSON document can be valid in one context and invalid in another. The con
 
 A model keeps its context. Moving a model to another context reads the document again:
 
-- `refined_in` moves a model to a context that may claim more. That context must read each declaration the model's context claims with the same definition.
+- `refine` moves a model to a context that may claim more. That context must read each declaration the model's context claims with the same definition.
 - `with_context` reads the document in any context.
 
 The `small` model was valid in its original context. It is not valid in the new one:
 
 ```python test="true" session="context"
 try:
-    small.refined_in(new_context)
+    small.refine(new_context)
 except MetadataValidationError as error:
     print([problem.loc for problem in error.problems])
 # [('codecs', 1, 'configuration', 'level')]

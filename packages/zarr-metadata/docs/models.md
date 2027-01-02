@@ -39,12 +39,12 @@ The model's `from_json` returns that model, or raises
 A consumer can walk the declarations to apply its own policy. Nothing is
 read twice. Two helpers support this:
 
-- `with_problems` pairs each declaration with its problems. These are the
+- `iter_declarations_with_problems` pairs each declaration with its problems. These are the
   problems located in the declaration and in the declarations it contains.
-- `canonical_of` returns the simplest spelling of a declaration that has no
+- `canonicalize_declaration` returns the simplest spelling of a declaration that has no
   problems. It does not read the declaration again. It simplifies the
   declaration on its own, without the chunk a codec receives.
-  `codec_for_chunk` simplifies a codec for its chunk.
+  `canonicalize_codec_for_chunk` simplifies a codec for its chunk.
 
 The code below finds the declarations that go beyond the core spec. (A
 declaration with no name is already a problem.) It also finds the simplest
@@ -53,7 +53,7 @@ spelling of each declaration, read alone.
 ```python test="true" session="models"
 import json
 from zarr_metadata.model import safe_parse_array_metadata_v3
-from zarr_metadata.definition import canonical_of, with_problems
+from zarr_metadata.definition import canonicalize_declaration, iter_declarations_with_problems
 from zarr_metadata.v3.definition import CORE_CONTEXT
 
 with open("zarr.json", "rb") as f:
@@ -63,11 +63,11 @@ reading = safe_parse_array_metadata_v3(raw)
 beyond_core = [
     loc
     for loc, declaration in reading.declarations
-    if declaration.name is not None and CORE_CONTEXT.claimant(declaration.read_as, declaration.name) is None
+    if declaration.name is not None and CORE_CONTEXT.find_definition(declaration.kind, declaration.name) is None
 ]
 simplest = {
-    loc: canonical_of(declaration, problems)
-    for loc, declaration, problems in with_problems(reading.declarations, reading.problems)
+    loc: canonicalize_declaration(declaration, problems)
+    for loc, declaration, problems in iter_declarations_with_problems(reading.declarations, reading.problems)
 }
 metadata = reading.metadata  # None when reading is a SafeParseFailure
 ```
@@ -84,7 +84,7 @@ The other v3 readers work the same way:
   `SafeParseFailure` with the problems and no declarations. Only `zarr_format`
   is read in that case, so a document of another format is reported as
   not v3.
-- `node_metadata_from_json_v3` and `node_metadata_from_key_value_v3` build
+- `parse_node_metadata_v3` and `parse_node_metadata_from_key_value_v3` build
   the model of either kind. They work like the models' own `from_json` and
   `from_key_value`.
 
@@ -104,7 +104,7 @@ other, on a document that meets the conditions in
   JSON: a `.zarray` or a `.zgroup`, and a `.zattrs` when there is one. A
   v2 document has no `node_type`, so the file says which kind the node
   is. Each problem is located in the file that holds it.
-- `node_metadata_from_key_value_v2` builds the model of either kind from
+- `parse_node_metadata_from_key_value_v2` builds the model of either kind from
   a store's keys and bytes.
 
 Every reader takes an optional `context`. The default context of a v3 reader
@@ -158,7 +158,7 @@ To change a model, use one of these methods:
     - A name `replace` does not take raises `TypeError`. A misspelled
       member is never written.
 - `with_context` reads the document in another context.
-- `refined_in` also reads the document in another context. The new context
+- `refine` also reads the document in another context. The new context
   may claim what this context left unclaimed. It must read each name that the
   document uses, and that this context claimed, with the same definition.
   Otherwise it raises `ContextConflictError`. For a group, this covers the
@@ -175,15 +175,15 @@ takes. For an array, it derives the chunks, the `fill_value` and the v3
 `data_type` of `"string"` gets a `fill_value` of `""` and the `vlen-utf8`
 codec.
 
-`default_array_metadata_v3`, `default_group_metadata_v3`,
-`default_array_metadata_v2` and `default_group_metadata_v2` return that
+`create_default_array_metadata_json_v3`, `create_default_group_metadata_json_v3`,
+`create_default_array_metadata_json_v2` and `create_default_group_metadata_json_v2` return that
 document as JSON, before it is read. Use one to make several changes that
 are only valid together, or to build a document with a problem on purpose:
 
 ```python test="true" session="models"
-from zarr_metadata.model import ZarrV3ArrayMetadata, default_array_metadata_v3
+from zarr_metadata.model import ZarrV3ArrayMetadata, create_default_array_metadata_json_v3
 
-document = default_array_metadata_v3(shape=(4,), data_type="string")
+document = create_default_array_metadata_json_v3(shape=(4,), data_type="string")
 assert document["fill_value"] == ""
 
 document["shape"] = (8,)  # does not change the chunk grid, which was derived from (4,)
@@ -200,7 +200,7 @@ For an array, the `context` is used to find the data type's definition, which sa
 its default fill value is and, in v3, its default codec. Some data types
 have no default fill value, and neither does one the context does not
 claim. In v2 the `fill_value` is then `null`, which means none. A v3
-document needs a fill value, so `default_array_metadata_v3` raises
+document needs a fill value, so `create_default_array_metadata_json_v3` raises
 `MetadataValidationError` unless you give one. The default data type,
 `uint8` in v3 and `|u1` in v2, has a fill value of `0` in every context
 that does not say otherwise.
@@ -311,8 +311,8 @@ equal a model of the same document whose context leaves it unclaimed.
 
 Values the package interprets are compared by their canonical spelling.
 These are each declaration, and the fill value read against its data type.
-`canonical_of` and `canonical_fill_value` return that spelling. The
-exception is a v3 codec, which is compared as `codec_for_chunk` writes it.
+`canonicalize_declaration` and `canonicalize_fill_value` return that spelling. The
+exception is a v3 codec, which is compared as `canonicalize_codec_for_chunk` writes it.
 For example:
 
 - `"NaN"` and `"0x7fc00000"` are the
@@ -327,8 +327,8 @@ For example:
   So in a `uint8` array, a `bytes` codec is the same codec with either
   `endian`, or with none. The codec is compared for the chunk it
   receives. After a `cast_value` to `float32`, the two `endian` values
-  are two codecs. `codec_for_chunk` writes a codec, as JSON, in the
-  spelling that is compared. `canonical_of` cannot give that spelling,
+  are two codecs. `canonicalize_codec_for_chunk` writes a codec, as JSON, in the
+  spelling that is compared. `canonicalize_declaration` cannot give that spelling,
   because it reads the codec alone.
 - A `cast_value` codec with a `rounding` of `nearest-even` is the same
   codec without one, because an absent `rounding`
@@ -431,12 +431,12 @@ print("attributes" in canonical.to_json())
 
 The canonical document is written from the same parts that `==` compares:
 
-- Each declaration that is not a v3 codec is written as `canonical_of`
+- Each declaration that is not a v3 codec is written as `canonicalize_declaration`
   writes it.
-- Each v3 codec is written as `codec_for_chunk` writes it for the chunk it
+- Each v3 codec is written as `canonicalize_codec_for_chunk` writes it for the chunk it
   receives. Above, each `uint8` value takes one byte, so the `endian`
   says nothing.
-- The fill value is written as `canonical_fill_value` writes it for the
+- The fill value is written as `canonicalize_fill_value` writes it for the
   data type.
 - Three members are left out when they say what their absence says: empty
   `attributes`, empty v3 `storage_transformers`, and a v2

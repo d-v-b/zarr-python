@@ -31,9 +31,9 @@ from zarr_metadata.definition import (
     AcceptedDeclaration,
     Definition,
     EmptyConfiguration,
-    default_fill_value,
-    fill_value_problems,
+    get_default_fill_value,
     resolve,
+    validate_fill_value,
 )
 from zarr_metadata.definition._definition import as_kind, canonicalize, kind_of, unchanged
 from zarr_metadata.model import ZarrV3ArrayMetadata
@@ -57,8 +57,8 @@ from zarr_metadata.v2.definition import CORE_V2_CONTEXT
 from zarr_metadata.v3 import ZarrV3DeclarationJSON, ZarrV3MandatoryDeclarationJSON
 from zarr_metadata.v3._definition import (
     chunk_grid_lengths,
+    get_storage_class,
     no_pipelines,
-    storage_of,
     variable_length,
 )
 from zarr_metadata.v3._pipeline import read_pipeline
@@ -178,8 +178,8 @@ def test_fill_values_fit_their_data_type(
     configuration = data.draw(data_type_configurations(definition))
     data_type = _read(definition, data.draw(declarations(definition, st.just(configuration))))
     value = data.draw(fill_values(definition, configuration))
-    assert fill_value_problems(data_type, value) == ()
-    assert fill_value_problems(data_type, json.loads(json.dumps(value))) == ()
+    assert validate_fill_value(data_type, value) == ()
+    assert validate_fill_value(data_type, json.loads(json.dumps(value))) == ()
 
 
 @pytest.mark.parametrize("definition", _DATA_TYPES, ids=_id)
@@ -189,10 +189,10 @@ def test_default_fill_values_fit_their_data_type(
 ) -> None:
     """Every data type this package defines has a default fill value for every configuration, which the data type accepts, through JSON too."""
     data_type = _read(definition, data.draw(declarations(definition)))
-    value = default_fill_value(data_type)
+    value = get_default_fill_value(data_type)
     assert value is not UNSET
-    assert fill_value_problems(data_type, value) == ()
-    assert fill_value_problems(data_type, json.loads(json.dumps(value))) == ()
+    assert validate_fill_value(data_type, value) == ()
+    assert validate_fill_value(data_type, json.loads(json.dumps(value))) == ()
 
 
 @pytest.mark.parametrize("definition", _DATA_TYPES, ids=_id)
@@ -374,7 +374,7 @@ def test_pipelines_read(data: st.DataObject, chunk: Chunk) -> None:
     if drawn is None:
         assert chunk.data_type is not None
         event(f"no pipeline for {chunk.data_type.json!r}")
-        assert storage_of(chunk.data_type) == "variable_length"
+        assert get_storage_class(chunk.data_type) == "variable_length"
         return
     pipeline = data.draw(drawn)
     for written in (pipeline, json.loads(json.dumps(pipeline))):
@@ -757,7 +757,7 @@ def test_rectilinear_dimensions_are_never_empty(
     # The type declares each list non-empty, so the definition's read of
     # the configuration, which checks the type, is what would refuse one.
     assert () not in configuration["chunk_shapes"]
-    assert RECTILINEAR_CHUNK_GRID.read_configuration(configuration)[1] == ()
+    assert RECTILINEAR_CHUNK_GRID.check_configuration(configuration)[1] == ()
 
 
 @given(data=st.data(), shape=st.lists(st.integers(0, 2**63 - 1), max_size=3).map(tuple))

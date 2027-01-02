@@ -69,9 +69,9 @@ ENTRY_POINTS: dict[str, Callable[..., object]] = {
     "ZarrV2ArrayMetadata.with_context": lambda context: zm.ZarrV2ArrayMetadata(
         BAD, context=EMPTY
     ).with_context(context),
-    "ZarrV2ArrayMetadata.refined_in": lambda context: zm.ZarrV2ArrayMetadata(
-        BAD, context=EMPTY
-    ).refined_in(context),
+    "ZarrV2ArrayMetadata.refine": lambda context: zm.ZarrV2ArrayMetadata(BAD, context=EMPTY).refine(
+        context
+    ),
     "ZarrV2GroupMetadata": lambda context: zm.ZarrV2GroupMetadata(GROUP, context=context),
     "ZarrV2GroupMetadata.from_json": lambda context: zm.ZarrV2GroupMetadata.from_json(
         GROUP, context=context
@@ -108,8 +108,8 @@ ENTRY_POINTS: dict[str, Callable[..., object]] = {
     "safe_parse_node_metadata_v2": lambda context: zm.safe_parse_node_metadata_v2(
         {".zarray": BAD}, context=context
     ),
-    "node_metadata_from_key_value_v2": lambda context: zm.node_metadata_from_key_value_v2(
-        STORE_A, context=context
+    "parse_node_metadata_from_key_value_v2": lambda context: (
+        zm.parse_node_metadata_from_key_value_v2(STORE_A, context=context)
     ),
 }
 """Each v2 entry point, reading a document that contains the refused compressor wherever that document type allows one."""
@@ -141,8 +141,8 @@ STORE_READERS: dict[str, Callable[..., object]] = {
             {".zmetadata": NOT_JSON}, context=context
         )
     ),
-    "node_metadata_from_key_value_v2": lambda context: zm.node_metadata_from_key_value_v2(
-        {".zarray": NOT_JSON}, context=context
+    "parse_node_metadata_from_key_value_v2": lambda context: (
+        zm.parse_node_metadata_from_key_value_v2({".zarray": NOT_JSON}, context=context)
     ),
 }
 """Each v2 entry point that decodes a store's bytes, given bytes that are not JSON."""

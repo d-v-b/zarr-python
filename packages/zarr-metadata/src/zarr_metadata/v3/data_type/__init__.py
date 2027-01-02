@@ -23,8 +23,8 @@ type `<X>` they are:
   `fixed_length_utf32`, `null_terminated_bytes`, `numpy_datetime64`,
   `numpy_timedelta64`, `struct` and zarr-python's `raw_bytes`.
 - `HexFloat16`, `HexFloat32`, `HexFloat64` and `Base64Bytes` are `NewType`s of
-  `str` for fill values written as hex or base64 strings. `hex_float16`,
-  `hex_float32`, `hex_float64` and `base64_bytes` check a string and return it as
+  `str` for fill values written as hex or base64 strings. `parse_hex_float16`,
+  `parse_hex_float32`, `parse_hex_float64` and `parse_base64_bytes` check a string and return it as
   that type.
 
 See https://zarr-specs.readthedocs.io/en/latest/v3/data-types/index.html
@@ -42,8 +42,8 @@ from zarr_metadata.v3.data_type.bytes import (
     Base64Bytes,
     BytesDataTypeName,
     BytesFillValue,
-    base64_bytes,
-    base64_fill_value_rules,
+    parse_base64_bytes,
+    validate_base64_fill_value,
 )
 from zarr_metadata.v3.data_type.complex64 import (
     COMPLEX64_DATA_TYPE,
@@ -77,7 +77,7 @@ from zarr_metadata.v3.data_type.float16 import (
     Float16FillValue,
     Float16SpecialFillValue,
     HexFloat16,
-    hex_float16,
+    parse_hex_float16,
 )
 from zarr_metadata.v3.data_type.float32 import (
     CANONICAL_NAN_HEX_FLOAT32,
@@ -89,7 +89,7 @@ from zarr_metadata.v3.data_type.float32 import (
     Float32FillValue,
     Float32SpecialFillValue,
     HexFloat32,
-    hex_float32,
+    parse_hex_float32,
 )
 from zarr_metadata.v3.data_type.float64 import (
     CANONICAL_NAN_HEX_FLOAT64,
@@ -101,7 +101,7 @@ from zarr_metadata.v3.data_type.float64 import (
     Float64FillValue,
     Float64SpecialFillValue,
     HexFloat64,
-    hex_float64,
+    parse_hex_float64,
 )
 from zarr_metadata.v3.data_type.int8 import (
     INT8_DATA_TYPE,
@@ -158,7 +158,7 @@ from zarr_metadata.v3.data_type.raw import (
     RawBytesConfiguration,
     RawBytesDataTypeName,
     RawBytesFillValue,
-    raw_bytes_dtype_name,
+    parse_raw_bytes_dtype_name,
 )
 from zarr_metadata.v3.data_type.string import (
     STRING_DATA_TYPE,
@@ -344,10 +344,10 @@ __all__ = [
     "ZarrPythonRawBytesConfiguration",
     "ZarrPythonRawBytesDataTypeName",
     "ZarrPythonRawBytesFillValue",
-    "base64_bytes",
-    "base64_fill_value_rules",
-    "hex_float16",
-    "hex_float32",
-    "hex_float64",
-    "raw_bytes_dtype_name",
+    "parse_base64_bytes",
+    "parse_hex_float16",
+    "parse_hex_float32",
+    "parse_hex_float64",
+    "parse_raw_bytes_dtype_name",
+    "validate_base64_fill_value",
 ]

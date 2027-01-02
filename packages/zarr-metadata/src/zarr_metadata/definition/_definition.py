@@ -11,7 +11,7 @@ Reading has three steps. Each step needs more input than the step before.
    configuration. The check does not map the name to a definition and needs no context.
 2. The rules need the definition. They are plain functions over the checked TypedDict,
    for constraints that a type cannot express (a bound, or members that depend on each
-   other). `Definition.read_configuration` runs the check and then the rules, for a
+   other). `Definition.check_configuration` runs the check and then the rules, for a
    caller that has one configuration.
 3. Resolving needs a context. `resolve` maps the declaration's name to a definition
    through a `Context`, checks the configuration, and reads each nested declaration
@@ -67,13 +67,13 @@ from zarr_metadata._json import (
     Problems,
     ValidationProblem,
     copied,
+    format_value,
     frozen,
     is_object,
     is_tuple,
     json_text,
     refine_json,
     said,
-    shown,
     with_input,
     within,
 )
@@ -439,7 +439,7 @@ class Definition(Generic[C]):
     configuration contains only what the TypedDict admits, and each member is within the
     bounds its type declares. The nested declarations (for example, a struct's field
     types) are passed as the context read them. They are empty when no context read the
-    configuration. `read_configuration` runs the type check and the rules, for a caller
+    configuration. `check_configuration` runs the type check and the rules, for a caller
     that has JSON.
 
     `rules` and `canonical` receive the configuration as a read-only view, not a `dict`.
@@ -497,7 +497,7 @@ class Definition(Generic[C]):
 
     It is called with a well-typed configuration and its nested declarations. Each
     problem is located in the configuration. Defaults to `no_rules`.
-    `read_configuration` returns no configuration when a rule yields any problem.
+    `check_configuration` returns no configuration when a rule yields any problem.
     `resolve` refuses the declaration when a rule yields a problem other than
     `unknown_key`.
     """
@@ -505,7 +505,7 @@ class Definition(Generic[C]):
     """A function that returns the configuration in its simplest equivalent spelling.
 
     It is called with a well-typed configuration that the rules allow. It simplifies
-    only this definition's own members. `canonical_of` simplifies each nested
+    only this definition's own members. `canonicalize_declaration` simplifies each nested
     declaration separately. Defaults to `unchanged`. A result that the definition does
     not accept raises `ValueError` when the canonical form is computed.
     """
@@ -758,7 +758,7 @@ class Definition(Generic[C]):
             The message. By default it names the members.
         """
         return (
-            f"expected a name that {family!r} reads, got {shown(name)}, which encodes "
+            f"expected a name that {family!r} reads, got {format_value(name)}, which encodes "
             f"{said(keys)} that it does not declare"
         )
 
@@ -882,7 +882,7 @@ class Definition(Generic[C]):
         """
         return len(typeddict_keys(self.configuration).required) != 0
 
-    def _check_configuration(self, value: object, loc: Loc = ()) -> tuple[C | None, Problems]:
+    def _type_check_configuration(self, value: object, loc: Loc = ()) -> tuple[C | None, Problems]:
         """Type-check `value` as this definition's configuration.
 
         The envelope of each nested declaration is also checked.
@@ -892,7 +892,7 @@ class Definition(Generic[C]):
         configuration, problems = _configuration_checked(value, self.configuration, loc)
         return configuration, with_input(problems, value, loc)
 
-    def read_configuration(self, value: object, loc: Loc = ()) -> tuple[C | None, Problems]:
+    def check_configuration(self, value: object, loc: Loc = ()) -> tuple[C | None, Problems]:
         """Type-check `value`, then check it with the rules.
 
         The rules run only on a configuration that passed the type check, including its
@@ -919,7 +919,7 @@ class Definition(Generic[C]):
             yields any problem. A member reported as `unknown_key` is left out of the
             configuration.
         """
-        configuration, problems = self._check_configuration(value, loc)
+        configuration, problems = self._type_check_configuration(value, loc)
         if configuration is None:
             return None, problems
         refused = ruled(self, lambda: self.rules(read_only(configuration), _nothing_nested()), loc)
@@ -998,7 +998,7 @@ class WithFillValue(Definition[C]):
 
     It adds the JSON shape of the fill value, the rules for it, its canonical spelling,
     its default, and its spelling of non-finite numbers. This is not a kind. The data
-    type kind of each format derives from it, so `fill_value_problems` can check a fill
+    type kind of each format derives from it, so `validate_fill_value` can check a fill
     value for either format.
 
     Raises
@@ -1204,7 +1204,7 @@ class Context(Protocol):
     documents it reads, and which definition of a kind claims a name. `ZarrV3Context`
     and `ZarrV2Context` implement this protocol, each with one slot per kind of
     declaration its format has. Any other object that provides `zarr_format` and
-    `claimant` also implements it. `resolve` reads a declaration in any `Context`.
+    `find_definition` also implements it. `resolve` reads a declaration in any `Context`.
     """
 
     @property
@@ -1212,7 +1212,7 @@ class Context(Protocol):
         """The Zarr format of the documents this context reads."""
         ...
 
-    def claimant(self, kind: type[D], name: str) -> D | None:
+    def find_definition(self, kind: type[D], name: str) -> D | None:
         """Return the definition of `kind` in this context that claims `name`.
 
         Parameters
@@ -1729,7 +1729,7 @@ def _configuration_checked(
 ) -> tuple[T | None, Problems]:
     """Check `value` as `shape`, and check the envelope of each nested declaration.
 
-    `Definition.read_configuration` starts with this step. The type check is the one
+    `Definition.check_configuration` starts with this step. The type check is the one
     `typed_json.check` makes. A member typed with a declaration alias holds a
     declaration, and its envelope is checked the same way as in a document. A
     `must_understand` of `false` on a kind that does not support it, such as a data
@@ -2020,7 +2020,7 @@ def named_configuration(
         return (
             name,
             None,
-            problem(("configuration",), f"expected an object, got {shown(configuration)}"),
+            problem(("configuration",), f"expected an object, got {format_value(configuration)}"),
         )
     return name, cast("Mapping[str, object]", configuration), ()
 
@@ -2046,7 +2046,7 @@ class AcceptedDeclaration(Generic[D]):
 
     A codec or a storage transformer may say `"must_understand": false`. The declaration
     is read the same way with or without the member. With it, `must_understand` is
-    False, and `to_json` and `canonical_of` keep the member.
+    False, and `to_json` and `canonicalize_declaration` keep the member.
 
     Two declarations are equal when they read the same, however each was spelled. For
     example, `"bytes"` and `{"name": "bytes"}` are one declaration. So are a blosc with
@@ -2088,7 +2088,7 @@ class AcceptedDeclaration(Generic[D]):
     definition's functions use this to inspect the declarations inside its own
     configuration.
     """
-    read_as: type[Definition[Any]] = dataclasses.field(init=False, repr=False)
+    kind: type[Definition[Any]] = dataclasses.field(init=False, repr=False)
     """The kind the declaration was read as, which is the kind of its definition.
 
     It is derived from `definition`. It is not a constructor argument.
@@ -2102,7 +2102,7 @@ class AcceptedDeclaration(Generic[D]):
         `"must_understand": false`. The member does not change how the definition
         reads the declaration.
         """
-        return self.read_as._must_understand(self.json)
+        return self.kind._must_understand(self.json)
 
     def __eq__(self, other: object) -> bool:
         if not is_declaration(other):
@@ -2125,7 +2125,7 @@ class AcceptedDeclaration(Generic[D]):
         )
         if refusal is not None:
             raise TypeError(refusal)
-        object.__setattr__(self, "read_as", kind)
+        object.__setattr__(self, "kind", kind)
         # Everything the declaration returns is read-only at every level, so
         # nothing can change what it holds after a model computes its normal
         # form from it.
@@ -2181,7 +2181,7 @@ class UnclaimedDeclaration:
     Raises
     ------
     TypeError
-        If `read_as` is not a kind, or `name` is not a name that a document may use for
+        If `kind` is not a kind, or `name` is not a name that a document may use for
         a declaration of that kind.
     """
 
@@ -2192,7 +2192,7 @@ class UnclaimedDeclaration:
     """
     name: str
     """The name that no definition in the context claims."""
-    read_as: type[Definition[Any]]
+    kind: type[Definition[Any]]
     """The kind the declaration was read as.
 
     A definition that claimed the name would be of this kind. Type arguments are
@@ -2213,7 +2213,7 @@ class UnclaimedDeclaration:
         `"must_understand": false`. A reader that does not understand the declaration
         may ignore it, and a model's `unclaimed_declarations` leaves it out.
         """
-        return self.read_as._must_understand(self.json)
+        return self.kind._must_understand(self.json)
 
     def __eq__(self, other: object) -> bool:
         if not is_declaration(other):
@@ -2225,16 +2225,16 @@ class UnclaimedDeclaration:
 
     def __post_init__(self) -> None:
         # Check the annotations at runtime. Remove type arguments from
-        # `read_as`, as `resolve` does.
-        object.__setattr__(self, "read_as", as_kind(self.read_as))
+        # `kind`, as `resolve` does.
+        object.__setattr__(self, "kind", as_kind(self.kind))
         name = cast("object", self.name)
-        if not isinstance(name, str) or not self.read_as._well_named(name):
+        if not isinstance(name, str) or not self.kind._well_named(name):
             msg = (
                 "a declaration nothing in the context claims is named as a document names a "
-                f"{self.read_as.label}, got {name!r}"
+                f"{self.kind.label}, got {name!r}"
             )
             raise TypeError(msg)
-        _, written, _ = self.read_as._named_configuration(self.json)
+        _, written, _ = self.kind._named_configuration(self.json)
         configuration: Mapping[str, object] = {} if written is None else written
         object.__setattr__(self, "json", frozen(self.json))
         object.__setattr__(
@@ -2243,7 +2243,7 @@ class UnclaimedDeclaration:
 
     def __reduce__(self) -> tuple[Callable[..., UnclaimedDeclaration], tuple[object, ...]]:
         # Read-only views cannot be pickled, so pickle the declaration from its constructor arguments.
-        return _unclaimed_field, (copied(self.json), self.name, self.read_as)
+        return _unclaimed_field, (copied(self.json), self.name, self.kind)
 
     @property
     def definition(self) -> None:
@@ -2288,7 +2288,7 @@ class RefusedDeclaration(Generic[D]):
     Raises
     ------
     TypeError
-        If `read_as` is not a kind, or `definition` is not a definition of that kind
+        If `kind` is not a kind, or `definition` is not a definition of that kind
         filed under `name`.
     """
 
@@ -2299,7 +2299,7 @@ class RefusedDeclaration(Generic[D]):
     """
     name: str | None
     """The name the declaration is written with, or None when it has no name."""
-    read_as: type[Definition[Any]]
+    kind: type[Definition[Any]]
     """The kind the declaration was read as. Type arguments are removed."""
     definition: D | None = None
     """The definition that claims the name and rejected the declaration.
@@ -2321,7 +2321,7 @@ class RefusedDeclaration(Generic[D]):
         `"must_understand": false`. True when the declaration is not JSON and `json` is
         `UNSET`.
         """
-        return self.read_as._must_understand(self.json)
+        return self.kind._must_understand(self.json)
 
     def __eq__(self, other: object) -> bool:
         if not is_declaration(other):
@@ -2333,9 +2333,9 @@ class RefusedDeclaration(Generic[D]):
 
     def __post_init__(self) -> None:
         # Check the annotations at runtime. Remove type arguments from
-        # `read_as`, as `resolve` does.
-        kind = as_kind(self.read_as)
-        object.__setattr__(self, "read_as", kind)
+        # `kind`, as `resolve` does.
+        kind = as_kind(self.kind)
+        object.__setattr__(self, "kind", kind)
         definition = cast("object", self.definition)
         refusal = None if definition is None else _misread(definition, kind, self.name)
         if refusal is not None:
@@ -2349,7 +2349,7 @@ class RefusedDeclaration(Generic[D]):
         return _refused_field, (
             UNSET if self.json is UNSET else copied(self.json),
             self.name,
-            self.read_as,
+            self.kind,
             self.definition,
             dict(self.nested),
         )
@@ -2382,23 +2382,21 @@ def _accepted_field(
 
 
 def _unclaimed_field(
-    json: JSONValue, name: str, read_as: type[Definition[Any]]
+    json: JSONValue, name: str, kind: type[Definition[Any]]
 ) -> UnclaimedDeclaration:
     """Rebuild an unclaimed declaration from its pickled arguments."""
-    return UnclaimedDeclaration(json=json, name=name, read_as=read_as)
+    return UnclaimedDeclaration(json=json, name=name, kind=kind)
 
 
 def _refused_field(
     json: JSONValue | UNSET,
     name: str | None,
-    read_as: type[Definition[Any]],
+    kind: type[Definition[Any]],
     definition: Definition[Any] | None,
     nested: Nested,
 ) -> RefusedDeclaration[Any]:
     """Rebuild a refused declaration from its pickled arguments."""
-    return RefusedDeclaration(
-        json=json, name=name, read_as=read_as, definition=definition, nested=nested
-    )
+    return RefusedDeclaration(json=json, name=name, kind=kind, definition=definition, nested=nested)
 
 
 _DECLARATIONS: Final = (AcceptedDeclaration, UnclaimedDeclaration, RefusedDeclaration)
@@ -2467,13 +2465,13 @@ def declaration_key(declaration: ResolvedDeclaration[Any]) -> tuple[object, ...]
     if isinstance(declaration, UnclaimedDeclaration):
         return (
             "unclaimed",
-            declaration.read_as,
+            declaration.kind,
             declaration.name,
             json_text(written_json(declaration)),
         )
     return (
         "refused",
-        declaration.read_as,
+        declaration.kind,
         declaration.name,
         declaration.definition,
         UNSET if declaration.json is UNSET else json_text(declaration.json),
@@ -2544,7 +2542,7 @@ def written_json(declaration: AcceptedDeclaration[Any] | UnclaimedDeclaration) -
     JSONValue
         The declaration as written by its kind, not copied.
     """
-    kind = declaration.read_as
+    kind = declaration.kind
     if isinstance(declaration, UnclaimedDeclaration):
         written = kind._unclaimed_json(
             declaration.json, declaration.name, declaration.configuration
@@ -2585,7 +2583,7 @@ def _with_must_understand(
     spelling keeps it. A `must_understand` of `true` is left out, because an absent
     member means `true`.
     """
-    if not _may_be_ignored(declaration.read_as) or declaration.must_understand:
+    if not _may_be_ignored(declaration.kind) or declaration.must_understand:
         return written
     envelope: Mapping[str, JSONValue] = (
         written if isinstance(written, Mapping) else {"name": written}
@@ -2714,10 +2712,10 @@ def declarations_of(
     """
     yield loc, resolved
     for place, inner in resolved.nested.items():
-        yield from declarations_of(inner, resolved.read_as._in_configuration(loc, place))
+        yield from declarations_of(inner, resolved.kind._in_configuration(loc, place))
 
 
-def with_problems(
+def iter_declarations_with_problems(
     declarations: Iterable[tuple[Loc, ResolvedDeclaration[Any]]],
     problems: Sequence[ValidationProblem],
 ) -> Iterator[tuple[Loc, ResolvedDeclaration[Any], Problems]]:
@@ -2731,13 +2729,13 @@ def with_problems(
     A declaration's problems include those found when it was read, and those the
     document found with it in its position (its place in the pipeline, the chunk it
     receives, the array's shape). A declaration with no problems is valid in that
-    position, and `canonical_of` can write it.
+    position, and `canonicalize_declaration` can write it.
 
     Parameters
     ----------
     declarations : Iterable of (Loc, ResolvedDeclaration)
         Each declaration with its location. These come from the `declarations` of a
-        `safe_parse_*` result, from a model's `declarations()`, or from
+        `safe_parse_*` result, from a model's `iter_declarations()`, or from
         `declarations_of` applied to a declaration that `resolve` returned.
         `declarations_of` is in
         `zarr_metadata.definition._definition`. `zarr_metadata.definition` does not
@@ -2765,7 +2763,7 @@ def with_problems(
         yield loc, declaration, tuple(held[loc])
 
 
-def configuration_of(resolved: ResolvedDeclaration[Any], definition: Definition[C]) -> C | None:
+def get_configuration(resolved: ResolvedDeclaration[Any], definition: Definition[C]) -> C | None:
     """Return the configuration of `resolved`, typed as `definition` declares it.
 
     Parameters
@@ -2788,7 +2786,7 @@ def configuration_of(resolved: ResolvedDeclaration[Any], definition: Definition[
     return cast("C", copied(resolved.configuration))
 
 
-def fill_value_problems(
+def validate_fill_value(
     data_type: ResolvedDeclaration[F], value: object, loc: Loc = ()
 ) -> Problems:
     """Return the problems with `value` as a fill value of `data_type`.
@@ -2830,7 +2828,7 @@ def fill_value_problems(
     return with_input((*problems, *refused), value, loc)
 
 
-def canonical_fill_value(data_type: ResolvedDeclaration[F], value: object) -> JSONValue | UNSET:
+def canonicalize_fill_value(data_type: ResolvedDeclaration[F], value: object) -> JSONValue | UNSET:
     """Return `value` in the single canonical spelling of its value.
 
     The spelling comes from the data type's `fill_value_canonical`. Two fill values of a
@@ -2848,7 +2846,7 @@ def canonical_fill_value(data_type: ResolvedDeclaration[F], value: object) -> JS
     Returns
     -------
     JSONValue or UNSET
-        The canonical spelling. `UNSET` when `fill_value_problems` finds any problem
+        The canonical spelling. `UNSET` when `validate_fill_value` finds any problem
         with `value`, including an `unknown_key` problem. When `data_type` is not an
         `AcceptedDeclaration`, a JSON `value` is returned as written, with arrays as
         tuples. The result for a problem is `UNSET` and not None, because None is the
@@ -2859,13 +2857,13 @@ def canonical_fill_value(data_type: ResolvedDeclaration[F], value: object) -> JS
     TypeError
         If the definition's `fill_value_canonical` returns a value that is not JSON.
     """
-    if len(fill_value_problems(data_type, value)) != 0:
+    if len(validate_fill_value(data_type, value)) != 0:
         return UNSET
     refined, _ = refine_json(value, ())
     return spelled_canonically(data_type, refined)
 
 
-def default_fill_value(data_type: ResolvedDeclaration[F]) -> JSONValue | UNSET:
+def get_default_fill_value(data_type: ResolvedDeclaration[F]) -> JSONValue | UNSET:
     """Return the fill value of an array of `data_type` built without one.
 
     The data type's `fill_value_default` gives it. That function is the extension
@@ -2916,7 +2914,7 @@ def default_fill_value(data_type: ResolvedDeclaration[F]) -> JSONValue | UNSET:
 def spelled_canonically(data_type: ResolvedDeclaration[F], value: JSONValue) -> JSONValue:
     """Return `value` in its canonical spelling, without checking it.
 
-    `canonical_fill_value` checks `value` and then calls this. The data type's
+    `canonicalize_fill_value` checks `value` and then calls this. The data type's
     `fill_value_canonical` is the extension author's code. If it raises an exception, a
     note is added that says which data type's canonical spelling raised it.
 
@@ -2959,7 +2957,9 @@ def spelled_canonically(data_type: ResolvedDeclaration[F], value: JSONValue) -> 
     return refined
 
 
-def named_fill_value(data_type: ResolvedDeclaration[F], value: object) -> JSONValue | UNSET:
+def spell_non_finite_fill_value(
+    data_type: ResolvedDeclaration[F], value: object
+) -> JSONValue | UNSET:
     """Return `value` with each non-finite number in the data type's spelling.
 
     For example, a float's `NaN` is written as `"NaN"`. The spelling comes from the data
@@ -3068,7 +3068,9 @@ def resolve(
     _check_format(asked, context)
     name = asked._named_configuration(data)[0]
     definition = (
-        None if name is None or not asked._well_named(name) else context.claimant(asked, name)
+        None
+        if name is None or not asked._well_named(name)
+        else context.find_definition(asked, name)
     )
     refined, problems = asked._refined(data, loc, definition)
     return resolve_refined(data, refined, problems, kind, context, loc)
@@ -3094,17 +3096,17 @@ def _check_format(kind: type[Definition[Any]], context: Context) -> None:
 def _implements_context(value: object) -> bool:
     """Return whether `value` has what `resolve` needs of a `Context`.
 
-    That is a `zarr_format` of 2 or 3 and a callable `claimant`. A class does not have
+    That is a `zarr_format` of 2 or 3 and a callable `find_definition`. A class does not have
     them, even when it declares both.
     """
     if isinstance(value, type):
         return False
     try:
         zarr_format = getattr(value, "zarr_format", None)
-        claimant = getattr(value, "claimant", None)
+        find_definition = getattr(value, "find_definition", None)
     except Exception:  # noqa: BLE001 - any value may be given, and only its shape is asked
         return False
-    return type(zarr_format) is int and zarr_format in (2, 3) and callable(claimant)
+    return type(zarr_format) is int and zarr_format in (2, 3) and callable(find_definition)
 
 
 def described(context: object) -> str:
@@ -3188,8 +3190,8 @@ def resolve_refined(
         # the other path, and no definition is looked up for it.
         name = asked._named_configuration(data)[0]
         bad = None if name is None else asked._name_problem(name, asked._name_loc(loc))
-        claimant = None if name is None or bad is not None else context.claimant(asked, name)
-        refused = RefusedDeclaration(json=UNSET, name=name, read_as=asked, definition=claimant)
+        claiming = None if name is None or bad is not None else context.find_definition(asked, name)
+        refused = RefusedDeclaration(json=UNSET, name=name, kind=asked, definition=claiming)
         found = problems if bad is None else (bad, *problems)
         return cast("ResolvedDeclaration[D]", refused), with_input(
             found, asked._input_value(data), loc
@@ -3249,27 +3251,25 @@ def _read(
         # checked as an unread one: a problem with the name does not hide
         # a configuration that is not JSON.
         unread = kind._unread(data, json, loc)
-        return RefusedDeclaration(json=json, name=name, read_as=kind), unread
-    definition = context.claimant(kind, name)
+        return RefusedDeclaration(json=json, name=name, kind=kind), unread
+    definition = context.find_definition(kind, name)
     if len(malformed) != 0:
         # The configuration is not an object, which the envelope problems
         # report. The name still determines which definition claims the
         # declaration.
-        return RefusedDeclaration(json=json, name=name, read_as=kind, definition=definition), ()
+        return RefusedDeclaration(json=json, name=name, kind=kind, definition=definition), ()
     if definition is None:
         unread = kind._unread(data, json, loc)
         if json is UNSET or len(unread) != 0:
-            return RefusedDeclaration(json=json, name=name, read_as=kind), unread
-        return UnclaimedDeclaration(json=json, name=name, read_as=kind), ()
+            return RefusedDeclaration(json=json, name=name, kind=kind), unread
+        return UnclaimedDeclaration(json=json, name=name, kind=kind), ()
     _, carried = kind._filed_under(name)
     if carried is not None:
         return _read_carried(json, name, kind, definition, given, carried, loc)
     at = kind._in_configuration(loc, ())
     if given is None and definition.requires_configuration:
         missing = problem(at, f"{name!r} requires a configuration", "missing_key")
-        return RefusedDeclaration(
-            json=json, name=name, read_as=kind, definition=definition
-        ), missing
+        return RefusedDeclaration(json=json, name=name, kind=kind, definition=definition), missing
     typed, found, nested = _given(definition.configuration, given, at)
     # Read the nested declarations first, each one stack frame deeper, so the
     # rules see them as the context read them. Each is put back as a document
@@ -3323,7 +3323,7 @@ def _read(
     placed = _in_document(kind, loc, given is not None, own)
     if configuration is None or json is UNSET or not _usable(placed):
         refused = RefusedDeclaration(
-            json=json, name=name, read_as=kind, definition=definition, nested=within
+            json=json, name=name, kind=kind, definition=definition, nested=within
         )
         return refused, (*placed, *inside)
     read = AcceptedDeclaration(
@@ -3353,8 +3353,8 @@ def in_document(
         The problems, each located where the document writes its place. `resolve` places
         the problems of a definition's rules the same way.
     """
-    written = declaration.read_as._named_configuration(declaration.json)[1] is not None
-    return _in_document(declaration.read_as, loc, written, problems)
+    written = declaration.kind._named_configuration(declaration.json)[1] is not None
+    return _in_document(declaration.kind, loc, written, problems)
 
 
 def _in_document(
@@ -3449,11 +3449,11 @@ def _read_carried(
     members = typeddict_keys(definition.configuration).members
     declared = {key: value for key, value in carried.items() if key in members}
     undeclared = [key for key in carried if key not in members]
-    configuration, judged = definition.read_configuration(declared)
+    configuration, judged = definition.check_configuration(declared)
     # The type check describes a configuration member, which the document
     # never wrote, so its messages name the member and the name it was read
     # from. A rule of such a definition writes its messages for the name.
-    _, typed = definition._check_configuration(declared)
+    _, typed = definition._type_check_configuration(declared)
     # A problem with the configuration encoded in the name belongs to the
     # declaration. It is located at the declaration, where the name is, and the
     # `input` and `ctx` that described a configuration member do not apply
@@ -3484,7 +3484,7 @@ def _read_carried(
         or len(judged) != 0
         or len(undeclared) != 0
     ):
-        refused = RefusedDeclaration(json=json, name=name, read_as=kind, definition=definition)
+        refused = RefusedDeclaration(json=json, name=name, kind=kind, definition=definition)
         return refused, problems
     return AcceptedDeclaration(
         json=json, name=name, definition=definition, configuration=configuration
@@ -3498,9 +3498,9 @@ def _read_from(name: str, found: ValidationProblem) -> str:
     For example: `bits in "r12": expected ...`.
     """
     if len(found.loc) == 0:
-        return f"{shown(name)}: {found.message}"
+        return f"{format_value(name)}: {found.message}"
     member = ".".join(str(part) for part in found.loc)
-    return f"{member} in {shown(name)}: {found.message}"
+    return f"{member} in {format_value(name)}: {found.message}"
 
 
 def _sized(declaration: _NestedDeclaration, inner: ResolvedDeclaration[Any]) -> Problems:
@@ -3532,7 +3532,7 @@ def canonicalize(
     reader that does not understand the declaration may ignore the declaration only when
     the member is present. An unclaimed declaration
     keeps the configuration it was written with, because only its own definition could
-    simplify it. For a declaration already read in a context, use `canonical_of` with
+    simplify it. For a declaration already read in a context, use `canonicalize_declaration` with
     its problems.
 
     Parameters
@@ -3563,10 +3563,10 @@ def canonicalize(
         not accept. This indicates a bug in the definition, not in the declaration.
     """
     resolved, problems = resolve(data, kind, context, loc)
-    return canonical_of(resolved, problems), problems
+    return canonicalize_declaration(resolved, problems), problems
 
 
-def canonical_of(
+def canonicalize_declaration(
     resolved: ResolvedDeclaration[Any], problems: Sequence[ValidationProblem]
 ) -> JSONValue | None:
     """Return a resolved declaration in its simplest equivalent spelling.
@@ -3585,7 +3585,7 @@ def canonical_of(
     resolved : ResolvedDeclaration
         A declaration read in a context.
     problems : Sequence of ValidationProblem
-        The declaration's problems. `resolve` returns them, and `with_problems` lists
+        The declaration's problems. `resolve` returns them, and `iter_declarations_with_problems` lists
         them for each declaration of a reading.
 
     Returns
@@ -3708,7 +3708,7 @@ def canonical_declaration(
     carrying = definition._carrying_name(simplified)
     if carrying is not None:
         return carrying
-    return _with_must_understand(resolved.read_as._envelope_json(name, simplified), resolved)
+    return _with_must_understand(resolved.kind._envelope_json(name, simplified), resolved)
 
 
 def _item_text(configuration: JSONValue, loc: Loc) -> str | None:
@@ -3737,7 +3737,7 @@ def _spelled_and_checked(
     # there is nothing of its own to check.
     if kept:
         return simplified
-    refined, refused = definition.read_configuration(simplified)
+    refined, refused = definition.check_configuration(simplified)
     found: list[ValidationProblem] = list(refused)
     if refined is not None:
         held_at = frozenset(declaration_locations(definition, refined))
@@ -3833,10 +3833,9 @@ __all__ = [
     "as_kind",
     "asked",
     "canonical_declaration",
-    "canonical_fill_value",
-    "canonical_of",
     "canonicalize",
-    "configuration_of",
+    "canonicalize_declaration",
+    "canonicalize_fill_value",
     "declaration_key",
     "declaration_kind",
     "declaration_locations",
@@ -3846,15 +3845,15 @@ __all__ = [
     "document_json",
     "filed_under",
     "fill_value_as_written",
-    "fill_value_problems",
     "format_of",
+    "get_configuration",
     "held",
     "in_document",
     "is_declaration",
     "item_at",
+    "iter_declarations_with_problems",
     "kind_of",
     "named_configuration",
-    "named_fill_value",
     "no_fill_value_named",
     "no_rules",
     "read_found",
@@ -3863,11 +3862,12 @@ __all__ = [
     "resolve",
     "resolve_refined",
     "ruled",
+    "spell_non_finite_fill_value",
     "spelled_canonically",
     "typed_document",
     "unchanged",
+    "validate_fill_value",
     "with_defaults",
-    "with_problems",
     "without_defaults",
     "written_json",
 ]

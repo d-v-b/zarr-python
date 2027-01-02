@@ -22,6 +22,7 @@ from zarr_metadata._json import (
     MetadataValidationError,
     ValidationProblem,
     copied,
+    format_value,
     frozen,
     is_object,
     json_text,
@@ -33,7 +34,6 @@ from zarr_metadata._json import (
     prefixed,
     refine_json,
     said,
-    shown,
     with_input,
     within,
 )
@@ -240,7 +240,7 @@ class ZarrV3GroupMetadata(Keyed):
     `CORE_CONTEXT` reads a `consolidated_metadata` member as the envelope the core spec
     fixes. No definition reads the documents the member lists. They follow a
     convention of the reference implementation, not the core spec. To read them, call
-    `consolidated()`, or pass the member to `ZarrV3ConsolidatedMetadata` or
+    `parse_consolidated_metadata()`, or pass the member to `ZarrV3ConsolidatedMetadata` or
     `safe_parse_consolidated_metadata_v3`. `safe_parse_node_metadata_v3` reads one listed document.
 
     In a context that claims the member, a `consolidated_metadata` of `null` is a
@@ -326,7 +326,7 @@ class ZarrV3GroupMetadata(Keyed):
         # no problems, and this model as its `metadata`.
         return self._reading
 
-    def declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
+    def iter_declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
         """Yield every declaration in the document with its location.
 
         Each extra field is a declaration at `(name,)`. It is followed by the
@@ -338,7 +338,7 @@ class ZarrV3GroupMetadata(Keyed):
             The location of a declaration in the document, and the declaration as the
             context read it.
         """
-        return resolved_document_of(self).declarations()
+        return resolved_document_of(self).iter_declarations()
 
     def to_json(self) -> ZarrV3GroupMetadataJSON:
         """Return the validated document, with its members in the order written.
@@ -398,7 +398,7 @@ class ZarrV3GroupMetadata(Keyed):
 
     def _claims(self) -> Claims:
         """Return the claims the context made for each name the document uses."""
-        return claims_of(self._reading.declarations())
+        return claims_of(self._reading.iter_declarations())
 
     def __reduce__(self) -> tuple[type[ZarrV3GroupMetadata], tuple[object, ZarrV3Context]]:
         # Pickle the pair, and read it again on load.
@@ -435,7 +435,7 @@ class ZarrV3GroupMetadata(Keyed):
         object. A value that is not an object is possible only in a context that
         leaves the member unclaimed.
 
-        The documents the member lists are not read. `consolidated()` reads them
+        The documents the member lists are not read. `parse_consolidated_metadata()` reads them
         all, and `safe_parse_node_metadata_v3` reads one.
         """
         return self._shown[2]
@@ -475,11 +475,11 @@ class ZarrV3GroupMetadata(Keyed):
 
         The declarations of the documents that `consolidated_metadata` lists are
         not included, because the group does not read those documents.
-        `consolidated()` reads them.
+        `parse_consolidated_metadata()` reads them.
         """
-        return unclaimed_declarations_of(self._reading.declarations())
+        return unclaimed_declarations_of(self._reading.iter_declarations())
 
-    def consolidated(self) -> ZarrV3ConsolidatedMetadata | None:
+    def parse_consolidated_metadata(self) -> ZarrV3ConsolidatedMetadata | None:
         """Return the model of this group's `consolidated_metadata` member.
 
         A group opens without reading the documents the member lists. A listed
@@ -570,7 +570,7 @@ class ZarrV3GroupMetadata(Keyed):
 
         An empty `attributes` member is left out, because a document without it
         means the same. Each extra field a definition in the context claims is
-        written as `canonical_of` writes it. Everything else is kept as written.
+        written as `canonicalize_declaration` writes it. Everything else is kept as written.
 
         The documents `consolidated_metadata` lists are kept as written, because a
         group does not read them. `consolidated().canonicalize()` returns them in
@@ -590,7 +590,7 @@ class ZarrV3GroupMetadata(Keyed):
         """Return this document read in `context`.
 
         The result need not equal this model. `context` may read a name by another
-        definition, or leave it unclaimed. Use `refined_in` to forbid that. The
+        definition, or leave it unclaimed. Use `refine` to forbid that. The
         existing reading is reused when `context` reads every claim identically.
 
         Parameters
@@ -616,17 +616,15 @@ class ZarrV3GroupMetadata(Keyed):
             return self._carried_to(self._of(self._document, context, self._reading, self._members))
         return type(self)(self._document, context=context)
 
-    def refined_in(
-        self, context: ZarrV3Context = CORE_AND_EXTENSIONS_CONTEXT
-    ) -> ZarrV3GroupMetadata:
+    def refine(self, context: ZarrV3Context = CORE_AND_EXTENSIONS_CONTEXT) -> ZarrV3GroupMetadata:
         """Return this document read in `context`, refusing a contradicted claim.
 
         `context` may claim names this model's context left unclaimed. It must
         read every claimed name by the same definition.
 
         The group does not read the documents its `consolidated_metadata` lists,
-        and this method does not check them. `consolidated()` on the result reads
-        them in `context`. `ZarrV3ConsolidatedMetadata.refined_in` checks that they
+        and this method does not check them. `parse_consolidated_metadata()` on the result reads
+        them in `context`. `ZarrV3ConsolidatedMetadata.refine` checks that they
         read the same there.
 
         Parameters
@@ -655,7 +653,7 @@ class ZarrV3GroupMetadata(Keyed):
         found = disagreements(context, self._model_claims)
         if len(found.conflicts) != 0:
             raise ContextConflictError(
-                located_conflicts(self._reading.declarations(), found.conflicts)
+                located_conflicts(self._reading.iter_declarations(), found.conflicts)
             )
         return self.with_context(context)
 
@@ -803,7 +801,7 @@ def _default_document(
     )
 
 
-def default_group_metadata_v3(
+def create_default_group_metadata_json_v3(
     *,
     context: ZarrV3Context = CORE_AND_EXTENSIONS_CONTEXT,
     **members: Unpack[ZarrV3GroupMetadataUpdate],
@@ -984,7 +982,7 @@ class ZarrV3ConsolidatedMetadata(Keyed):
         # its `metadata`.
         return ResolvedZarrV3ConsolidatedDocument(metadata=self)
 
-    def declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
+    def iter_declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
         """Yield every declaration in the document with its location.
 
         These are the declarations of each listed document. Each location starts with
@@ -996,7 +994,7 @@ class ZarrV3ConsolidatedMetadata(Keyed):
             The location of a declaration in the document, and the declaration as the
             context read it.
         """
-        return resolved_document_of(self).declarations()
+        return resolved_document_of(self).iter_declarations()
 
     @property
     def context(self) -> ZarrV3Context:
@@ -1043,7 +1041,7 @@ class ZarrV3ConsolidatedMetadata(Keyed):
     def _claims(self) -> Claims:
         """Return the claims the context made for each name the documents use."""
         return claims_of(
-            located for node in self._metadata.values() for located in node.declarations()
+            located for node in self._metadata.values() for located in node.iter_declarations()
         )
 
     def __reduce__(self) -> tuple[type[ZarrV3ConsolidatedMetadata], tuple[object, ZarrV3Context]]:
@@ -1074,7 +1072,7 @@ class ZarrV3ConsolidatedMetadata(Keyed):
         """Return this member with every document read in `context`.
 
         The result need not equal this model. `context` may read a name by another
-        definition, or leave it unclaimed. Use `refined_in` to forbid that. The
+        definition, or leave it unclaimed. Use `refine` to forbid that. The
         existing readings are reused when `context` reads every claim of every
         document identically.
 
@@ -1102,7 +1100,7 @@ class ZarrV3ConsolidatedMetadata(Keyed):
             return self._carried_to(self._of(self._document, context, moved))
         return type(self)(self._document, context=context)
 
-    def refined_in(
+    def refine(
         self, context: ZarrV3Context = CORE_AND_EXTENSIONS_CONTEXT
     ) -> ZarrV3ConsolidatedMetadata:
         """Return this member read in `context`, refusing a contradicted claim.
@@ -1140,8 +1138,8 @@ class ZarrV3ConsolidatedMetadata(Keyed):
             )
             for path, node in self._metadata.items()
             for conflict in located_conflicts(
-                node.declarations(),
-                disagreements(context, claims_of(node.declarations())).conflicts,
+                node.iter_declarations(),
+                disagreements(context, claims_of(node.iter_declarations())).conflicts,
             )
         ]
         if len(conflicts) != 0:
@@ -1228,7 +1226,7 @@ class ResolvedZarrV3GroupDocument:
     definition that claims the key rejected the member.
     """
 
-    def declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
+    def iter_declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
         """Yield the context's reading of each declaration in the document.
 
         Each extra field is a declaration at its key. Every declaration nested in
@@ -1258,7 +1256,7 @@ class ResolvedZarrV3ConsolidatedDocument:
     metadata: ZarrV3ConsolidatedMetadata | None = None
     """The member's model. None when the member has a problem."""
 
-    def declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
+    def iter_declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
         """Yield each declaration of each listed document, located in the member.
 
         Nothing is yielded when there is no model.
@@ -1272,7 +1270,7 @@ class ResolvedZarrV3ConsolidatedDocument:
         if self.metadata is None:
             return
         for path, node in self.metadata.metadata.items():
-            for loc, declaration in node.declarations():
+            for loc, declaration in node.iter_declarations():
                 yield ("metadata", path, *loc), declaration
 
 
@@ -1314,7 +1312,7 @@ class ResolvedZarrV3UnknownNodeDocument:
     Without a node type there is no model to choose.
     """
 
-    def declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
+    def iter_declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
         """Return an empty iterator, because no declaration is read.
 
         Returns
@@ -1356,7 +1354,7 @@ def resolve_openable_node_document_v3(
     if isinstance(reading, ResolvedZarrV3UnknownNodeDocument):
         return reading
 
-    assessment = assess_metadata(reading.declarations(), reading.problems)
+    assessment = assess_metadata(reading.iter_declarations(), reading.problems)
     added: list[ValidationProblem] = []
     for item in assessment.unresolved:
         # Keep the existing waiver for optional top-level extra fields.
@@ -1371,7 +1369,7 @@ def resolve_openable_node_document_v3(
         added.append(
             ValidationProblem(
                 item.loc,
-                f"nothing in the context claims the {kind_name(declaration.read_as)} "
+                f"nothing in the context claims the {kind_name(declaration.kind)} "
                 f"{declaration.name!r}{reason}",
                 "unclaimed_declaration",
                 ctx={"optional_at": item.optional_at} if item.optional_at else {},
@@ -1390,7 +1388,7 @@ An array model or a group model, as the document's `node_type` declares.
 """
 
 
-def node_metadata_from_json_v3(
+def parse_node_metadata_v3(
     data: object, *, context: ZarrV3Context = CORE_AND_EXTENSIONS_CONTEXT
 ) -> ZarrV3NodeMetadata:
     """Return the model of `data`, a v3 `zarr.json`, as the node type it declares.
@@ -1424,12 +1422,12 @@ def node_metadata_from_json_v3(
     return reading.metadata
 
 
-def node_metadata_from_key_value_v3(
+def parse_node_metadata_from_key_value_v3(
     mapping: Mapping[StoreKey, bytes], *, context: ZarrV3Context = CORE_AND_EXTENSIONS_CONTEXT
 ) -> ZarrV3NodeMetadata:
     """Return the model of the document at `zarr.json` in `mapping`.
 
-    The document is read as `node_metadata_from_json_v3` reads it.
+    The document is read as `parse_node_metadata_v3` reads it.
 
     Parameters
     ----------
@@ -1455,7 +1453,7 @@ def node_metadata_from_key_value_v3(
     require_context(context, ZarrV3Context)
     # Array documents and group documents are both stored at `zarr.json`.
     document = load_store_json(mapping, ZARR_V3_GROUP_METADATA_STORE_KEY)
-    return node_metadata_from_json_v3(document, context=context)
+    return parse_node_metadata_v3(document, context=context)
 
 
 def _read_node_v3(
@@ -1672,13 +1670,13 @@ def _read_node_model(
           name by a different definition, or by none.
     """
     document = entry.to_json()
-    found = disagreements(context, claims_of(entry.declarations()))
+    found = disagreements(context, claims_of(entry.iter_declarations()))
     if len(found.conflicts) != 0:
         # Read the document again in this context, so the reading belongs to
         # it, like every other reading the consolidated metadata holds.
         # The conflicts become its problems, each at the declaration's location.
         reading, _ = _read_node_v3(document, context, at)
-        written = {loc: declaration.name for loc, declaration in entry.declarations()}
+        written = {loc: declaration.name for loc, declaration in entry.iter_declarations()}
         problems = tuple(
             ValidationProblem(
                 conflict.loc if conflict.loc is not None else (),
@@ -1687,7 +1685,7 @@ def _read_node_model(
                 ),
                 "invalid_value",
             )
-            for conflict in located_conflicts(entry.declarations(), found.conflicts)
+            for conflict in located_conflicts(entry.iter_declarations(), found.conflicts)
         )
         # List the conflicts first: they are the cause of what the re-read finds.
         return _with_problems(reading, (*problems, *reading.problems)), None
@@ -1817,7 +1815,8 @@ def _read_consolidated_v3(
     node_types: dict[str, NodeType | None] = {}
     entries = env.get("metadata")
     claims_listings = (
-        context.claimant(GroupExtraFieldDefinition, ZARR_V3_CONSOLIDATED_METADATA_KEY) is not None
+        context.find_definition(GroupExtraFieldDefinition, ZARR_V3_CONSOLIDATED_METADATA_KEY)
+        is not None
     )
     past = nested_past_the_levels(entries, (*at, "metadata"))
     if is_object(entries) and past is not None:
@@ -1923,7 +1922,7 @@ def _key_problems(key: str) -> list[ValidationProblem]:
     faults = _below_faults(key)
     if len(faults) == 0:
         return []
-    message = f"expected the path of a node below the group, got {shown(key)}, which {said(faults)}"
+    message = f"expected the path of a node below the group, got {format_value(key)}, which {said(faults)}"
     return [ValidationProblem(("metadata", key), message, "invalid_value")]
 
 
@@ -1978,16 +1977,14 @@ def _nested_listing_problems(
         here = ("metadata", key, ZARR_V3_CONSOLIDATED_METADATA_KEY, "metadata", path)
         if joined not in node_types:
             message = (
-                f"expected a node the group lists, got {shown(f'/{joined}')}, which "
-                f"{shown(f'/{key}')} lists alone"
+                f"expected a node the group lists, got {format_value(f'/{joined}')}, which "
+                f"{format_value(f'/{key}')} lists alone"
             )
             problems.append(ValidationProblem(here, message, "invalid_value"))
             continue
         flat, nested = node_types[joined], _node_type_of(entry)
         if flat is not None and nested is not None and flat != nested:
-            message = (
-                f"expected {_an(flat)}, as the group lists {shown(f'/{joined}')}, got {_an(nested)}"
-            )
+            message = f"expected {_an(flat)}, as the group lists {format_value(f'/{joined}')}, got {_an(nested)}"
             problems.append(ValidationProblem(here, message, "invalid_value"))
             continue
         own = listing.members.get(path)
@@ -2005,7 +2002,7 @@ def _nested_listing_problems(
             and not _read_alike(readings[joined], flat_members, entry, own)
         ):
             message = (
-                f"expected the document the group lists at {shown(f'/{joined}')}, got one "
+                f"expected the document the group lists at {format_value(f'/{joined}')}, got one "
                 "that reads otherwise: one node, one document"
             )
             problems.append(ValidationProblem(here, message, "invalid_value"))

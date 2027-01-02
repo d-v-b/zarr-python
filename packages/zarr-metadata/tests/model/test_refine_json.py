@@ -9,7 +9,7 @@ from typing import cast
 
 import pytest
 
-from zarr_metadata._json import JSON_DEPTH, refine_json, shown
+from zarr_metadata._json import JSON_DEPTH, format_value, refine_json
 
 
 @pytest.mark.parametrize(
@@ -132,7 +132,7 @@ def _nested(depth: int, innermost: object) -> list[object]:
 )
 def test_a_value_is_shown_as_the_json_a_document_writes(value: object, text: str) -> None:
     """A problem's message shows a value as JSON, or as its repr when it is not JSON. When a container is nested past the levels a reader walks, the message says so instead. A non-JSON value on the last level is still shown."""
-    assert shown(value) == text
+    assert format_value(value) == text
 
 
 def test_bytes_past_the_levels_a_reader_walks_are_not_json_rather_than_nested() -> None:

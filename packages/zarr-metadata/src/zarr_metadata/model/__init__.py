@@ -60,11 +60,11 @@ with every problem.
 - `from_key_value` builds a model from a store's keys and bytes. It also raises
   `MetadataValidationError` for a missing store key and for bytes that are not JSON.
 - `create_default` builds a node model from default members and overrides.
-- `default_array_metadata_v3`, `default_group_metadata_v3`,
-  `default_array_metadata_v2` and `default_group_metadata_v2` return the JSON document
+- `create_default_array_metadata_json_v3`, `create_default_group_metadata_json_v3`,
+  `create_default_array_metadata_json_v2` and `create_default_group_metadata_json_v2` return the JSON document
   that `create_default` reads. The caller can change it before reading it.
-- `node_metadata_from_json_v3`, `node_metadata_from_key_value_v3` and
-  `node_metadata_from_key_value_v2` return the array or group model of a node. There
+- `parse_node_metadata_v3`, `parse_node_metadata_from_key_value_v3` and
+  `parse_node_metadata_from_key_value_v2` return the array or group model of a node. There
   is no `from_json` form for v2: a v2 document does not name its node type.
 - `ZarrV3NodeMetadataInput` and `ZarrV3ConsolidatedMetadataInput` are the types that
   `ZarrV3ConsolidatedMetadata` accepts: a document, or a node model as an entry.
@@ -74,7 +74,7 @@ with every problem.
 - `replace` on a node model reads new members in the model's own context. It takes
   the members of the `Update` type named after the model, such as
   `ZarrV3ArrayMetadataUpdate`. `UNSET` marks a member as absent.
-- `with_context` and `refined_in` read the document in another context.
+- `with_context` and `refine` read the document in another context.
 - `canonicalize` returns the model with its document in its simplest equivalent
   spelling. Every equal model gives that spelling, apart from the order of the
   members of an object.
@@ -118,20 +118,20 @@ from zarr_metadata._sentinel import UNSET
 from zarr_metadata.model._array_v2 import (
     ZarrV2ArrayMetadata,
     ZarrV2ArrayMetadataUpdate,
-    default_array_metadata_v2,
+    create_default_array_metadata_json_v2,
 )
 from zarr_metadata.model._array_v3 import (
     ZarrV3ArrayMetadata,
     ZarrV3ArrayMetadataUpdate,
-    default_array_metadata_v3,
+    create_default_array_metadata_json_v3,
 )
 from zarr_metadata.model._group_v2 import (
     ZarrV2ConsolidatedMetadata,
     ZarrV2GroupMetadata,
     ZarrV2GroupMetadataUpdate,
     ZarrV2NodeMetadata,
-    default_group_metadata_v2,
-    node_metadata_from_key_value_v2,
+    create_default_group_metadata_json_v2,
+    parse_node_metadata_from_key_value_v2,
 )
 from zarr_metadata.model._group_v3 import (
     ZarrV3ConsolidatedMetadata,
@@ -140,9 +140,9 @@ from zarr_metadata.model._group_v3 import (
     ZarrV3GroupMetadataUpdate,
     ZarrV3NodeMetadata,
     ZarrV3NodeMetadataInput,
-    default_group_metadata_v3,
-    node_metadata_from_json_v3,
-    node_metadata_from_key_value_v3,
+    create_default_group_metadata_json_v3,
+    parse_node_metadata_from_key_value_v3,
+    parse_node_metadata_v3,
 )
 from zarr_metadata.model._json_writer import JSONWriter, JSONWriterLike, JSONWriterSchema
 from zarr_metadata.model._repair import (
@@ -204,15 +204,15 @@ __all__ = [
     "ZarrV3GroupMetadataUpdate",
     "ZarrV3NodeMetadata",
     "ZarrV3NodeMetadataInput",
-    "default_array_metadata_v2",
-    "default_array_metadata_v3",
-    "default_group_metadata_v2",
-    "default_group_metadata_v3",
+    "create_default_array_metadata_json_v2",
+    "create_default_array_metadata_json_v3",
+    "create_default_group_metadata_json_v2",
+    "create_default_group_metadata_json_v3",
     "is_node_name_v3",
     "is_node_path_v3",
-    "node_metadata_from_json_v3",
-    "node_metadata_from_key_value_v2",
-    "node_metadata_from_key_value_v3",
+    "parse_node_metadata_from_key_value_v2",
+    "parse_node_metadata_from_key_value_v3",
+    "parse_node_metadata_v3",
     "parse_node_name_v3",
     "parse_node_path_v3",
     "repair_consolidated_metadata_v2",

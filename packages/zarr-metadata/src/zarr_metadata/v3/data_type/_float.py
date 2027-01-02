@@ -24,7 +24,7 @@ from decimal import ROUND_HALF_EVEN, Decimal, localcontext
 from typing import Final, Literal
 
 from zarr_metadata._common import EmptyConfiguration, JSONValue
-from zarr_metadata._json import ValidationProblem, choices, shown
+from zarr_metadata._json import ValidationProblem, choices, format_value
 from zarr_metadata._sentinel import UNSET
 from zarr_metadata.definition._definition import Nested
 from zarr_metadata.v3._types.data_type import FLOAT_SPECIAL_FILL_VALUES, FloatSpecialFillValue
@@ -47,7 +47,7 @@ def float_fill_value_rules(
         The name of the data type, used in problem messages.
     hex_form : callable
         A function that takes a string and raises `ValueError` when the string is not a
-        hex string of the type, such as `hex_float32`.
+        hex string of the type, such as `parse_hex_float32`.
 
     Returns
     -------
@@ -91,7 +91,7 @@ class _FloatFillValue:
             yield ValidationProblem(
                 (),
                 f"expected a number, {choices(FLOAT_SPECIAL_FILL_VALUES)}, or a "
-                f"{self.name} hex string, got {shown(value)}",
+                f"{self.name} hex string, got {format_value(value)}",
                 "invalid_value",
             )
 

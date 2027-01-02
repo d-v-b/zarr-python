@@ -78,6 +78,7 @@ from zarr_metadata._json import (
     ValidationProblem,
     choices,
     copied,
+    format_value,
     is_array,
     is_canonical_json,
     is_list_or_tuple,
@@ -88,7 +89,6 @@ from zarr_metadata._json import (
     non_string_key,
     outside_of,
     refine_json,
-    shown,
     with_input,
 )
 from zarr_metadata._pattern import Pattern
@@ -634,7 +634,7 @@ def _named(annotation: object, seen: frozenset[object]) -> tuple[str, str]:
     origin = get_origin(inner)
     if origin is Literal:
         values = get_args(inner)
-        listed = ", ".join(sorted(dict.fromkeys(shown(value) for value in values)))
+        listed = ", ".join(sorted(dict.fromkeys(format_value(value) for value in values)))
         return choices(values), f"values in [{listed}]"
     if is_union(inner):
         # Name each shape once, since two TypedDicts are both "an object".
@@ -859,7 +859,7 @@ def _scalar(description: str, admits: Callable[[object], bool]) -> Parser:
             value = refined
         if admits(value):
             return value, ()
-        return value, problem(loc, f"expected {description}, got {shown(value)}")
+        return value, problem(loc, f"expected {description}, got {format_value(value)}")
 
     return parse
 
@@ -937,7 +937,7 @@ def sequence_of(element: Parser) -> Parser:
 
     def parse(value: object, loc: Loc) -> Parsed:
         if not is_list_or_tuple(value) and not is_array(value):
-            return value, problem(loc, f"expected an array, got {shown(value)}")
+            return value, problem(loc, f"expected an array, got {format_value(value)}")
         deep = _too_deep(value, loc)
         if len(deep) != 0:
             return value, deep
@@ -974,13 +974,13 @@ def fixed_tuple(elements: Sequence[Parser], description: str) -> Parser:
 
     def parse(value: object, loc: Loc) -> Parsed:
         if not is_list_or_tuple(value) and not is_array(value):
-            return value, problem(loc, f"expected {description}, got {shown(value)}")
+            return value, problem(loc, f"expected {description}, got {format_value(value)}")
         deep = _too_deep(value, loc)
         if len(deep) != 0:
             return value, deep
         entries = tuple(value)
         if len(entries) != len(elements):
-            return entries, problem(loc, f"expected {description}, got {shown(entries)}")
+            return entries, problem(loc, f"expected {description}, got {format_value(entries)}")
         parsed: list[object] = []
         found: list[ValidationProblem] = []
         for position, (element, entry) in enumerate(zip(elements, entries, strict=True)):
@@ -1077,7 +1077,7 @@ def any_of(
                 clean.append((-len(keys & present), index, result))
         if len(clean) != 0:
             return min(clean, key=lambda found: found[:2])[2]
-        message = f"expected {description}, got {shown(value)}"
+        message = f"expected {description}, got {format_value(value)}"
         if len(failed) != 0 and all(index in literals for _, index, _ in failed):
             # A `Literal` reports one problem, of the kind its own check decided.
             kind = min(failed, key=lambda found: found[:2])[2][1][0].kind
@@ -1150,7 +1150,7 @@ def object_of(members: Mapping[str, tuple[Parser, bool]], extra: Parser | None) 
 
     def parse(value: object, loc: Loc) -> Parsed:
         if not is_object(value):
-            return value, problem(loc, f"expected an object, got {shown(value)}")
+            return value, problem(loc, f"expected an object, got {format_value(value)}")
         deep = _too_deep(value, loc)
         if len(deep) != 0:
             return value, deep
@@ -1204,7 +1204,7 @@ def mapping_of(value: Parser) -> Parser:
 
     def parse(candidate: object, loc: Loc) -> Parsed:
         if not is_object(candidate):
-            return candidate, problem(loc, f"expected an object, got {shown(candidate)}")
+            return candidate, problem(loc, f"expected an object, got {format_value(candidate)}")
         deep = _too_deep(candidate, loc)
         if len(deep) != 0:
             return candidate, deep
@@ -1609,7 +1609,7 @@ def _parse_matching(
     typed, found = parse(value, loc)
     if len(found) != 0 or search(cast("str", typed)) is not None:
         return typed, found
-    message = f"{expected}, got {shown(value)}"
+    message = f"{expected}, got {format_value(value)}"
     return typed, (ValidationProblem(loc, message, "invalid_value", ctx=ctx),)
 
 
@@ -1661,7 +1661,7 @@ def constrained(
         for keeps, bound, length in checks:
             measured = len(cast("Sized", typed)) if length else cast("float", typed)
             if not keeps(measured, bound):
-                message = f"{expected}, got {shown(value)}"
+                message = f"{expected}, got {format_value(value)}"
                 return typed, (*found, ValidationProblem(loc, message, "invalid_value", ctx=ctx))
         return typed, found
 
@@ -1686,7 +1686,7 @@ def _admitted(said: Constraints, unit: str) -> str:
     step = said.get("multiple_of")
     if step is None:
         return bounded
-    multiple = f"that is a multiple of {shown(step)}"
+    multiple = f"that is a multiple of {format_value(step)}"
     return multiple if bounded == "" else f"{bounded} {multiple}"
 
 
@@ -1701,11 +1701,11 @@ def _admitted_range(
     if low is not None and high is not None:
         opening = "(" if low[0] in _EXCLUSIVE else "["
         closing = ")" if high[0] in _EXCLUSIVE else "]"
-        return f"in {opening}{shown(low[1])}, {shown(high[1])}{closing}"
+        return f"in {opening}{format_value(low[1])}, {format_value(high[1])}{closing}"
     if low is not None:
-        return f"{'>' if low[0] in _EXCLUSIVE else '>='} {shown(low[1])}"
+        return f"{'>' if low[0] in _EXCLUSIVE else '>='} {format_value(low[1])}"
     if high is not None:
-        return f"{'<' if high[0] in _EXCLUSIVE else '<='} {shown(high[1])}"
+        return f"{'<' if high[0] in _EXCLUSIVE else '<='} {format_value(high[1])}"
     return ""
 
 
@@ -1718,7 +1718,7 @@ def _admitted_lengths(low: float | None, high: float | None, unit: str) -> str:
     if low is not None and high is not None:
         if low == high:
             return f"with {_counted(low, unit)}"
-        return f"with {shown(low)} to {_counted(high, unit)}"
+        return f"with {format_value(low)} to {_counted(high, unit)}"
     if low is not None:
         return f"with at least {_counted(low, unit)}"
     return f"with at most {_counted(cast('float', high), unit)}"
@@ -1726,7 +1726,7 @@ def _admitted_lengths(low: float | None, high: float | None, unit: str) -> str:
 
 def _counted(count: float, unit: str) -> str:
     """Return a number of `unit`s as a message writes it, such as "3 characters"."""
-    return f"{shown(count)} {unit}{'' if count == 1 else 's'}"
+    return f"{format_value(count)} {unit}{'' if count == 1 else 's'}"
 
 
 # --- the compiler --------------------------------------------------------
@@ -1762,7 +1762,7 @@ def _union(inner: object, leaf: Leaf, building: _Building) -> Parser | None:
     # text, so `false` and `0` stay two values, as in `listed`.
     allowed: tuple[JSONValue, ...] = tuple(
         {
-            shown(value): value
+            format_value(value): value
             for index in sorted(literals)
             for value in listed(get_args(_unaliased(arguments[index])))
         }.values()

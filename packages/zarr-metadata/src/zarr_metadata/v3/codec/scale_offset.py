@@ -6,11 +6,11 @@ See https://github.com/zarr-developers/zarr-extensions/blob/4da7b37a84f76e660902
 from collections.abc import Iterator
 from typing import Final
 
-from zarr_metadata._json import ValidationProblem, shown
+from zarr_metadata._json import ValidationProblem, format_value
 from zarr_metadata.definition._definition import (
     AcceptedDeclaration,
     Nested,
-    fill_value_problems,
+    validate_fill_value,
 )
 from zarr_metadata.v3._definition import (
     ArrayArrayCodecDefinition,
@@ -65,14 +65,14 @@ def _chunk_rules(
     if source.definition.number_class in NO_REAL_NUMBERS:
         yield ValidationProblem(
             (),
-            f"expected a chunk of an integer or floating-point data type, got {shown(source.name)}",
+            f"expected a chunk of an integer or floating-point data type, got {format_value(source.name)}",
             "invalid_value",
         )
         return
     for member in ("offset", "scale"):
         value = configuration.get(member)
         if value is not None:
-            yield from fill_value_problems(source, value, (member,))
+            yield from validate_fill_value(source, value, (member,))
 
 
 def _transition(

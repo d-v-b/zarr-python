@@ -1,4 +1,4 @@
-"""Cover the `hex_float32` brand validator.
+"""Cover the `parse_hex_float32` brand validator.
 
 The pydantic-driven fixture tests don't enforce hex format because
 `HexFloat32` is a `NewType`, which pydantic treats as plain `str`.
@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from zarr_metadata.v3.data_type.float32 import hex_float32
+from zarr_metadata.v3.data_type.float32 import parse_hex_float32
 
 VALID = [
     "0x00000000",
@@ -32,10 +32,10 @@ INVALID = [
 
 @pytest.mark.parametrize("value", VALID)
 def test_valid(value: str) -> None:
-    assert hex_float32(value) == value
+    assert parse_hex_float32(value) == value
 
 
 @pytest.mark.parametrize("value", INVALID)
 def test_invalid(value: str) -> None:
     with pytest.raises(ValueError, match="Expected '0x'"):
-        hex_float32(value)
+        parse_hex_float32(value)

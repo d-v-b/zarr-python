@@ -82,7 +82,7 @@ the store. There are two ways:
 
 - Read one document with `safe_parse_node_metadata_v3` when that node is opened.
 - Read all of them at once, with one of:
-    - the group's `consolidated()`,
+    - the group's `parse_consolidated_metadata()`,
     - `ZarrV3ConsolidatedMetadata`,
     - `safe_parse_consolidated_metadata_v3`, which returns problems instead of
       raising them.
@@ -91,7 +91,7 @@ Either way, a document with a problem fails only when it is read.
 
 Which context the documents are read in:
 
-- `consolidated()` uses the group's own context.
+- `parse_consolidated_metadata()` uses the group's own context.
 - The other three take a `context`. Pass `context=group.context` to use the
   group's own context. With no `context`, they use
   `CORE_AND_EXTENSIONS_CONTEXT`.

@@ -1,11 +1,11 @@
 """How a data type's values are stored: in single bytes, in several bytes each, or each in as many bytes as it needs.
 
-Each data type's definition declares its storage. `storage_of` returns
+Each data type's definition declares its storage. `get_storage_class` returns
 the storage of a data type declaration that a context read. The `bytes` codec
 asks for the storage of the data type it receives, and a struct asks for
 the storage of each of its fields. A definition also declares the
 array -> bytes codec that encodes its values in a document built without
-codecs, which `default_array_bytes_codec` returns.
+codecs, which `get_default_array_bytes_codec` returns.
 """
 
 from __future__ import annotations
@@ -24,8 +24,8 @@ from zarr_metadata.v3.definition import (
     DataTypeDefinition,
     StorageClass,
     ZarrV3Context,
-    default_array_bytes_codec,
-    storage_of,
+    get_default_array_bytes_codec,
+    get_storage_class,
 )
 
 if TYPE_CHECKING:
@@ -81,7 +81,7 @@ def test_every_data_type_says_how_its_values_are_stored(
     data_type: JSONValue, storage: StorageClass | None
 ) -> None:
     resolved, _ = resolve(data_type, DataTypeDefinition, CORE_AND_EXTENSIONS_CONTEXT)
-    assert storage_of(resolved) == storage
+    assert get_storage_class(resolved) == storage
 
 
 def test_a_data_type_that_says_nothing_of_its_storage_leaves_it_unknown() -> None:
@@ -91,7 +91,7 @@ def test_a_data_type_that_says_nothing_of_its_storage_leaves_it_unknown() -> Non
         DataTypeDefinition,
         CORE_AND_EXTENSIONS_CONTEXT.union(ZarrV3Context(data_types=[quiet])),
     )
-    assert storage_of(resolved) is None
+    assert get_storage_class(resolved) is None
 
 
 def test_error_a_storage_that_gives_something_else() -> None:
@@ -106,7 +106,7 @@ def test_error_a_storage_that_gives_something_else() -> None:
         CORE_AND_EXTENSIONS_CONTEXT.union(ZarrV3Context(data_types=[lying])),
     )
     with pytest.raises(TypeError, match="'acme.lying': its storage gives one of"):
-        storage_of(resolved)
+        get_storage_class(resolved)
 
 
 def test_error_a_storage_that_raises_says_whose_it_is() -> None:
@@ -122,7 +122,7 @@ def test_error_a_storage_that_raises_says_whose_it_is() -> None:
         CORE_AND_EXTENSIONS_CONTEXT.union(ZarrV3Context(data_types=[raising])),
     )
     with pytest.raises(KeyError) as raised:
-        storage_of(resolved)
+        get_storage_class(resolved)
     assert raised.value.__notes__ == ["raised by the storage of 'acme.raising'"]
 
 
@@ -139,4 +139,4 @@ def test_error_an_array_bytes_codec_default_that_is_not_json_is_a_type_error() -
         CORE_AND_EXTENSIONS_CONTEXT.union(ZarrV3Context(data_types=[odd])),
     )
     with pytest.raises(TypeError, match="'acme.odd': its array_bytes_codec_default gives JSON"):
-        default_array_bytes_codec(resolved)
+        get_default_array_bytes_codec(resolved)

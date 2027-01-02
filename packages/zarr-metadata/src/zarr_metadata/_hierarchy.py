@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Literal
 
-from zarr_metadata._json import ValidationProblem, shown
+from zarr_metadata._json import ValidationProblem, format_value
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -53,8 +53,8 @@ def tree_problems(nodes: Mapping[str, NodeType | None]) -> tuple[ValidationProbl
             # No node may be below an array, no matter how many groups are
             # missing between them.
             message = (
-                f"expected a node below a group, got {shown(path)}, below the array "
-                f"{shown(tree.holder_of(path))}"
+                f"expected a node below a group, got {format_value(path)}, below the array "
+                f"{format_value(tree.holder_of(path))}"
             )
             problems.append(ValidationProblem((path,), message, "invalid_value"))
         elif missing != 0:
@@ -65,7 +65,7 @@ def tree_problems(nodes: Mapping[str, NodeType | None]) -> tuple[ValidationProbl
                 more = (
                     "" if above == 0 else f", and {above} group{'s' if above != 1 else ''} above it"
                 )
-                message = f"missing the group holding {shown(path)}{more}"
+                message = f"missing the group holding {format_value(path)}{more}"
                 problems.append(ValidationProblem((nearest,), message, "missing_key"))
     return tuple(problems)
 

@@ -274,7 +274,7 @@ def _written_bare(definition: Definition[Any]) -> bool:
     """
     if not isinstance(definition, DataTypeDefinition):
         return False
-    return CORE_CONTEXT.claimant(DataTypeDefinition, definition.name) is definition
+    return CORE_CONTEXT.find_definition(DataTypeDefinition, definition.name) is definition
 
 
 @st.composite

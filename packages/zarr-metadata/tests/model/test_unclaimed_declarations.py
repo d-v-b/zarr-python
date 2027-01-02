@@ -256,7 +256,7 @@ def test_a_model_that_refines_another_has_no_more_to_understand(
 
 
 def test_node_type_tells_a_type_checker_which_model_a_node_is() -> None:
-    """`node_type` and `zarr_format` are literal types, so branching on them narrows a union of node models for a type checker as well as at run time. pyright checks this test: it reads `shape` only on arrays, and `consolidated()` only on a v3 group."""
+    """`node_type` and `zarr_format` are literal types, so branching on them narrows a union of node models for a type checker as well as at run time. pyright checks this test: it reads `shape` only on arrays, and `parse_consolidated_metadata()` only on a v3 group."""
     nodes: list[ZarrV2NodeMetadata | ZarrV3NodeMetadata] = [
         ZarrV3ArrayMetadata.create_default(shape=(4,)),
         ZarrV3GroupMetadata.create_default(),
@@ -267,7 +267,7 @@ def test_node_type_tells_a_type_checker_which_model_a_node_is() -> None:
     assert shapes == [(4,), (4,)]
     for node in nodes:
         if node.zarr_format == 3 and node.node_type == "group":
-            assert node.consolidated() is None
+            assert node.parse_consolidated_metadata() is None
 
 
 @pytest.mark.parametrize(

@@ -7,11 +7,11 @@ from collections.abc import Iterator
 from typing import Final, Literal
 
 from zarr_metadata._common import JSONValue
-from zarr_metadata._json import ValidationProblem, shown
+from zarr_metadata._json import ValidationProblem, format_value
 from zarr_metadata.definition._definition import (
     AcceptedDeclaration,
     Nested,
-    fill_value_problems,
+    validate_fill_value,
     without_defaults,
 )
 from zarr_metadata.v3._definition import (
@@ -85,18 +85,18 @@ def _rules(
     if number_class in NO_REAL_NUMBERS:
         yield ValidationProblem(
             ("data_type",),
-            f"expected a data type that models real numbers, got {shown(written)}",
+            f"expected a data type that models real numbers, got {format_value(written)}",
             "invalid_value",
         )
         return
     if configuration.get("out_of_range") == "wrap" and number_class == "floating_point":
         yield ValidationProblem(
             ("out_of_range",),
-            f"expected an integral data_type to wrap to, got {shown(written)}",
+            f"expected an integral data_type to wrap to, got {format_value(written)}",
             "invalid_value",
         )
     for at, scalar in _scalars(configuration, "target"):
-        yield from fill_value_problems(target, scalar, at)
+        yield from validate_fill_value(target, scalar, at)
 
 
 def _chunk_rules(
@@ -116,12 +116,12 @@ def _chunk_rules(
     if source.definition.number_class in NO_REAL_NUMBERS:
         yield ValidationProblem(
             (),
-            f"expected a chunk of a data type that models real numbers, got {shown(source.name)}",
+            f"expected a chunk of a data type that models real numbers, got {format_value(source.name)}",
             "invalid_value",
         )
         return
     for at, scalar in _scalars(configuration, "source"):
-        yield from fill_value_problems(source, scalar, at)
+        yield from validate_fill_value(source, scalar, at)
 
 
 def _transition(configuration: CastValueCodecConfiguration, nested: Nested, chunk: Chunk) -> Chunk:

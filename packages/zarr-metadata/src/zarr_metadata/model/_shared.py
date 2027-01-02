@@ -31,7 +31,7 @@ from zarr_metadata.definition._claims import Conflict, claim_key
 from zarr_metadata.definition._definition import (
     RefusedDeclaration,
     UnclaimedDeclaration,
-    canonical_of,
+    canonicalize_declaration,
     declaring_members,
     held,
     is_declaration,
@@ -372,7 +372,7 @@ def created(
 def simplest(declaration: ResolvedDeclaration[Any] | UNSET) -> JSONValue:
     """Return `declaration` in its simplest equivalent spelling.
 
-    `canonical_of` writes the spelling.
+    `canonicalize_declaration` writes the spelling.
 
     Parameters
     ----------
@@ -390,7 +390,7 @@ def simplest(declaration: ResolvedDeclaration[Any] | UNSET) -> JSONValue:
         If the declaration has no such spelling. A read that found no problems
         cannot produce one.
     """
-    spelled = canonical_of(held(declaration), ())
+    spelled = canonicalize_declaration(held(declaration), ())
     if spelled is None:
         msg = f"expected a declaration a read found nothing wrong with, got {declaration!r}"
         raise TypeError(msg)
@@ -547,7 +547,7 @@ def _refuse_declarations(key: str, value: object) -> None:
             continue
         if isinstance(item, RefusedDeclaration):
             advice = "a refused declaration has no JSON to write; give the member as JSON"
-        elif issubclass(item.read_as, ExtraFieldDefinition):
+        elif issubclass(item.kind, ExtraFieldDefinition):
             # An extra field is read as the member alone, `{key: value}`.
             advice = f"give the member's value, declaration.to_json()[{item.name!r}]"
         else:

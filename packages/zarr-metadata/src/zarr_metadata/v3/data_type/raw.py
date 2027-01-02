@@ -31,7 +31,7 @@ from zarr_metadata.v3._types.data_type import (
 )
 
 
-def raw_bytes_dtype_name(value: str) -> RawBytesDataTypeName:
+def parse_raw_bytes_dtype_name(value: str) -> RawBytesDataTypeName:
     """Return `value` typed as `RawBytesDataTypeName`, after checking it.
 
     Leading zeros in the size are accepted. `r008` is returned as it is.
@@ -125,5 +125,5 @@ __all__ = [
     "RawBytesConfiguration",
     "RawBytesDataTypeName",
     "RawBytesFillValue",
-    "raw_bytes_dtype_name",
+    "parse_raw_bytes_dtype_name",
 ]

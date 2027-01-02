@@ -654,7 +654,7 @@ def test_every_consolidated_group_document_canonicalizes(
 ) -> None:
     group = ZarrV3GroupMetadata.from_json(document, context=ZARR_PYTHON_CONTEXT)
     _assert_canonicalizes(group)
-    listing = group.consolidated()
+    listing = group.parse_consolidated_metadata()
     assert listing is not None
     _assert_canonicalizes(listing)
     # The listing in its simplest spelling can be written back into the group.

@@ -101,7 +101,7 @@ Any other `Annotated` metadata is refused when the definition is built.
   them.
 - It reports the location of each problem. The value there becomes the
   problem's `input`.
-- Show values in messages with `zarr_metadata.problems.shown`. Then they
+- Show values in messages with `zarr_metadata.problems.format_value`. Then they
   read like the package's own messages.
 
 **Pickling.** Define each function at module top level. A model holds its

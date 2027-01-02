@@ -30,8 +30,8 @@ from zarr_metadata.definition import (
     Nested,
     RefusedDeclaration,
     UnclaimedDeclaration,
-    canonical_of,
-    configuration_of,
+    canonicalize_declaration,
+    get_configuration,
     resolve,
 )
 from zarr_metadata.definition._definition import (
@@ -246,8 +246,8 @@ def test_core_is_a_subset_of_core_and_extensions() -> None:
     """Each slot of `CORE_CONTEXT` files a subset of what the same slot of `CORE_AND_EXTENSIONS_CONTEXT` files."""
     for kind in ZarrV3Context.kinds.values():
         assert (
-            CORE_CONTEXT.definitions_of(kind).items()
-            <= CORE_AND_EXTENSIONS_CONTEXT.definitions_of(kind).items()
+            CORE_CONTEXT.get_definitions(kind).items()
+            <= CORE_AND_EXTENSIONS_CONTEXT.get_definitions(kind).items()
         )
 
 
@@ -310,7 +310,7 @@ KINDLESS: Final = Definition(name="acme.kindless", configuration=EmptyConfigurat
 
 
 @pytest.mark.parametrize(
-    ("built", "read_as"),
+    ("built", "kind"),
     [
         (INT8, DataTypeDefinition),
         # A name read by a definition filed under a different name, as raw bits are.
@@ -322,28 +322,28 @@ KINDLESS: Final = Definition(name="acme.kindless", configuration=EmptyConfigurat
         ),
         # Type arguments are dropped, as `resolve` drops them.
         (
-            UnclaimedDeclaration(json="acme.t", name="acme.t", read_as=DataTypeDefinition[Any]),
+            UnclaimedDeclaration(json="acme.t", name="acme.t", kind=DataTypeDefinition[Any]),
             DataTypeDefinition,
         ),
         (
             RefusedDeclaration(
                 json="int8",
                 name="int8",
-                read_as=DataTypeDefinition[Any],
+                kind=DataTypeDefinition[Any],
                 definition=INT8_DATA_TYPE,
             ),
             DataTypeDefinition,
         ),
         # Not a declaration, so it has no name and nothing claims it.
-        (RefusedDeclaration(json=5, name=None, read_as=CodecDefinition), CodecDefinition),
+        (RefusedDeclaration(json=5, name=None, kind=CodecDefinition), CodecDefinition),
     ],
     ids=["read", "raw-bits", "unclaimed", "refused", "refused-nameless"],
 )
 def test_a_declaration_built_by_hand_is_of_the_kind_it_says(
     built: AcceptedDeclaration[Any] | UnclaimedDeclaration | RefusedDeclaration[Any],
-    read_as: type[Definition[Any]],
+    kind: type[Definition[Any]],
 ) -> None:
-    assert built.read_as is read_as
+    assert built.kind is kind
 
 
 class _HoldsAV2DataType(TypedDict, closed=True):
@@ -465,9 +465,7 @@ def test_error_a_declaration_refused_by_hand_by_a_definition_of_another_kind() -
         TypeError,
         match="read as a DataTypeDefinition is read by one, got BytesBytesCodecDefinition",
     ):
-        RefusedDeclaration(
-            json="gzip", name="gzip", read_as=DataTypeDefinition, definition=GZIP_CODEC
-        )
+        RefusedDeclaration(json="gzip", name="gzip", kind=DataTypeDefinition, definition=GZIP_CODEC)
 
 
 @pytest.mark.parametrize("name", ["int16", None])
@@ -477,16 +475,14 @@ def test_error_a_declaration_refused_by_hand_by_a_definition_filed_under_another
     with pytest.raises(
         TypeError, match=f"a declaration named {name!r} is read by the definition filed under it"
     ):
-        RefusedDeclaration(
-            json=name, name=name, read_as=DataTypeDefinition, definition=INT8_DATA_TYPE
-        )
+        RefusedDeclaration(json=name, name=name, kind=DataTypeDefinition, definition=INT8_DATA_TYPE)
 
 
 @pytest.mark.parametrize(
     "build",
     [
-        lambda: UnclaimedDeclaration(json="acme.t", name="acme.t", read_as=Definition),
-        lambda: RefusedDeclaration(json="acme.t", name="acme.t", read_as=Definition),
+        lambda: UnclaimedDeclaration(json="acme.t", name="acme.t", kind=Definition),
+        lambda: RefusedDeclaration(json="acme.t", name="acme.t", kind=Definition),
     ],
     ids=["unclaimed", "refused"],
 )
@@ -497,7 +493,7 @@ def test_error_a_declaration_built_by_hand_of_no_kind(build: Callable[[], object
 
 def test_error_a_declaration_nothing_claims_built_by_hand_without_a_name() -> None:
     with pytest.raises(TypeError, match="a declaration nothing in the context claims is named"):
-        UnclaimedDeclaration(json=5, name=None, read_as=CodecDefinition)  # pyright: ignore[reportArgumentType]
+        UnclaimedDeclaration(json=5, name=None, kind=CodecDefinition)  # pyright: ignore[reportArgumentType]
 
 
 @pytest.mark.parametrize(
@@ -774,7 +770,7 @@ def test_error_the_configuration_is_not_an_object() -> None:
     assert resolved == RefusedDeclaration(
         json={"name": "gzip", "configuration": 5},
         name="gzip",
-        read_as=CodecDefinition,
+        kind=CodecDefinition,
         definition=GZIP_CODEC,
     )
     assert [found.loc for found in found] == [("configuration",)]
@@ -941,7 +937,7 @@ def test_a_declaration_that_may_be_ignored_is_written_with_the_member(
     assert problems == ()
     assert not resolved.must_understand
     assert resolved.to_json() == declaration
-    assert canonical_of(resolved, problems) == declaration
+    assert canonicalize_declaration(resolved, problems) == declaration
     wordier = {"configuration": {}, **declaration}
     assert canonicalize(wordier, kind, IGNORING) == (declaration, ())
 
@@ -960,7 +956,7 @@ def test_a_declaration_is_written_with_the_member_of_each_declaration_it_holds()
         False,
     ]
     assert json.loads(json.dumps(resolved.to_json())) == IGNORABLE_SHARD
-    assert json.loads(json.dumps(canonical_of(resolved, problems))) == IGNORABLE_SHARD
+    assert json.loads(json.dumps(canonicalize_declaration(resolved, problems))) == IGNORABLE_SHARD
     configuration = cast("Mapping[str, Any]", resolved.configuration)
     assert [codec.get("must_understand") for codec in configuration["codecs"]] == [False, False]
     assert [codec.get("must_understand") for codec in configuration["index_codecs"]] == [
@@ -1045,10 +1041,10 @@ def test_error_null_is_not_a_declaration() -> None:
     # configuration, it is a value of the wrong type.
     resolved, found = resolve(None, CodecDefinition, CONTEXT)
     assert (resolved, _locs(found)) == (
-        RefusedDeclaration(json=None, name=None, read_as=CodecDefinition),
+        RefusedDeclaration(json=None, name=None, kind=CodecDefinition),
         [((), "invalid_type")],
     )
-    configuration, found = GZIP_CODEC.read_configuration(None)
+    configuration, found = GZIP_CODEC.check_configuration(None)
     assert (configuration, _locs(found)) == (None, [((), "invalid_type")])
 
 
@@ -1080,7 +1076,7 @@ def test_error_a_level_gzip_does_not_read(level: object) -> None:
 
 def test_error_a_value_that_is_not_a_declaration() -> None:
     resolved, found = resolve(5, CodecDefinition, CONTEXT)
-    assert resolved == RefusedDeclaration(json=5, name=None, read_as=CodecDefinition)
+    assert resolved == RefusedDeclaration(json=5, name=None, kind=CodecDefinition)
     assert len(found) == 1
 
 
@@ -1190,19 +1186,19 @@ def test_error_a_container_rule_is_not_asked_of_a_nested_declaration_whose_confi
 def test_error_a_container_rule_is_not_asked_of_a_malformed_nested_declaration() -> None:
     # The stack's rule reads each nested declaration's name. A nested declaration with no
     # name is reported at its location, and the rule does not run, as it
-    # would not in `read_configuration`.
+    # would not in `check_configuration`.
     declaration = {"name": "acme.stack", "configuration": {"codecs": [{"configuration": {}}]}}
     resolved, found = resolve(declaration, CodecDefinition, CONTEXT)
     assert isinstance(resolved, RefusedDeclaration)
     assert _locs(found) == [(("configuration", "codecs", 0, "name"), "missing_key")]
-    assert ACME_STACK.read_configuration(declaration["configuration"])[0] is None
+    assert ACME_STACK.check_configuration(declaration["configuration"])[0] is None
 
 
 def test_error_a_rule_about_the_whole_configuration_lands_on_it() -> None:
     # A rule reports locations relative to the configuration. An empty
     # location is the configuration, whether it is checked alone or read in
     # a declaration.
-    _, judged = ACME_PAIRED.read_configuration({"first": 1})
+    _, judged = ACME_PAIRED.check_configuration({"first": 1})
     _, read = resolve(
         {"name": "acme.paired", "configuration": {"first": 1}}, CodecDefinition, CONTEXT
     )
@@ -1214,13 +1210,13 @@ def test_error_a_rule_reads_the_declarations_the_configuration_holds_as_the_cont
     None
 ):
     # `bytes` is an array -> bytes codec, which the stack's rule refuses
-    # based on what the context read. `read_configuration` reads in no context,
+    # based on what the context read. `check_configuration` reads in no context,
     # so its rule sees no nested readings.
     declaration = {"name": "acme.stack", "configuration": {"codecs": ["crc32c", "bytes"]}}
     resolved, found = resolve(declaration, CodecDefinition, CONTEXT)
     assert isinstance(resolved, RefusedDeclaration)
     assert _locs(found) == [(("configuration", "codecs", 1), "invalid_value")]
-    assert ACME_STACK.read_configuration(declaration["configuration"])[1] == ()
+    assert ACME_STACK.check_configuration(declaration["configuration"])[1] == ()
 
 
 def test_error_a_nested_member_is_not_a_declaration() -> None:
@@ -1266,27 +1262,27 @@ def test_error_check_holds_an_array_document_s_shape_to_its_bound() -> None:
     ]
 
 
-def test_configuration_of_types_what_its_definition_read() -> None:
-    """`configuration_of(declaration, definition)` returns, as a plain `dict`, the configuration of a declaration that `definition` read and accepted. It returns `None` for a declaration another definition read, for a declaration nothing claims, and for a declaration that `definition` claims but refused, whose configuration it did not read."""
+def test_get_configuration_types_what_its_definition_read() -> None:
+    """`get_configuration(declaration, definition)` returns, as a plain `dict`, the configuration of a declaration that `definition` read and accepted. It returns `None` for a declaration another definition read, for a declaration nothing claims, and for a declaration that `definition` claims but refused, whose configuration it did not read."""
     resolved, _ = resolve({"name": "gzip", "configuration": {"level": 5}}, CodecDefinition, CONTEXT)
-    assert configuration_of(resolved, GZIP_CODEC) == {"level": 5}
-    assert type(configuration_of(resolved, GZIP_CODEC)) is dict
-    assert configuration_of(resolved, ACME_LEVEL) is None
+    assert get_configuration(resolved, GZIP_CODEC) == {"level": 5}
+    assert type(get_configuration(resolved, GZIP_CODEC)) is dict
+    assert get_configuration(resolved, ACME_LEVEL) is None
     unclaimed, _ = resolve(
         {"name": "acme.x", "configuration": {"level": 1}}, CodecDefinition, CONTEXT
     )
     assert isinstance(unclaimed, UnclaimedDeclaration)
-    assert configuration_of(unclaimed, GZIP_CODEC) is None
+    assert get_configuration(unclaimed, GZIP_CODEC) is None
     refused, _ = resolve({"name": "gzip", "configuration": {"level": 12}}, CodecDefinition, CONTEXT)
     assert isinstance(refused, RefusedDeclaration)
     assert refused.definition is GZIP_CODEC
-    assert configuration_of(refused, GZIP_CODEC) is None
+    assert get_configuration(refused, GZIP_CODEC) is None
 
 
 class _ClaimsWithNoFormat:
-    """A value with a `claimant` but no `zarr_format`."""
+    """A value with a `find_definition` but no `zarr_format`."""
 
-    def claimant(self, kind: object, name: str) -> None:
+    def find_definition(self, kind: object, name: str) -> None:
         return None
 
 
@@ -1303,12 +1299,12 @@ class _ClassWithAFormat:
 
 
 class _RaisingClaimant:
-    """A value whose `claimant` raises when it is looked up, and whose repr raises."""
+    """A value whose `find_definition` raises when it is looked up, and whose repr raises."""
 
     zarr_format = 3
 
     @property
-    def claimant(self) -> object:
+    def find_definition(self) -> object:
         raise RuntimeError
 
     def __repr__(self) -> str:
@@ -1340,7 +1336,7 @@ class _HugeFormat(_ClaimsWithNoFormat):
         "no-format",
         "a-boolean-format",
         "a-class-with-a-format",
-        "a-raising-claimant-and-repr",
+        "a-raising-find-definition-and-repr",
         "a-huge-format",
     ],
 )
@@ -1364,43 +1360,43 @@ def test_error_check_judges_a_nested_envelope() -> None:
     assert [found.loc for found in problems] == [("codecs", 0, "configuration")]
 
 
-def test_read_configuration_leaves_out_a_member_a_nested_declaration_s_envelope_does_not_declare() -> (
+def test_check_configuration_leaves_out_a_member_a_nested_declaration_s_envelope_does_not_declare() -> (
     None
 ):
     # The member is reported as an unknown key and left out, as the checker
     # leaves out a key that a closed TypedDict does not declare. The
     # configuration is still returned.
-    typed, problems = ACME_STACK.read_configuration({"codecs": [{"name": "crc32c", "x": 1}]})
+    typed, problems = ACME_STACK.check_configuration({"codecs": [{"name": "crc32c", "x": 1}]})
     assert typed == {"codecs": ({"name": "crc32c"},)}
     assert _locs(problems) == [(("codecs", 0, "x"), "unknown_key")]
 
 
-def test_error_read_configuration_refuses_a_nested_declaration_that_must_be_understood() -> None:
+def test_error_check_configuration_refuses_a_nested_declaration_that_must_be_understood() -> None:
     # A data type must be understood. A `must_understand` of false on one is
     # not an unknown key, so the configuration is not returned.
-    typed, problems = STRUCT_DATA_TYPE.read_configuration(
+    typed, problems = STRUCT_DATA_TYPE.check_configuration(
         {"fields": [{"name": "a", "data_type": {"name": "int8", "must_understand": False}}]}
     )
     assert typed is None
     assert _locs(problems) == [(("fields", 0, "data_type", "must_understand"), "invalid_value")]
 
 
-def test_read_configuration_reads_a_nested_codec_that_may_be_ignored() -> None:
+def test_check_configuration_reads_a_nested_codec_that_may_be_ignored() -> None:
     # A nested codec may say `must_understand: false`, like a codec in a document.
-    typed, problems = ACME_STACK.read_configuration(
+    typed, problems = ACME_STACK.check_configuration(
         {"codecs": [{"name": "crc32c", "must_understand": False}]}
     )
     assert problems == ()
     assert typed == {"codecs": ({"name": "crc32c", "must_understand": False},)}
 
 
-def test_read_configuration_is_the_check_and_then_the_rules() -> None:
+def test_check_configuration_is_the_check_and_then_the_rules() -> None:
     # For a caller with one configuration, the rules run only on a
     # configuration that passed the type check, so they never see a wrong type.
-    assert GZIP_CODEC.read_configuration({"level": 5}) == ({"level": 5}, ())
-    refused, problems = GZIP_CODEC.read_configuration({"level": 12})
+    assert GZIP_CODEC.check_configuration({"level": 5}) == ({"level": 5}, ())
+    refused, problems = GZIP_CODEC.check_configuration({"level": 12})
     assert (refused, _locs(problems)) == (None, [(("level",), "invalid_value")])
-    mistyped, problems = GZIP_CODEC.read_configuration({"level": "x"})
+    mistyped, problems = GZIP_CODEC.check_configuration({"level": "x"})
     assert (mistyped, _locs(problems)) == (None, [(("level",), "invalid_type")])
 
 
@@ -1420,12 +1416,12 @@ def test_a_context_takes_a_name_over() -> None:
     )
     _, found = resolve({"name": "gzip", "configuration": {"level": 0}}, CodecDefinition, context)
     assert _locs(found) == [(("configuration", "level"), "invalid_value")]
-    assert context.claimant(ChunkGridDefinition, "regular") is REGULAR_CHUNK_GRID
+    assert context.find_definition(ChunkGridDefinition, "regular") is REGULAR_CHUNK_GRID
 
 
 def test_a_context_is_shown_by_how_many_definitions_it_holds() -> None:
     # Kept short, because `help` shows it as a validator's default argument.
-    count = sum(len(CORE_CONTEXT.definitions_of(kind)) for kind in ZarrV3Context.kinds.values())
+    count = sum(len(CORE_CONTEXT.get_definitions(kind)) for kind in ZarrV3Context.kinds.values())
     assert repr(CORE_CONTEXT) == f"ZarrV3Context(<{count} definitions>)"
 
 
@@ -1617,7 +1613,7 @@ def test_two_declarations_are_equal_when_they_read_the_same(
     assert isinstance(first, (AcceptedDeclaration, UnclaimedDeclaration))
     assert isinstance(second, (AcceptedDeclaration, UnclaimedDeclaration))
     assert (first == second) is equal
-    assert (canonical_of(first, ()) == canonical_of(second, ())) is equal
+    assert (canonicalize_declaration(first, ()) == canonicalize_declaration(second, ())) is equal
     if equal:
         assert hash(first) == hash(second)
 
@@ -1642,7 +1638,7 @@ def test_a_declaration_copied_or_pickled_is_read_by_a_definition_equal_to_its_ow
     )
     for again in (pickle.loads(pickle.dumps(declaration)), copy.deepcopy(declaration)):
         assert again == declaration
-        assert configuration_of(again, GZIP_CODEC) == {"level": 1}
+        assert get_configuration(again, GZIP_CODEC) == {"level": 1}
 
 
 def test_a_definition_is_shown_by_its_kind_and_name() -> None:
@@ -1958,7 +1954,7 @@ def test_error_a_definition_is_named_as_the_spec_names_an_extension(name: str) -
 
 def test_error_a_declaration_built_by_hand_is_named_as_the_spec_names_one() -> None:
     with pytest.raises(TypeError, match="named as a document names a"):
-        UnclaimedDeclaration(json="Int8", name="Int8", read_as=CodecDefinition)
+        UnclaimedDeclaration(json="Int8", name="Int8", kind=CodecDefinition)
 
 
 def test_error_a_declaration_without_a_name_is_missing_one() -> None:
@@ -2001,9 +1997,9 @@ def test_error_a_rule_that_writes_to_the_configuration_fails_there() -> None:
 
 
 def test_error_a_function_that_writes_to_the_configuration_fails_on_every_path() -> None:
-    # `read_configuration` passes the rules the same read-only view that
+    # `check_configuration` passes the rules the same read-only view that
     # `resolve` does, and `==` and `hash` pass one to `canonical`, as
-    # `canonical_of` does.
+    # `canonicalize_declaration` does.
     def writes(
         configuration: GzipCodecConfiguration, nested: Nested
     ) -> Iterator[ValidationProblem]:
@@ -2011,7 +2007,7 @@ def test_error_a_function_that_writes_to_the_configuration_fails_on_every_path()
         yield from ()
 
     with pytest.raises(TypeError, match="does not support item assignment"):
-        dataclasses.replace(GZIP_CODEC, rules=writes).read_configuration({"level": 1})
+        dataclasses.replace(GZIP_CODEC, rules=writes).check_configuration({"level": 1})
 
     def folds_in_place(configuration: GzipCodecConfiguration) -> GzipCodecConfiguration:
         cast("dict[str, object]", configuration)["level"] = 0
@@ -2044,7 +2040,7 @@ def test_error_a_canonical_that_raises_says_which_definition_raised_it() -> None
     )
     read, _ = resolve({"name": "gzip", "configuration": {"level": 1}}, CodecDefinition, context)
     with pytest.raises(ValueError, match="no") as raised:
-        canonical_of(read, ())
+        canonicalize_declaration(read, ())
     assert raised.value.__notes__ == ["raised by the canonical of 'gzip'"]
 
 
@@ -2151,7 +2147,7 @@ def test_error_a_declaration_its_caller_found_not_to_be_json_is_refused_unread()
         declaration, refined, problems, CodecDefinition, CORE_CONTEXT, ("codecs", 0)
     )
     assert resolved == RefusedDeclaration(
-        json=UNSET, name="gzip", read_as=CodecDefinition, definition=GZIP_CODEC
+        json=UNSET, name="gzip", kind=CodecDefinition, definition=GZIP_CODEC
     )
     assert [(p.loc, p.kind) for p in found] == [
         (("codecs", 0, "configuration", "level"), "invalid_type")
@@ -2367,8 +2363,8 @@ def test_declaration_key_passes_well_typed_nested_declarations_to_canonical() ->
     assert with_inner != without_inner
 
 
-def test_error_canonical_of_enforces_idempotence_and_nested_preservation() -> None:
-    """`canonical_of` rejects non-idempotent `canonical` callbacks, nested-declaration mutations, and refines lists to tuples."""
+def test_error_canonicalize_declaration_enforces_idempotence_and_nested_preservation() -> None:
+    """`canonicalize_declaration` rejects non-idempotent `canonical` callbacks, nested-declaration mutations, and refines lists to tuples."""
     flip_defn = dataclasses.replace(
         GZIP_CODEC,
         name="acme.flip",
@@ -2379,7 +2375,7 @@ def test_error_canonical_of_enforces_idempotence_and_nested_preservation() -> No
         {"name": "acme.flip", "configuration": {"level": 1}}, CodecDefinition, flip_ctx
     )
     with pytest.raises(ValueError, match="not the simplest spelling"):
-        canonical_of(flip_decl, ())
+        canonicalize_declaration(flip_decl, ())
 
     drop_defn = BytesBytesCodecDefinition(
         name="acme.drop_nested",
@@ -2394,7 +2390,7 @@ def test_error_canonical_of_enforces_idempotence_and_nested_preservation() -> No
         drop_ctx,
     )
     with pytest.raises(ValueError, match="expected the nested declaration to stay as it is"):
-        canonical_of(drop_decl, ())
+        canonicalize_declaration(drop_decl, ())
 
     list_defn = BytesBytesCodecDefinition(
         name="acme.list_canonical",
@@ -2408,7 +2404,7 @@ def test_error_canonical_of_enforces_idempotence_and_nested_preservation() -> No
         CodecDefinition,
         list_ctx,
     )
-    simplest = canonical_of(list_decl, ())
+    simplest = canonicalize_declaration(list_decl, ())
     assert isinstance(simplest, Mapping)
     assert isinstance(cast("Mapping[str, Any]", simplest["configuration"])["codecs"], tuple)
 

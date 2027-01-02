@@ -16,7 +16,7 @@ from zarr_metadata.model import (
     ZarrV3ConsolidatedMetadataInput,
     ZarrV3GroupMetadata,
     ZarrV3NodeMetadataInput,
-    default_group_metadata_v3,
+    create_default_group_metadata_json_v3,
     safe_parse_consolidated_metadata_v3,
     safe_parse_group_metadata_v3,
 )
@@ -199,7 +199,7 @@ def test_error_a_group_refuses_consolidated_metadata_that_conflicts_with_its_con
         lambda: ZarrV3GroupMetadata.create_default(
             context=CORE_AND_EXTENSIONS_CONTEXT, consolidated_metadata=held
         ),
-        lambda: default_group_metadata_v3(
+        lambda: create_default_group_metadata_json_v3(
             context=CORE_AND_EXTENSIONS_CONTEXT, consolidated_metadata=held
         ),
     ):
@@ -240,21 +240,21 @@ def test_a_listed_group_s_listing_is_read_only_where_the_context_claims_it(
 
 
 def test_a_group_reads_its_listing_in_its_own_context() -> None:
-    """`consolidated()` reads the documents a group's `consolidated_metadata` lists in the group's own context, so a child reads as the group's reader would read it, and returns None for a group that lists none."""
+    """`parse_consolidated_metadata()` reads the documents a group's `consolidated_metadata` lists in the group's own context, so a child reads as the group's reader would read it, and returns None for a group that lists none."""
     group = ZarrV3GroupMetadata(_group_document(a=WITH_ZSTD), context=CORE_CONTEXT)
-    listing = group.consolidated()
+    listing = group.parse_consolidated_metadata()
     assert listing is not None
     assert listing.context == CORE_CONTEXT
     assert listing.metadata["a"].context == CORE_CONTEXT
     assert listing == ZarrV3ConsolidatedMetadata(group.consolidated_metadata, context=CORE_CONTEXT)
-    assert ZarrV3GroupMetadata.create_default().consolidated() is None
+    assert ZarrV3GroupMetadata.create_default().parse_consolidated_metadata() is None
 
 
 def test_error_a_group_s_listing_with_a_problem_is_located_in_the_group() -> None:
-    """A group opens whatever its listing holds, but `consolidated()` reads every listed document, and raises their problems located in the group's document, under `consolidated_metadata`."""
+    """A group opens whatever its listing holds, but `parse_consolidated_metadata()` reads every listed document, and raises their problems located in the group's document, under `consolidated_metadata`."""
     group = ZarrV3GroupMetadata(_group_document(a=WITH_LOOSE_ZSTD))
     with pytest.raises(MetadataValidationError) as raised:
-        group.consolidated()
+        group.parse_consolidated_metadata()
     assert [problem.loc for problem in raised.value.problems] == [
         ("consolidated_metadata", "metadata", "a", "codecs", 1, "configuration", "level")
     ]
@@ -262,13 +262,13 @@ def test_error_a_group_s_listing_with_a_problem_is_located_in_the_group() -> Non
 
 @pytest.mark.parametrize("listing", [5, None], ids=["a-number", "null"])
 def test_error_a_group_s_listing_that_is_not_an_object(listing: object) -> None:
-    """In a context that leaves `consolidated_metadata` unclaimed, a group holding one that is not an object, a number or null, opens. The group still writes a listing, so `consolidated()` refuses it with an `invalid_type` problem located at the member, rather than answering that the group lists none."""
+    """In a context that leaves `consolidated_metadata` unclaimed, a group holding one that is not an object, a number or null, opens. The group still writes a listing, so `parse_consolidated_metadata()` refuses it with an `invalid_type` problem located at the member, rather than answering that the group lists none."""
     group = ZarrV3GroupMetadata(
         {"zarr_format": 3, "node_type": "group", "consolidated_metadata": listing},
         context=ZarrV3Context(),
     )
     with pytest.raises(MetadataValidationError) as raised:
-        group.consolidated()
+        group.parse_consolidated_metadata()
     assert [(problem.loc, problem.kind, problem.message) for problem in raised.value.problems] == [
         (("consolidated_metadata",), "invalid_type", "expected an object")
     ]

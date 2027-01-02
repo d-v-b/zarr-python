@@ -22,7 +22,7 @@ from zarr_metadata.v3._types.chunk_grid import (
 )
 
 
-def canonical_dim_spec(spec: RectilinearDimSpec) -> RectilinearDimSpec:
+def canonicalize_dim_spec(spec: RectilinearDimSpec) -> RectilinearDimSpec:
     """Return one dimension's chunk lengths in canonical form.
 
     Canonical form is the shortest equivalent spelling. Adjacent equal lengths merge
@@ -58,7 +58,7 @@ def canonical_dim_spec(spec: RectilinearDimSpec) -> RectilinearDimSpec:
     return tuple(size if count == 1 else (size, count) for size, count in runs)
 
 
-def canonical_chunk_shapes(
+def canonicalize_chunk_shapes(
     chunk_shapes: tuple[RectilinearDimSpec, ...],
 ) -> tuple[RectilinearDimSpec, ...]:
     """Return every dimension's chunk lengths in canonical form.
@@ -72,9 +72,9 @@ def canonical_chunk_shapes(
     Returns
     -------
     tuple of RectilinearDimSpec
-        Each entry as `canonical_dim_spec` returns it.
+        Each entry as `canonicalize_dim_spec` returns it.
     """
-    return tuple(canonical_dim_spec(spec) for spec in chunk_shapes)
+    return tuple(canonicalize_dim_spec(spec) for spec in chunk_shapes)
 
 
 def _canonical(
@@ -83,7 +83,7 @@ def _canonical(
     """Return the configuration with its `chunk_shapes` in canonical form."""
     return RectilinearChunkGridConfiguration(
         kind=configuration["kind"],
-        chunk_shapes=canonical_chunk_shapes(configuration["chunk_shapes"]),
+        chunk_shapes=canonicalize_chunk_shapes(configuration["chunk_shapes"]),
     )
 
 
@@ -152,7 +152,7 @@ The chunk lengths of an entry written as a list must sum to at least the
 dimension's length. An entry written as a bare integer always covers its dimension.
 
 Canonical form merges adjacent equal chunk lengths into `[length, count]` runs.
-`canonical_dim_spec` describes it.
+`canonicalize_dim_spec` describes it.
 """
 
 
@@ -164,6 +164,6 @@ __all__ = [
     "RectilinearChunkGridName",
     "RectilinearChunkGridObject",
     "RectilinearDimSpec",
-    "canonical_chunk_shapes",
-    "canonical_dim_spec",
+    "canonicalize_chunk_shapes",
+    "canonicalize_dim_spec",
 ]

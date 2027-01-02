@@ -18,12 +18,12 @@ from zarr_metadata.definition import (
     AcceptedDeclaration,
     RefusedDeclaration,
     UnclaimedDeclaration,
-    canonical_fill_value,
-    canonical_of,
-    default_fill_value,
-    fill_value_problems,
-    named_fill_value,
+    canonicalize_declaration,
+    canonicalize_fill_value,
+    get_default_fill_value,
     resolve,
+    spell_non_finite_fill_value,
+    validate_fill_value,
 )
 from zarr_metadata.definition._definition import declarations_of
 from zarr_metadata.v2.data_type import DATA_TYPES_V2
@@ -200,10 +200,10 @@ def test_two_fill_values_have_one_canonical_spelling_when_numpy_stores_them_alik
     assert problems == ()
     spellings = []
     for value in (one, other):
-        assert fill_value_problems(resolved, value) == ()
-        canonical = canonical_fill_value(resolved, value)
-        assert fill_value_problems(resolved, canonical) == ()
-        assert repr(canonical_fill_value(resolved, canonical)) == repr(canonical)
+        assert validate_fill_value(resolved, value) == ()
+        canonical = canonicalize_fill_value(resolved, value)
+        assert validate_fill_value(resolved, canonical) == ()
+        assert repr(canonicalize_fill_value(resolved, canonical)) == repr(canonical)
         spellings.append(repr(canonical))
     alike = _stored(dtype, one) == _stored(dtype, other)
     written_alike = json.dumps(one) == json.dumps(other)
@@ -267,7 +267,7 @@ def test_every_family_reads_its_typestrs(value: object, family: str, canonical: 
     assert isinstance(resolved, AcceptedDeclaration)
     assert resolved.definition.name == family
     assert problems == ()
-    assert canonical_of(resolved, problems) == canonical
+    assert canonicalize_declaration(resolved, problems) == canonical
 
 
 @pytest.mark.parametrize("value", ["<e2", "<T16", "|a1"])
@@ -425,8 +425,8 @@ def test_every_family_takes_its_fill_values(
 ) -> None:
     """Each family accepts the fill values the v2 spec allows for it, and always accepts `null`: booleans; integers in the type's range; numbers or the named non-finite strings for floats and for each complex component; base64 for bytes, void and struct; a string for str; any JSON for object; and ticks or `NaT` for times. The canonical spelling is one per value, as NumPy stores the value: a number written for a float is the float of the dtype's width that it reads as, base64 is encoded again, the padding of a byte string or a string is dropped, a string is cut to the item's size, and the ticks value of `NaT` is `"NaT"`."""
     resolved, _ = resolve(dtype, ZarrV2DataTypeDefinition, CONTEXT)
-    assert fill_value_problems(resolved, value) == ()
-    found = canonical_fill_value(resolved, value)
+    assert validate_fill_value(resolved, value) == ()
+    found = canonicalize_fill_value(resolved, value)
     assert (found, type(found)) == (canonical, type(canonical))
 
 
@@ -451,10 +451,10 @@ def test_every_family_takes_its_fill_values(
 def test_every_family_has_a_default_fill_value_it_takes(dtype: object, default: object) -> None:
     """Each family's default fill value is the value zarr-python uses for it, and one the family takes: zero, `false`, the empty string, null bytes of the item's size, or `NaT`, which zarr-python writes as the ticks value of not-a-time. `|O` has none, since its values may be of any type: zarr-python writes `""` for one its filter makes strings, which the dtype alone does not say."""
     resolved, _ = resolve(dtype, ZarrV2DataTypeDefinition, CONTEXT)
-    found = default_fill_value(resolved)
+    found = get_default_fill_value(resolved)
     assert (found, type(found)) == (default, type(default))
     if found is not UNSET:
-        assert fill_value_problems(resolved, found) == ()
+        assert validate_fill_value(resolved, found) == ()
 
 
 @pytest.mark.parametrize(
@@ -485,7 +485,7 @@ def test_error_a_fill_value_the_family_does_not_take_is_a_problem(
 ) -> None:
     """A fill value outside the shape or range its family accepts is reported, at the value or at the wrong component. A v2 float does not accept a hex string, and a struct's fill value is the base64 of the record, not an object of fields."""
     resolved, _ = resolve(dtype, ZarrV2DataTypeDefinition, CONTEXT)
-    problems = fill_value_problems(resolved, value, ("fill_value",))
+    problems = validate_fill_value(resolved, value, ("fill_value",))
     assert len(problems) != 0
     assert problems[0].loc == ("fill_value", *at)
 
@@ -494,8 +494,8 @@ def test_error_a_float_fill_value_string_that_is_not_a_named_value_names_every_c
     """A string fill value for a float dtype that is not a named non-finite value is refused with a message that names every fill value a float takes, numbers and null included, as for a value of another JSON type."""
     resolved, _ = resolve("<f4", ZarrV2DataTypeDefinition, CONTEXT)
     expected = 'expected a number or one of ["-Infinity", "Infinity", "NaN"] or null, got '
-    (string,) = fill_value_problems(resolved, "abc")
-    (array,) = fill_value_problems(resolved, [1])
+    (string,) = validate_fill_value(resolved, "abc")
+    (array,) = validate_fill_value(resolved, [1])
     assert string.message == f'{expected}"abc"'
     assert array.message == f"{expected}[1]"
 
@@ -560,12 +560,12 @@ def test_a_fill_value_s_named_spelling_writes_each_number_its_family_names(
 ) -> None:
     resolved, found = resolve(dtype, ZarrV2DataTypeDefinition, CONTEXT)
     assert found == ()
-    written = named_fill_value(resolved, value)
+    written = spell_non_finite_fill_value(resolved, value)
     if named is UNSET:
         assert written is UNSET
         return
     assert written == named
-    assert fill_value_problems(resolved, written) == ()
+    assert validate_fill_value(resolved, written) == ()
 
 
 def test_a_float_fill_value_past_the_largest_of_its_width_reads_as_an_infinity() -> None:

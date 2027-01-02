@@ -8,19 +8,19 @@ from collections.abc import Iterator
 from typing import Final
 
 from zarr_metadata._common import JSONValue
-from zarr_metadata._json import ValidationProblem, shown
+from zarr_metadata._json import ValidationProblem, format_value
 from zarr_metadata._sentinel import UNSET
 from zarr_metadata.definition._definition import (
     Nested,
-    default_fill_value,
-    fill_value_problems,
-    named_fill_value,
+    get_default_fill_value,
+    spell_non_finite_fill_value,
     spelled_canonically,
+    validate_fill_value,
 )
 from zarr_metadata.v3._definition import (
     DataTypeDefinition,
     StorageClass,
-    storage_of,
+    get_storage_class,
 )
 from zarr_metadata.v3._types.data_type import (
     STRUCT_DATA_TYPE_NAME,
@@ -54,10 +54,10 @@ def _rules(configuration: StructConfiguration, nested: Nested) -> Iterator[Valid
                 "invalid_value",
             )
         field_type = nested.get(("fields", index, "data_type"))
-        if field_type is not None and storage_of(field_type) == "variable_length":
+        if field_type is not None and get_storage_class(field_type) == "variable_length":
             yield ValidationProblem(
                 ("fields", index, "data_type"),
-                f"expected a data type of fixed size, got {shown(field_type.name)}, whose values "
+                f"expected a data type of fixed size, got {format_value(field_type.name)}, whose values "
                 "vary in size",
                 "invalid_value",
             )
@@ -84,7 +84,7 @@ def _fill_value_rules(
             continue
         field_type = nested.get(("fields", index, "data_type"))
         if field_type is not None:
-            yield from fill_value_problems(field_type, value[name], (name,))
+            yield from validate_fill_value(field_type, value[name], (name,))
     for key in value:
         if key not in declared:
             yield ValidationProblem((key,), f"no struct field is named {key!r}", "unknown_key")
@@ -113,7 +113,7 @@ def _fill_value_named(
 ) -> dict[str, JSONValue] | UNSET:
     """Return the fill value with each field's non-finite numbers written by name.
 
-    Each field's fill value is written with `named_fill_value` for the type of that
+    Each field's fill value is written with `spell_non_finite_fill_value` for the type of that
     field. Members keep their order. A member is kept as written in three cases: it is
     for no field, the reading of the struct does not hold the type of its field, or the
     type of its field accepts it as written.
@@ -131,10 +131,10 @@ def _fill_value_named(
         if (
             field_type is None
             or name not in value
-            or len(fill_value_problems(field_type, value[name])) == 0
+            or len(validate_fill_value(field_type, value[name])) == 0
         ):
             continue
-        named = named_fill_value(field_type, value[name])
+        named = spell_non_finite_fill_value(field_type, value[name])
         if named is not UNSET:
             written[name] = named
             found = True
@@ -155,7 +155,7 @@ def _fill_value_default(
     defaults: dict[str, JSONValue] = {}
     for index, member in enumerate(configuration["fields"]):
         field_type = nested.get(("fields", index, "data_type"))
-        found = UNSET if field_type is None else default_fill_value(field_type)
+        found = UNSET if field_type is None else get_default_fill_value(field_type)
         if found is UNSET:
             return UNSET
         defaults[member["name"]] = found
@@ -183,7 +183,7 @@ def _storage(configuration: StructConfiguration, nested: Nested) -> StorageClass
         unknown and no field is multi-byte.
     """
     found = {
-        None if field_type is None else storage_of(field_type)
+        None if field_type is None else get_storage_class(field_type)
         for field_type in (
             nested.get(("fields", index, "data_type"))
             for index in range(len(configuration["fields"]))

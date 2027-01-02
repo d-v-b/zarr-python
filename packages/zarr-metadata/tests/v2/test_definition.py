@@ -31,10 +31,10 @@ def test_core_v2_files_every_v2_definition_apart_from_v3() -> None:
     assert set(CORE_V2_CONTEXT.data_types.values()) == set(DATA_TYPES_V2)
     assert set(CORE_V2_CONTEXT.codecs.values()) == set(CODECS_V2)
     assert CORE_V2_CONTEXT.zarr_format == 2
-    assert CORE_V2_CONTEXT.claimant(ZarrV2CodecDefinition, "gzip") is not GZIP_CODEC
-    assert CORE_V2_CONTEXT.claimant(ZarrV2CodecDefinition, "gzip") is not None
-    assert CORE_AND_EXTENSIONS_CONTEXT.claimant(CodecDefinition, "gzip") is GZIP_CODEC
-    assert CORE_V2_CONTEXT.claimant(ZarrV2DataTypeDefinition, "<f4") is not None
+    assert CORE_V2_CONTEXT.find_definition(ZarrV2CodecDefinition, "gzip") is not GZIP_CODEC
+    assert CORE_V2_CONTEXT.find_definition(ZarrV2CodecDefinition, "gzip") is not None
+    assert CORE_AND_EXTENSIONS_CONTEXT.find_definition(CodecDefinition, "gzip") is GZIP_CODEC
+    assert CORE_V2_CONTEXT.find_definition(ZarrV2DataTypeDefinition, "<f4") is not None
     with pytest.raises(TypeError, match="one Zarr format"):
         CORE_V2_CONTEXT.union(CORE_AND_EXTENSIONS_CONTEXT)  # pyright: ignore[reportArgumentType]
     assert pickle.loads(pickle.dumps(CORE_V2_CONTEXT)) == CORE_V2_CONTEXT

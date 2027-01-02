@@ -48,7 +48,7 @@ from zarr_metadata.definition._definition import (
     ResolvedDeclaration,
     asked,
     canonical_declaration,
-    canonical_of,
+    canonicalize_declaration,
     declaration_locations,
     in_document,
     item_at,
@@ -411,7 +411,7 @@ def _held(
     entries: object = configuration.get(member)
     places = [(member, index) for index in range(len(entries))] if is_tuple(entries) else None
     if places is None or not all(
-        place in nested and nested[place].read_as is CodecDefinition for place in places
+        place in nested and nested[place].kind is CodecDefinition for place in places
     ):
         msg = f"{definition.name!r}: its pipelines name {member!r}, which holds no list of codecs"
         raise TypeError(msg)
@@ -447,7 +447,7 @@ def _handed_on(
     return given
 
 
-def codec_for_chunk(stage: Stage) -> JSONValue | None:
+def canonicalize_codec_for_chunk(stage: Stage) -> JSONValue | None:
     """Return the codec of `stage` in its simplest equivalent spelling for its chunk.
 
     A codec's own `canonical` reduces the spellings that mean the same thing wherever
@@ -458,7 +458,7 @@ def codec_for_chunk(stage: Stage) -> JSONValue | None:
     The codec is written in three steps. First each codec of each pipeline it contains
     is written for the chunk that codec receives. Then its own members are written as
     its definition's `canonical` spells them. Then its definition's `chunk_canonical`
-    simplifies them for the chunk in `stage`. This is the walk that `canonical_of` makes
+    simplifies them for the chunk in `stage`. This is the walk that `canonicalize_declaration` makes
     for any declaration, with the chunks taking part in it.
 
     A codec's own members are not simplified for the chunk when the codec receives
@@ -497,10 +497,10 @@ def codec_for_chunk(stage: Stage) -> JSONValue | None:
 
 
 def _spelled_for_chunk(stage: Stage) -> JSONValue | None:
-    """Return the result of `codec_for_chunk`, sharing what it can with the declaration."""
+    """Return the result of `canonicalize_codec_for_chunk`, sharing what it can with the declaration."""
     codec = stage.codec
     if not isinstance(codec, AcceptedDeclaration):
-        return canonical_of(codec, ())
+        return canonicalize_declaration(codec, ())
     inner: dict[Loc, JSONValue | None] = {
         (member, index): _spelled_for_chunk(each)
         for member, stages in stage.inner.items()
@@ -579,7 +579,7 @@ def _asked_for_chunk(
         raise TypeError(msg)
     if json_text(simplified) == json_text(cast("JSONValue", dict(configuration))):
         return None
-    _, refused = definition.read_configuration(simplified)
+    _, refused = definition.check_configuration(simplified)
     held_at = frozenset(declaration_locations(definition, simplified))
     found = (
         *refused,
@@ -616,4 +616,4 @@ def _text_at(configuration: JSONValue, loc: Loc) -> str | None:
     return None if item is UNSET else json_text(item)
 
 
-__all__ = ["Stage", "codec_for_chunk", "read_pipeline"]
+__all__ = ["Stage", "canonicalize_codec_for_chunk", "read_pipeline"]

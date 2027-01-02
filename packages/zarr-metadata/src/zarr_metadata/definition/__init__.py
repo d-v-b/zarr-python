@@ -21,10 +21,10 @@ This module holds what both formats share:
 - `AcceptedDeclaration`, `UnclaimedDeclaration` and `RefusedDeclaration`, the three
   types a declaration is read as. `ResolvedDeclaration` is their union, for use with
   `match`.
-- `configuration_of`, `canonical_of` and `with_problems`, which take a declaration a
+- `get_configuration`, `canonicalize_declaration` and `iter_declarations_with_problems`, which take a declaration a
   context read.
-- `fill_value_problems`, `canonical_fill_value`, `default_fill_value` and
-  `named_fill_value`, which take a data type declaration a context read.
+- `validate_fill_value`, `canonicalize_fill_value`, `get_default_fill_value` and
+  `spell_non_finite_fill_value`, which take a data type declaration a context read.
 - `ContextConflictError`, `Conflict` and `ClaimKey`, which describe a name filed with
   two different definitions.
 
@@ -36,9 +36,9 @@ on its own by a caller that has only JSON:
    or None, and every problem with its location. The value contains only what the
    TypedDict admits. A member typed with a declaration alias is checked as
    declaration JSON.
-2. `definition.read_configuration(configuration)` reads one configuration. It
+2. `definition.check_configuration(configuration)` reads one configuration. It
    type-checks the configuration, checks the envelope of each nested declaration,
-   and then runs the rules. For example: `GZIP_CODEC.read_configuration({"level": 12})`.
+   and then runs the rules. For example: `GZIP_CODEC.check_configuration({"level": 12})`.
 3. `resolve(declaration, CodecDefinition, CORE_AND_EXTENSIONS_CONTEXT)` reads a whole
    declaration in a context. It checks the envelope, maps the name to a definition,
    checks the configuration, and reads each nested declaration the same way. It
@@ -55,7 +55,7 @@ on its own by a caller that has only JSON:
 - `RefusedDeclaration`: the declaration was rejected, and its problems say why.
 
 Each type has the declaration's `json`, its `name`, the kind it was read as
-(`read_as`), the `definition` that claims its name (None when nothing claims it) and
+(`kind`), the `definition` that claims its name (None when nothing claims it) and
 its `nested` declarations as the context read them. `AcceptedDeclaration` and
 `UnclaimedDeclaration` are the two types a model can hold. They also have a
 `configuration` and a `to_json()`, which returns the declaration as a document
@@ -131,14 +131,14 @@ The rules function follows these rules:
 - It receives the configuration and its nested declarations as the context read
   them. The nested declarations are a `Nested` mapping keyed by location, the same
   one `AcceptedDeclaration.nested` holds. A struct's rules use it to read the types
-  of its struct fields. `read_configuration` reads in no context and passes no
+  of its struct fields. `check_configuration` reads in no context and passes no
   nested declarations.
 - It runs only on a configuration within its bounds, and can rely on them. Until
   every value is within its bounds, the problems the rules would find are not
   reported.
 - It reports the location of each problem. The value at that location becomes the
   problem's `input`.
-- Its messages should show a value as JSON, with `zarr_metadata.problems.shown`:
+- Its messages should show a value as JSON, with `zarr_metadata.problems.format_value`:
   `null`, `[1, 2]`, `"C"`.
 
 Define each function at module top level. A model holds its context. The model can
@@ -170,14 +170,14 @@ attributes of `WithFillValue`:
   `UNSET`. A type that gives these numbers a spelling refuses the number itself (a
   Python `nan` or `inf`) in its rules.
 
-`fill_value_problems`, `canonical_fill_value`, `default_fill_value` and
-`named_fill_value` call these functions for a data type declaration a context read.
-The `non_finite_fill_value` repair uses `named_fill_value` and changes only the
+`validate_fill_value`, `canonicalize_fill_value`, `get_default_fill_value` and
+`spell_non_finite_fill_value` call these functions for a data type declaration a context read.
+The `non_finite_fill_value` repair uses `spell_non_finite_fill_value` and changes only the
 non-finite numbers. A data type in the repair's context decides what the repair
 writes.
 
 **The simplest spelling.** A declaration without problems has a simplest equivalent
-spelling, and declarations are compared by it. `canonical_of` returns it. Each
+spelling, and declarations are compared by it. `canonicalize_declaration` returns it. Each
 nested declaration is written in its own simplest spelling. Then the definition's
 `canonical` is applied. For example, blosc drops a `typesize` that `noshuffle`
 ignores, and a rectilinear grid run-length encodes its chunk shapes. A v3 codec that
@@ -194,7 +194,7 @@ invalid result raises `ValueError`, which indicates a bug in the definition.
 `ZarrV3Context`, in `zarr_metadata.v3.definition`, and `ZarrV2Context`, in
 `zarr_metadata.v2.definition`, are the contexts of each format. They are separate
 classes. `Context` is the protocol both implement: the `zarr_format` a context
-reads, and `claimant`, which says which definition of a kind claims a name. `resolve`
+reads, and `find_definition`, which says which definition of a kind claims a name. `resolve`
 reads a declaration in any object that provides these two. The document readers and
 the models take only a `ZarrV3Context` or a `ZarrV2Context`, and raise `TypeError`
 for any other object.
@@ -215,7 +215,7 @@ contexts have equal hashes.
   others. It takes a slot as definitions or as a mapping by name. For example,
   `context.copy(update={"codecs": {**context.codecs, "gzip": MY_GZIP}})` replaces
   one definition on purpose.
-- A model's `refined_in` moves it to a context that claims more names and
+- A model's `refine` moves it to a context that claims more names and
   contradicts nothing. `refines` orders two models by how much they know. A name
   that was unclaimed and that a definition reads is a gain. The reverse is a loss.
   One name read by two different definitions is a conflict.
@@ -319,14 +319,14 @@ from zarr_metadata.definition._definition import (
     ResolvedDeclaration,
     UnclaimedDeclaration,
     WithFillValue,
-    canonical_fill_value,
-    canonical_of,
-    configuration_of,
-    default_fill_value,
-    fill_value_problems,
-    named_fill_value,
+    canonicalize_declaration,
+    canonicalize_fill_value,
+    get_configuration,
+    get_default_fill_value,
+    iter_declarations_with_problems,
     resolve,
-    with_problems,
+    spell_non_finite_fill_value,
+    validate_fill_value,
 )
 
 __all__ = [
@@ -343,12 +343,12 @@ __all__ = [
     "ResolvedDeclaration",
     "UnclaimedDeclaration",
     "WithFillValue",
-    "canonical_fill_value",
-    "canonical_of",
-    "configuration_of",
-    "default_fill_value",
-    "fill_value_problems",
-    "named_fill_value",
+    "canonicalize_declaration",
+    "canonicalize_fill_value",
+    "get_configuration",
+    "get_default_fill_value",
+    "iter_declarations_with_problems",
     "resolve",
-    "with_problems",
+    "spell_non_finite_fill_value",
+    "validate_fill_value",
 ]

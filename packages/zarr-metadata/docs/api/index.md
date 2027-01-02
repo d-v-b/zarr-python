@@ -14,7 +14,7 @@ The package is organized to mirror the structure of the Zarr specifications:
   problems instead of raising them, and the `UNSET` sentinel
 - [`zarr_metadata.problems`](problems.md) — `ValidationProblem`,
   `ProblemKind`, `Problems` and `MetadataValidationError`, which every
-  reader reports, and `shown`, which formats a value for a message
+  reader reports, and `format_value`, which formats a value for a message
 - [`zarr_metadata.pydantic`](pydantic.md) — optional Pydantic field types
   over the models
 - [`zarr_metadata.typed_json`](typed_json.md) — `check`, which type-checks

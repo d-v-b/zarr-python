@@ -32,7 +32,7 @@ chosen from the validation context:
 
 A model instance passes through unchanged when the validation context gives no context
 for its format. When it gives one, the instance is read again in that context with
-`refined_in`. The instance is refused when its own context read a name with a definition
+`refine`. The instance is refused when its own context read a name with a definition
 and the new context reads that name with a different definition, or with none. A new
 context that claims more names is accepted, unless a definition it adds finds a problem
 in the document.
@@ -291,7 +291,7 @@ def _read_in_context(
     read : callable
         The `from_json` of `cls`.
     refine : callable
-        The `refined_in` of `cls`.
+        The `refine` of `cls`.
     default : Context
         The context to read a document in when the validation context gives none.
     key : str
@@ -328,7 +328,7 @@ def _read_in(
     read : callable
         The `from_json` of `cls`.
     refine : callable
-        The `refined_in` of `cls`.
+        The `refine` of `cls`.
     context : Context
         The context to read in.
 
@@ -357,7 +357,7 @@ def _refined(cls: type[_M], value: _M, refine: Callable[[_M, _C], _M], context: 
     value : _M
         The instance to read again.
     refine : callable
-        The `refined_in` of `cls`.
+        The `refine` of `cls`.
     context : Context
         The context to read in.
 
@@ -469,7 +469,7 @@ ZarrV3ArrayMetadataField = Annotated[
         _read_in_context(
             _model.ZarrV3ArrayMetadata,
             _model.ZarrV3ArrayMetadata.from_json,
-            _model.ZarrV3ArrayMetadata.refined_in,
+            _model.ZarrV3ArrayMetadata.refine,
             CORE_AND_EXTENSIONS_CONTEXT,
             CONTEXT_KEY,
         ),
@@ -485,7 +485,7 @@ ZarrV2ArrayMetadataField = Annotated[
         _read_in_context(
             _model.ZarrV2ArrayMetadata,
             _model.ZarrV2ArrayMetadata.from_json,
-            _model.ZarrV2ArrayMetadata.refined_in,
+            _model.ZarrV2ArrayMetadata.refine,
             CORE_V2_CONTEXT,
             CONTEXT_KEY_V2,
         ),
@@ -501,7 +501,7 @@ ZarrV3GroupMetadataField = Annotated[
         _read_in_context(
             _model.ZarrV3GroupMetadata,
             _model.ZarrV3GroupMetadata.from_json,
-            _model.ZarrV3GroupMetadata.refined_in,
+            _model.ZarrV3GroupMetadata.refine,
             CORE_AND_EXTENSIONS_CONTEXT,
             CONTEXT_KEY,
         ),
@@ -517,7 +517,7 @@ ZarrV2GroupMetadataField = Annotated[
         _read_in_context(
             _model.ZarrV2GroupMetadata,
             _model.ZarrV2GroupMetadata.from_json,
-            _model.ZarrV2GroupMetadata.refined_in,
+            _model.ZarrV2GroupMetadata.refine,
             CORE_V2_CONTEXT,
             CONTEXT_KEY_V2,
         ),
@@ -533,7 +533,7 @@ ZarrV3ConsolidatedMetadataField = Annotated[
         _read_in_context(
             _model.ZarrV3ConsolidatedMetadata,
             _model.ZarrV3ConsolidatedMetadata.from_json,
-            _model.ZarrV3ConsolidatedMetadata.refined_in,
+            _model.ZarrV3ConsolidatedMetadata.refine,
             CORE_AND_EXTENSIONS_CONTEXT,
             CONTEXT_KEY,
         ),
@@ -552,7 +552,7 @@ ZarrV2ConsolidatedMetadataField = Annotated[
         _read_in_context(
             _model.ZarrV2ConsolidatedMetadata,
             _model.ZarrV2ConsolidatedMetadata.from_json,
-            _model.ZarrV2ConsolidatedMetadata.refined_in,
+            _model.ZarrV2ConsolidatedMetadata.refine,
             CORE_V2_CONTEXT,
             CONTEXT_KEY_V2,
         ),
@@ -589,7 +589,7 @@ class InContext:
 
     `Annotated[ZarrV3ArrayMetadata, InContext(CONTEXT)]` is a field of that model class
     read in `CONTEXT`. The validation context is ignored. A document is read in
-    `context`. A model instance is always read again in `context` with `refined_in`.
+    `context`. A model instance is always read again in `context` with `refine`.
     The instance is refused when its own context read a name with a definition and
     `context` reads that name with a different definition, or with none. The field
     writes the document as it was written. A type checker sees the model class.
@@ -631,9 +631,7 @@ class InContext:
         cls: type[Any] = source
         document = handler.generate_schema(schema)
         return core_schema.no_info_before_validator_function(
-            _read_in(
-                cls, cls.from_json, cls.refined_in, require_context(self.context, type(default))
-            ),
+            _read_in(cls, cls.from_json, cls.refine, require_context(self.context, type(default))),
             core_schema.is_instance_schema(cls),
             json_schema_input_schema=document,
             serialization=core_schema.plain_serializer_function_ser_schema(

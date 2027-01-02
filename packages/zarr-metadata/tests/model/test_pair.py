@@ -349,11 +349,11 @@ SHARDED_ENDIAN: dict[str, Any] = {
         "gain-of-a-codec-in-a-shard",
     ],
 )
-def test_refined_in_moves_a_model_up_the_order(
+def test_refine_moves_a_model_up_the_order(
     model: ZarrV3ArrayMetadata, context: ZarrV3Context, gained: bool
 ) -> None:
-    """`refined_in` reads the document in a context that claims what the current context left unclaimed and contradicts nothing. The result refines the model and keeps its document. When the new context reads nothing differently, the result equals the original model."""
-    refined = model.refined_in(context)
+    """`refine` reads the document in a context that claims what the current context left unclaimed and contradicts nothing. The result refines the model and keeps its document. When the new context reads nothing differently, the result equals the original model."""
+    refined = model.refine(context)
     assert refined.context == context
     assert refined.to_json() == model.to_json()
     assert refined.refines(model)
@@ -371,12 +371,12 @@ def test_refined_in_moves_a_model_up_the_order(
     ],
     ids=["conflict", "loss"],
 )
-def test_error_refined_in_refuses_a_conflict_or_a_loss(
+def test_error_refine_refuses_a_conflict_or_a_loss(
     model: ZarrV3ArrayMetadata, context: ZarrV3Context
 ) -> None:
-    """`refined_in` raises `ContextConflictError` that names each name the new context reads with another definition, or with no definition."""
+    """`refine` raises `ContextConflictError` that names each name the new context reads with another definition, or with no definition."""
     with pytest.raises(ContextConflictError) as raised:
-        model.refined_in(context)
+        model.refine(context)
     assert "bytes" in [conflict.key[1] for conflict in raised.value.conflicts]
 
 
@@ -574,32 +574,32 @@ def test_a_group_round_trips_through_its_document_in_its_context(document: dict[
     assert pickle.loads(pickle.dumps(group)) == group
 
 
-def test_group_replace_with_context_and_refined_in_behave_as_the_arrays_do() -> None:
-    """`replace` reads in the group's context and keeps the consolidated metadata unless a new one is given. A group's declarations are its extra fields: in a context that claims nothing, `consolidated_metadata` is unclaimed, and `refined_in` and `with_context` move the group to a context that reads it as the envelope, which is a gain."""
+def test_group_replace_with_context_and_refine_behave_as_the_arrays_do() -> None:
+    """`replace` reads in the group's context and keeps the consolidated metadata unless a new one is given. A group's declarations are its extra fields: in a context that claims nothing, `consolidated_metadata` is unclaimed, and `refine` and `with_context` move the group to a context that reads it as the envelope, which is a gain."""
     group = ZarrV3GroupMetadata(CONSOLIDATED, context=ZarrV3Context())
     assert group.replace(attributes={"g": 2}).consolidated_metadata == group.consolidated_metadata
     assert isinstance(group.extra_fields["consolidated_metadata"], UnclaimedDeclaration)
-    for moved in (group.refined_in(CORE_CONTEXT), group.with_context(PRIVATE)):
+    for moved in (group.refine(CORE_CONTEXT), group.with_context(PRIVATE)):
         assert isinstance(moved.extra_fields["consolidated_metadata"], AcceptedDeclaration)
         assert moved.consolidated_metadata == group.consolidated_metadata
         assert moved.refines(group)
         assert not group.refines(moved)
         assert moved != group
-    assert group.refined_in(CORE_CONTEXT).context == CORE_CONTEXT
+    assert group.refine(CORE_CONTEXT).context == CORE_CONTEXT
 
 
-def test_error_group_refined_in_refuses_a_context_that_loses_an_extra_field() -> None:
-    """A group read in `CORE_CONTEXT` reads its `consolidated_metadata` as the envelope. A context that leaves the member unclaimed would lose that reading, so `refined_in` raises `ContextConflictError`, located at the member."""
+def test_error_group_refine_refuses_a_context_that_loses_an_extra_field() -> None:
+    """A group read in `CORE_CONTEXT` reads its `consolidated_metadata` as the envelope. A context that leaves the member unclaimed would lose that reading, so `refine` raises `ContextConflictError`, located at the member."""
     group = ZarrV3GroupMetadata(CONSOLIDATED, context=CORE_CONTEXT)
     with pytest.raises(ContextConflictError) as raised:
-        group.refined_in(ZarrV3Context())
+        group.refine(ZarrV3Context())
     assert [conflict.loc for conflict in raised.value.conflicts] == [("consolidated_metadata",)]
 
 
-def test_consolidated_metadata_with_context_and_refined_in_behave_as_the_arrays_do() -> None:
-    """`refined_in` moves every document up the order. `with_context` reads every document in another context."""
+def test_consolidated_metadata_with_context_and_refine_behave_as_the_arrays_do() -> None:
+    """`refine` moves every document up the order. `with_context` reads every document in another context."""
     held = ZarrV3ConsolidatedMetadata(MEMBER, context=ZarrV3Context())
-    refined = held.refined_in(CORE_CONTEXT)
+    refined = held.refine(CORE_CONTEXT)
     assert refined.refines(held)
     assert refined.context == CORE_CONTEXT
     array = refined.metadata["a"]
@@ -610,11 +610,11 @@ def test_consolidated_metadata_with_context_and_refined_in_behave_as_the_arrays_
     assert private_array.codecs[0].definition == MY_BYTES
 
 
-def test_error_consolidated_metadata_refined_in_refuses_a_conflict() -> None:
-    """`refined_in` raises `ContextConflictError` for a context that reads a name of a listed document by another definition, and locates each conflict under that document's path."""
+def test_error_consolidated_metadata_refine_refuses_a_conflict() -> None:
+    """`refine` raises `ContextConflictError` for a context that reads a name of a listed document by another definition, and locates each conflict under that document's path."""
     held = ZarrV3ConsolidatedMetadata(MEMBER, context=CORE_CONTEXT)
     with pytest.raises(ContextConflictError) as raised:
-        held.refined_in(PRIVATE)
+        held.refine(PRIVATE)
     assert {conflict.loc for conflict in raised.value.conflicts} == {
         ("metadata", "a", "codecs", 0),
         ("metadata", "b/c", "codecs", 0),
@@ -655,19 +655,19 @@ def test_the_held_declaration_machinery_is_gone() -> None:
     assert "held" not in inspect.signature(validation.read_array_v3).parameters
 
 
-def test_error_refined_in_refuses_a_gain_that_surfaces_a_problem() -> None:
-    """A context that claims a name the current context left unclaimed may refuse what was written under that name. Then `refined_in` raises `MetadataValidationError`, because the document has a problem in that context."""
+def test_error_refine_refuses_a_gain_that_surfaces_a_problem() -> None:
+    """A context that claims a name the current context left unclaimed may refuse what was written under that name. Then `refine` raises `MetadataValidationError`, because the document has a problem in that context."""
     loose = ZarrV3ArrayMetadata({**ARRAY, "fill_value": "banana"}, context=ZarrV3Context())
     with pytest.raises(MetadataValidationError) as raised:
-        loose.refined_in(CORE_CONTEXT)
+        loose.refine(CORE_CONTEXT)
     assert [problem.loc for problem in raised.value.problems] == [("fill_value",)]
 
 
 def test_a_context_conflict_says_where_each_conflict_sits() -> None:
-    """`refined_in` reports each conflict with the declaration's location in the document, the same way a problem is located. For example, a loss of `bytes` is reported at `codecs.0`, including inside the shard."""
+    """`refine` reports each conflict with the declaration's location in the document, the same way a problem is located. For example, a loss of `bytes` is reported at `codecs.0`, including inside the shard."""
     model = ZarrV3ArrayMetadata(SHARDED, context=CORE_CONTEXT)
     with pytest.raises(ContextConflictError) as raised:
-        model.refined_in(ZarrV3Context())
+        model.refine(ZarrV3Context())
     assert sorted((conflict.key[1], conflict.loc) for conflict in raised.value.conflicts) == [
         ("bytes", ("codecs", 0, "configuration", "codecs", 0)),
         ("bytes", ("codecs", 0, "configuration", "index_codecs", 0)),

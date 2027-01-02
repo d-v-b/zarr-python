@@ -77,7 +77,7 @@ def test_a_reading_holds_each_declaration_as_the_context_read_it(
     filters: object,
     locs: list[Loc],
 ) -> None:
-    """`safe_parse_array_metadata_v2` reads the document once in the given context (`CORE_V2_CONTEXT` by default). Each of `dtype`, `compressor` and `filters` is an `AcceptedDeclaration`, an `UnclaimedDeclaration`, or None, depending on what the document contains. `declarations()` returns them in document order, with a struct's record types after the struct. A valid document produces no problems."""
+    """`safe_parse_array_metadata_v2` reads the document once in the given context (`CORE_V2_CONTEXT` by default). Each of `dtype`, `compressor` and `filters` is an `AcceptedDeclaration`, an `UnclaimedDeclaration`, or None, depending on what the document contains. `iter_declarations()` returns them in document order, with a struct's record types after the struct. A valid document produces no problems."""
     reading = resolve_array_document_v2({**BASE, **changes}, context=context)
     assert reading.problems == ()
     assert type(reading.dtype) is dtype
@@ -85,7 +85,7 @@ def test_a_reading_holds_each_declaration_as_the_context_read_it(
     assert reading.filters is not UNSET
     found = None if reading.filters is None else tuple(type(f) for f in reading.filters)
     assert found == filters
-    assert [loc for loc, _ in reading.declarations()] == locs
+    assert [loc for loc, _ in reading.iter_declarations()] == locs
 
 
 @pytest.mark.parametrize(

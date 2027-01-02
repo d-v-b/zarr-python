@@ -44,7 +44,7 @@ def test_a_subclass_of_a_kind_is_a_definition_of_that_kind() -> None:
     mine = MyCodec(name="mine", configuration=EmptyConfiguration, size="static")
     assert kind_of(mine) is CodecDefinition
     context = ZarrV3Context(codecs=[mine])
-    assert context.claimant(CodecDefinition, "mine") is mine
+    assert context.find_definition(CodecDefinition, "mine") is mine
     assert isinstance(resolve({"name": "mine"}, CodecDefinition, context)[0], AcceptedDeclaration)
 
 

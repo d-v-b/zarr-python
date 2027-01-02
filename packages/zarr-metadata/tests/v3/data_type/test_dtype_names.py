@@ -21,7 +21,7 @@ from zarr_metadata.v3.data_type.int8 import INT8_DATA_TYPE_NAME, Int8DataTypeNam
 from zarr_metadata.v3.data_type.int16 import INT16_DATA_TYPE_NAME, Int16DataTypeName
 from zarr_metadata.v3.data_type.int32 import INT32_DATA_TYPE_NAME, Int32DataTypeName
 from zarr_metadata.v3.data_type.int64 import INT64_DATA_TYPE_NAME, Int64DataTypeName
-from zarr_metadata.v3.data_type.raw import raw_bytes_dtype_name
+from zarr_metadata.v3.data_type.raw import parse_raw_bytes_dtype_name
 from zarr_metadata.v3.data_type.string import STRING_DATA_TYPE_NAME, StringDataTypeName
 from zarr_metadata.v3.data_type.uint8 import UINT8_DATA_TYPE_NAME, Uint8DataTypeName
 from zarr_metadata.v3.data_type.uint16 import UINT16_DATA_TYPE_NAME, Uint16DataTypeName
@@ -57,5 +57,5 @@ def test_primitive_against_literal(name: str, literal_type: object) -> None:
 
 @pytest.mark.parametrize("raw_name", ["r8", "r16", "r24", "r256", "r1024"], ids=str)
 def test_raw_bytes_name(raw_name: str) -> None:
-    """`r<N>` names pass the raw_bytes_dtype_name validator."""
-    raw_bytes_dtype_name(raw_name)
+    """`r<N>` names pass the parse_raw_bytes_dtype_name validator."""
+    parse_raw_bytes_dtype_name(raw_name)

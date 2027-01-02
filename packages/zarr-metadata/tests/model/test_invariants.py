@@ -31,9 +31,9 @@ from zarr_metadata.v3.definition import CORE_CONTEXT, ZARR_PYTHON_CONTEXT, ZarrV
 def test_every_array_read_in_a_richer_context_refines_the_one_a_poorer_context_read(
     poorer: ZarrV3Context, document: Mapping[str, Any]
 ) -> None:
-    """`refined_in` returns the model that the richer context reads, and that model refines the one it came from, whatever the richer context learns of the chunk each codec receives."""
+    """`refine` returns the model that the richer context reads, and that model refines the one it came from, whatever the richer context learns of the chunk each codec receives."""
     low = ZarrV3ArrayMetadata.from_json(document, context=poorer)
-    high = low.refined_in(ZARR_PYTHON_CONTEXT)
+    high = low.refine(ZARR_PYTHON_CONTEXT)
     assert high == ZarrV3ArrayMetadata.from_json(document, context=ZARR_PYTHON_CONTEXT)
     assert high.refines(low)
     assert low.refines(low)
@@ -85,7 +85,9 @@ def test_every_listing_reads_as_one_model_whatever_order_its_members_are_in(
 ) -> None:
     """A group lists the documents of its nodes. Each is read, so the listing is one model whatever order the members of those documents are in."""
     listings = [
-        ZarrV3GroupMetadata.from_json(each, context=ZARR_PYTHON_CONTEXT).consolidated()
+        ZarrV3GroupMetadata.from_json(
+            each, context=ZARR_PYTHON_CONTEXT
+        ).parse_consolidated_metadata()
         for each in (document, _reordered(document))
     ]
     assert listings[0] is not None

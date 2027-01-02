@@ -19,7 +19,7 @@ from typing import Annotated, Final, Literal, NewType, TypeVar, cast
 
 from annotated_types import Interval
 
-from zarr_metadata._json import ValidationProblem, shown
+from zarr_metadata._json import ValidationProblem, format_value
 
 NUMPY_TIME_UNITS: Final = (
     "Y",
@@ -125,13 +125,13 @@ def numpy_time_fill_value_canonical(
 Base64Bytes = NewType("Base64Bytes", str)
 """A `str` that holds bytes as padded, standard-alphabet base64.
 
-`base64_bytes` checks a string and brands it as this type.
+`parse_base64_bytes` checks a string and brands it as this type.
 """
 
 _BASE64_RE: Final = re.compile(r"^[A-Za-z0-9+/]*={0,2}$")
 
 
-def base64_bytes(value: str) -> Base64Bytes:
+def parse_base64_bytes(value: str) -> Base64Bytes:
     """Return `value` as `Base64Bytes` if it is padded standard-alphabet base64.
 
     Nothing is decoded.
@@ -168,13 +168,13 @@ def base64_problems(value: str) -> Iterator[ValidationProblem]:
     Yields
     ------
     ValidationProblem
-        One `invalid_value` problem at the root, if `base64_bytes` refuses `value`.
+        One `invalid_value` problem at the root, if `parse_base64_bytes` refuses `value`.
     """
     try:
-        base64_bytes(value)
+        parse_base64_bytes(value)
     except ValueError:
         yield ValidationProblem(
-            (), f"expected standard-alphabet base64, got {shown(value)}", "invalid_value"
+            (), f"expected standard-alphabet base64, got {format_value(value)}", "invalid_value"
         )
 
 
@@ -189,10 +189,10 @@ def base64_decoded(value: str) -> bytes | None:
     Returns
     -------
     bytes or None
-        The decoded bytes, or None when `base64_bytes` refuses `value`.
+        The decoded bytes, or None when `parse_base64_bytes` refuses `value`.
     """
     try:
-        return base64.b64decode(base64_bytes(value))
+        return base64.b64decode(parse_base64_bytes(value))
     except ValueError:
         return None
 
@@ -265,7 +265,6 @@ __all__ = [
     "Base64Bytes",
     "NumpyTimeScaleFactor",
     "NumpyTimeTicks",
-    "base64_bytes",
     "base64_decoded",
     "base64_problems",
     "base64_respelled",
@@ -273,4 +272,5 @@ __all__ = [
     "null_padded_bytes_spelling",
     "numpy_time_canonical",
     "numpy_time_fill_value_canonical",
+    "parse_base64_bytes",
 ]

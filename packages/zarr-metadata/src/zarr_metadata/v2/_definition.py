@@ -27,11 +27,11 @@ from typing_extensions import TypeAliasType, is_typeddict
 
 from zarr_metadata._json import (
     ValidationProblem,
+    format_value,
     is_object,
     missing_key,
     refine_json,
     said,
-    shown,
 )
 from zarr_metadata._sentinel import UNSET
 from zarr_metadata._typed_json import typeddict_keys
@@ -183,13 +183,13 @@ def typestr_problem(name: str, at: Loc) -> ValidationProblem | None:
         # "An integer specifying the number of bytes": a listed code without a size.
         return ValidationProblem(
             at,
-            f"expected a size in bytes after the type code, '<f4', got {shown(name)}",
+            f"expected a size in bytes after the type code, '<f4', got {format_value(name)}",
             "invalid_value",
         )
     return ValidationProblem(
         at,
         "expected a NumPy typestr -- a byte order '<', '>' or '|', a type code and a size in "
-        f"bytes, '<f4' -- got {shown(name)}",
+        f"bytes, '<f4' -- got {format_value(name)}",
         "invalid_value",
     )
 
@@ -301,7 +301,7 @@ class ZarrV2DataTypeDefinition(WithFillValue[C], kind=True, format=2):
             ValidationProblem(
                 (),
                 "expected a v2 dtype -- a NumPy typestr, or an array of field records -- got "
-                f"{shown(value)}",
+                f"{format_value(value)}",
                 "invalid_type",
             ),
         )
@@ -317,7 +317,7 @@ class ZarrV2DataTypeDefinition(WithFillValue[C], kind=True, format=2):
         # Name each part as the typestr spells it. A unit carries its scale
         # factor: `[10ms]` is one part.
         parts = list(dict.fromkeys(_TYPESTR_PARTS[key] for key in keys))
-        return f"expected a typestr of the {family} family without {said(parts)}, got {shown(name)}"
+        return f"expected a typestr of the {family} family without {said(parts)}, got {format_value(name)}"
 
     @classmethod
     def _in_configuration(cls, loc: Loc, place: Loc) -> Loc:
@@ -408,7 +408,7 @@ class ZarrV2CodecDefinition(Definition[C], kind=True, format=2):
             return (
                 ValidationProblem(
                     ("id",),
-                    f"expected a string codec id, got {shown(entry['id'])}",
+                    f"expected a string codec id, got {format_value(entry['id'])}",
                     "invalid_type",
                 ),
             )

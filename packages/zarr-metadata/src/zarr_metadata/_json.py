@@ -489,7 +489,7 @@ def object_at(document: Mapping[str, JSONValue], key: str) -> dict[str, JSONValu
     """
     value = document[key]
     if not isinstance(value, dict):
-        msg = f"expected an object at {key!r}, got {shown(value)}"
+        msg = f"expected an object at {key!r}, got {format_value(value)}"
         raise TypeError(msg)
     return value
 
@@ -812,7 +812,7 @@ _TEXT_ENCODER: Final = json.JSONEncoder(sort_keys=True, ensure_ascii=False, defa
 """
 
 
-def shown(value: object) -> str:
+def format_value(value: object) -> str:
     """Return `value` as text for a problem message.
 
     Never raises for the size or depth of `value`.
@@ -949,9 +949,9 @@ def choices(allowed: Sequence[object]) -> str:
     -------
     str
         `"C"` for a single value, or `one of ["C", "F"]`. The values are those of
-        `listed`, each as `shown` writes it.
+        `listed`, each as `format_value` writes it.
     """
-    values = [shown(value) for value in listed(allowed)]
+    values = [format_value(value) for value in listed(allowed)]
     return values[0] if len(values) == 1 else f"one of [{', '.join(values)}]"
 
 
@@ -966,9 +966,9 @@ def listed(allowed: Sequence[V]) -> tuple[V, ...]:
     Returns
     -------
     tuple of V
-        The values without duplicates, sorted by the text `shown` writes for each.
+        The values without duplicates, sorted by the text `format_value` writes for each.
     """
-    written = {shown(value): value for value in allowed}
+    written = {format_value(value): value for value in allowed}
     return tuple(written[json_text] for json_text in sorted(written))
 
 
@@ -992,7 +992,7 @@ def outside_of(
         A problem whose message lists the set. Its kind is the one `refused_kind` gives.
         Its `ctx` holds the set under `expected`.
     """
-    message = f"expected {choices(allowed)}, got {shown(value)}"
+    message = f"expected {choices(allowed)}, got {format_value(value)}"
     expected = cast("tuple[JSONValue, ...]", listed(allowed))
     return ValidationProblem(loc, message, refused_kind(value, allowed), ctx={"expected": expected})
 
@@ -1264,6 +1264,7 @@ __all__ = [
     "arrays_to_tuples",
     "choices",
     "copied",
+    "format_value",
     "frozen",
     "is_canonical_json",
     "is_json",
@@ -1278,7 +1279,6 @@ __all__ = [
     "refine_json",
     "refused_kind",
     "said",
-    "shown",
     "shown_key",
     "validate_json",
     "value_at",

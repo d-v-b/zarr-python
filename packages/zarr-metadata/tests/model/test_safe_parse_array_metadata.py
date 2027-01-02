@@ -19,8 +19,8 @@ from zarr_metadata.definition import (
     Definition,
     RefusedDeclaration,
     UnclaimedDeclaration,
+    iter_declarations_with_problems,
     resolve,
-    with_problems,
 )
 from zarr_metadata.definition._definition import declarations_of
 from zarr_metadata.model import (
@@ -245,7 +245,8 @@ def test_a_document_reads_as_each_declaration_where_it_sits_and_its_codecs_as_a_
     # A model exists only for a document with no problem.
     assert (reading.metadata is None) is (reading.problems != ())
     assert [
-        (loc, declaration.read_as, type(declaration)) for loc, declaration in reading.declarations()
+        (loc, declaration.kind, type(declaration))
+        for loc, declaration in reading.iter_declarations()
     ] == declarations
     # The first codec receives chunks of the array's data type, as the
     # context read it.
@@ -273,7 +274,7 @@ def _array_declarations(
     document: object,
 ) -> Iterator[tuple[Loc, ResolvedDeclaration[Any], tuple[ValidationProblem, ...]]]:
     reading = safe_parse_array_metadata_v3(document)
-    return with_problems(reading.declarations, reading.problems)
+    return iter_declarations_with_problems(reading.declarations, reading.problems)
 
 
 def _codec_declarations(
@@ -285,7 +286,7 @@ def _codec_declarations(
         CORE_AND_EXTENSIONS_CONTEXT,
         ("codecs", 0),
     )
-    return with_problems(declarations_of(resolved, ("codecs", 0)), problems)
+    return iter_declarations_with_problems(declarations_of(resolved, ("codecs", 0)), problems)
 
 
 _INNER_LEVEL = ("codecs", 0, "configuration", "codecs", 1, "configuration", "level")
@@ -378,7 +379,7 @@ def test_error_a_document_without_a_declaration_reads_it_as_unset(member: str) -
     del document[member]
     reading = resolve_array_document_v3(document)
     assert getattr(reading, member) is UNSET
-    assert (member,) not in [loc for loc, _ in reading.declarations()]
+    assert (member,) not in [loc for loc, _ in reading.iter_declarations()]
     missing = ValidationProblem((member,), f"missing required key {member!r}", "missing_key")
     assert missing in reading.problems
 

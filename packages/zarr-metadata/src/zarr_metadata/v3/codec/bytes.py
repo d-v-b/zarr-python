@@ -6,12 +6,12 @@ See https://zarr-specs.readthedocs.io/en/latest/v3/codecs/bytes/index.html
 from collections.abc import Iterator
 from typing import Final
 
-from zarr_metadata._json import ValidationProblem, shown
+from zarr_metadata._json import ValidationProblem, format_value
 from zarr_metadata.definition._definition import Nested
 from zarr_metadata.v3._definition import (
     ArrayBytesCodecDefinition,
     Chunk,
-    storage_of,
+    get_storage_class,
 )
 from zarr_metadata.v3._types.codec import (
     BYTES_CODEC_NAME,
@@ -46,7 +46,7 @@ def _chunk_rules(
     """
     if chunk.data_type is None:
         return
-    storage = storage_of(chunk.data_type)
+    storage = get_storage_class(chunk.data_type)
     written = chunk.data_type.name
     if storage == "multi_byte" and "endian" not in configuration:
         yield ValidationProblem(
@@ -57,7 +57,7 @@ def _chunk_rules(
     elif storage == "variable_length":
         yield ValidationProblem(
             (),
-            f"expected a data type of fixed size, got {shown(written)}, whose values vary in size",
+            f"expected a data type of fixed size, got {format_value(written)}, whose values vary in size",
             "invalid_value",
         )
 
@@ -80,7 +80,7 @@ def _chunk_canonical(
     """
     if chunk.data_type is None or "endian" not in configuration:
         return configuration
-    if storage_of(chunk.data_type) != "single_byte":
+    if get_storage_class(chunk.data_type) != "single_byte":
         return configuration
     simpler = configuration.copy()
     del simpler["endian"]

@@ -20,10 +20,10 @@ from zarr_metadata.definition import (
     AcceptedDeclaration,
     Definition,
     RefusedDeclaration,
-    canonical_of,
-    configuration_of,
-    fill_value_problems,
+    canonicalize_declaration,
+    get_configuration,
     resolve,
+    validate_fill_value,
 )
 from zarr_metadata.definition._definition import canonicalize
 from zarr_metadata.v3.codec.gzip import GZIP_CODEC
@@ -189,7 +189,7 @@ def test_a_context_s_definitions_pickle() -> None:
     data_types = pickle.loads(pickle.dumps(tuple(CORE_AND_EXTENSIONS_CONTEXT.data_types.values())))
     context = ZarrV3Context(data_types=data_types)
     resolved, _ = resolve("complex64", DataTypeDefinition, context)
-    assert [(p.loc, p.kind) for p in fill_value_problems(resolved, [1, "x"])] == [
+    assert [(p.loc, p.kind) for p in validate_fill_value(resolved, [1, "x"])] == [
         ((1,), "invalid_value")
     ]
 
@@ -199,7 +199,7 @@ def _every(context: ZarrV3Context) -> set[Definition[Any]]:
     return {
         definition
         for kind in ZarrV3Context.kinds.values()
-        for definition in context.definitions_of(kind).values()
+        for definition in context.get_definitions(kind).values()
     }
 
 
@@ -224,7 +224,7 @@ def test_every_example_reads_and_its_simplest_spelling_is_stable(
     assert simplest is not None
     assert canonicalize(simplest, kind, ZARR_PYTHON_CONTEXT) == (simplest, ())
     # A declaration that was already read gives the same spelling as its JSON, without reading it again.
-    assert canonical_of(*resolve(declaration, kind, ZARR_PYTHON_CONTEXT)) == simplest
+    assert canonicalize_declaration(*resolve(declaration, kind, ZARR_PYTHON_CONTEXT)) == simplest
 
 
 @pytest.mark.parametrize(
@@ -420,7 +420,10 @@ def test_the_simplest_spelling(declaration: dict[str, Any], simplest: object) ->
     }
     kind = kinds.get(declaration["name"], CodecDefinition)
     assert canonicalize(declaration, kind, CORE_AND_EXTENSIONS_CONTEXT) == (simplest, ())
-    assert canonical_of(*resolve(declaration, kind, CORE_AND_EXTENSIONS_CONTEXT)) == simplest
+    assert (
+        canonicalize_declaration(*resolve(declaration, kind, CORE_AND_EXTENSIONS_CONTEXT))
+        == simplest
+    )
 
 
 @pytest.mark.parametrize(
@@ -442,7 +445,7 @@ def test_raw_bits_read_as_r_star_with_the_size_their_name_carries(
     assert isinstance(resolved, AcceptedDeclaration)
     assert resolved.definition is RAW_BYTES_DATA_TYPE
     assert resolved.json == declaration
-    assert configuration_of(resolved, RAW_BYTES_DATA_TYPE) == {"bits": bits}
+    assert get_configuration(resolved, RAW_BYTES_DATA_TYPE) == {"bits": bits}
     assert canonicalize(declaration, DataTypeDefinition, CORE_AND_EXTENSIONS_CONTEXT) == (
         simplest,
         (),
@@ -586,7 +589,9 @@ def test_error_a_declaration_with_a_problem_has_no_simplest_spelling(
     simplest, problems = canonicalize(declaration, kind, CORE_AND_EXTENSIONS_CONTEXT)
     assert simplest is None
     assert [(problem.loc, problem.kind) for problem in problems] == found
-    assert canonical_of(*resolve(declaration, kind, CORE_AND_EXTENSIONS_CONTEXT)) is None
+    assert (
+        canonicalize_declaration(*resolve(declaration, kind, CORE_AND_EXTENSIONS_CONTEXT)) is None
+    )
 
 
 def test_error_a_canonical_that_does_not_hold_is_the_definitions_fault() -> None:
@@ -1007,7 +1012,7 @@ def test_a_rule_is_a_function_over_the_typeddict() -> None:
     # configuration can call them without a context or a declaration.
     from zarr_metadata.v3.codec.blosc import BLOSC_CODEC
 
-    _, problems = BLOSC_CODEC.read_configuration({**BLOSC, "clevel": 10})
+    _, problems = BLOSC_CODEC.check_configuration({**BLOSC, "clevel": 10})
     assert problems == (
         ValidationProblem(("clevel",), "expected an integer in [0, 9], got 10", "invalid_value"),
     )

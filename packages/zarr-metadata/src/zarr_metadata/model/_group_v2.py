@@ -16,6 +16,7 @@ from zarr_metadata._json import (
     MetadataValidationError,
     ValidationProblem,
     copied,
+    format_value,
     frozen,
     is_json_object,
     is_object,
@@ -25,7 +26,6 @@ from zarr_metadata._json import (
     prefixed,
     refine_json,
     said,
-    shown,
     with_input,
 )
 from zarr_metadata._sentinel import UNSET
@@ -155,7 +155,7 @@ class ResolvedZarrV2GroupDocument:
     metadata: ZarrV2GroupMetadata | None = None
     """The model of the document when there is no problem, otherwise None."""
 
-    def declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
+    def iter_declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
         """Return the declarations as read, which are none for a group.
 
         Returns
@@ -192,7 +192,7 @@ class ResolvedZarrV2UnknownNodeDocument:
     metadata: None = dataclasses.field(default=None, init=False)
     """The model, which is always None because there is no node to model."""
 
-    def declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
+    def iter_declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
         """Return the declarations as read, which are none.
 
         Returns
@@ -257,7 +257,7 @@ def _read_group_node_v2(
     return reading
 
 
-def node_metadata_from_key_value_v2(
+def parse_node_metadata_from_key_value_v2(
     mapping: Mapping[StoreKey, bytes], *, context: ZarrV2Context = CORE_V2_CONTEXT
 ) -> ZarrV2NodeMetadata:
     """Return the model of the Zarr v2 node whose files are in `mapping`.
@@ -391,7 +391,7 @@ class ZarrV2GroupMetadata(Keyed):
         # The result that holds this model and no problems.
         return ResolvedZarrV2GroupDocument(metadata=self)
 
-    def declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
+    def iter_declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
         """Yield every declaration in the document with its location.
 
         A v2 group document has no declarations, so nothing is yielded.
@@ -402,7 +402,7 @@ class ZarrV2GroupMetadata(Keyed):
             The location of a declaration in the document, and the declaration as the
             context read it.
         """
-        return resolved_document_of(self).declarations()
+        return resolved_document_of(self).iter_declarations()
 
     @property
     def context(self) -> ZarrV2Context:
@@ -580,10 +580,10 @@ class ZarrV2GroupMetadata(Keyed):
         require_context(context, ZarrV2Context)
         return self._carried_to(self._of(self._members, context))
 
-    def refined_in(self, context: ZarrV2Context = CORE_V2_CONTEXT) -> ZarrV2GroupMetadata:
+    def refine(self, context: ZarrV2Context = CORE_V2_CONTEXT) -> ZarrV2GroupMetadata:
         """Return this group holding `context`, refusing a context that conflicts.
 
-        On the other models, `refined_in` raises `ContextConflictError` when `context`
+        On the other models, `refine` raises `ContextConflictError` when `context`
         contradicts a claim the model holds. A group has no declarations, so no context
         conflicts with it. For a group this is the same as `with_context`.
 
@@ -697,7 +697,7 @@ class ZarrV2GroupMetadata(Keyed):
         """Return the model of the group at `.zgroup` in `mapping`.
 
         The attributes come from `.zattrs` when that key exists. Every other key is
-        ignored, including a `.zarray`. `node_metadata_from_key_value_v2` reports a
+        ignored, including a `.zarray`. `parse_node_metadata_from_key_value_v2` reports a
         `.zarray` beside the `.zgroup` as a problem.
 
         Parameters
@@ -748,7 +748,7 @@ def _default_document(
     )
 
 
-def default_group_metadata_v2(
+def create_default_group_metadata_json_v2(
     *, context: ZarrV2Context = CORE_V2_CONTEXT, **members: Unpack[ZarrV2GroupMetadataUpdate]
 ) -> ZarrV2GroupMetadataJSON:
     """Return the document that `ZarrV2GroupMetadata.create_default` reads.
@@ -787,7 +787,7 @@ def default_group_metadata_v2(
 ZarrV2NodeMetadata = TypeAliasType("ZarrV2NodeMetadata", ZarrV2ArrayMetadata | ZarrV2GroupMetadata)
 """The model of one v2 node: an array or a group.
 
-`node_metadata_from_key_value_v2` returns one, and a `ZarrV2ConsolidatedMetadata` holds
+`parse_node_metadata_from_key_value_v2` returns one, and a `ZarrV2ConsolidatedMetadata` holds
 one for each node.
 """
 
@@ -804,7 +804,7 @@ class ResolvedZarrV2ConsolidatedDocument:
     metadata: ZarrV2ConsolidatedMetadata | None = None
     """The model of the document when there is no problem, otherwise None."""
 
-    def declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
+    def iter_declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
         """Yield each declaration of each array node, located in the `.zmetadata`.
 
         Nothing is yielded when there is no model, and nothing for a group, which has no
@@ -918,7 +918,7 @@ class ZarrV2ConsolidatedMetadata(Keyed):
         # The result that holds this model and no problems.
         return ResolvedZarrV2ConsolidatedDocument(metadata=self)
 
-    def declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
+    def iter_declarations(self) -> Iterator[tuple[Loc, ResolvedDeclaration[Any]]]:
         """Yield every declaration in the document with its location.
 
         These are the declarations of each array node. Each location starts with
@@ -930,7 +930,7 @@ class ZarrV2ConsolidatedMetadata(Keyed):
             The location of a declaration in the document, and the declaration as the
             context read it.
         """
-        return resolved_document_of(self).declarations()
+        return resolved_document_of(self).iter_declarations()
 
     @property
     def context(self) -> ZarrV2Context:
@@ -1022,7 +1022,7 @@ class ZarrV2ConsolidatedMetadata(Keyed):
         for path, node in self._metadata.items():
             if isinstance(node, ZarrV2ArrayMetadata):
                 key = self._files[path][ZARR_V2_ARRAY_METADATA_STORE_KEY]
-                for loc, declaration in node.declarations():
+                for loc, declaration in node.iter_declarations():
                     yield ("metadata", key, *loc), declaration
 
     def __reduce__(self) -> tuple[type[ZarrV2ConsolidatedMetadata], tuple[object, ZarrV2Context]]:
@@ -1050,7 +1050,7 @@ class ZarrV2ConsolidatedMetadata(Keyed):
         """Return this document with every node read in `context`.
 
         The move is made even when `context` gives a name another definition. Use
-        `refined_in` to refuse that. The existing readings are reused when `context`
+        `refine` to refuse that. The existing readings are reused when `context`
         reads every claim of every node identically.
 
         Parameters
@@ -1076,7 +1076,7 @@ class ZarrV2ConsolidatedMetadata(Keyed):
             return self._carried_to(self._of(self._document, context, moved, self._files))
         return type(self)(self._document, context=context)
 
-    def refined_in(self, context: ZarrV2Context = CORE_V2_CONTEXT) -> ZarrV2ConsolidatedMetadata:
+    def refine(self, context: ZarrV2Context = CORE_V2_CONTEXT) -> ZarrV2ConsolidatedMetadata:
         """Return this document read in `context`, refusing a context that conflicts.
 
         `context` may claim names that this model's context left unclaimed. It must not
@@ -1107,14 +1107,14 @@ class ZarrV2ConsolidatedMetadata(Keyed):
         for path, node in self._metadata.items():
             if not isinstance(node, ZarrV2ArrayMetadata):
                 continue
-            found = disagreements(context, claims_of(node.declarations()))
+            found = disagreements(context, claims_of(node.iter_declarations()))
             key = self._files[path][ZARR_V2_ARRAY_METADATA_STORE_KEY]
             conflicts.extend(
                 dataclasses.replace(
                     conflict,
                     loc=("metadata", key, *(() if conflict.loc is None else conflict.loc)),
                 )
-                for conflict in located_conflicts(node.declarations(), found.conflicts)
+                for conflict in located_conflicts(node.iter_declarations(), found.conflicts)
             )
         if len(conflicts) != 0:
             raise ContextConflictError(conflicts)
@@ -1419,7 +1419,7 @@ def _read_node_v2(
             return None, [
                 ValidationProblem(
                     ("metadata", zattrs),
-                    f"expected an object, got {shown(entries[zattrs])}",
+                    f"expected an object, got {format_value(entries[zattrs])}",
                     "invalid_type",
                 )
             ]
@@ -1428,7 +1428,9 @@ def _read_node_v2(
     if not is_json_object(document):
         return None, [
             ValidationProblem(
-                ("metadata", key), f"expected an object, got {shown(document)}", "invalid_type"
+                ("metadata", key),
+                f"expected an object, got {format_value(document)}",
+                "invalid_type",
             )
         ]
     merged = dict(document)

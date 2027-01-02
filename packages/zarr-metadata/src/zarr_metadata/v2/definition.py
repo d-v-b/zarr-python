@@ -10,7 +10,7 @@ definition per NumPy family. It also holds the codecs that numcodecs 0.16 config
 with one definition per id that this package models.
 
 `ZarrV2Context` is the class of a v2 context. It has a slot for each kind of v2
-declaration, `data_types` and `codecs`. It has the `copy`, `union` and `claimant`
+declaration, `data_types` and `codecs`. It has the `copy`, `union` and `find_definition`
 methods that `ZarrV3Context` has. A v2 reader raises `TypeError` for a v3 context.
 
 To read one declaration, call `zarr_metadata.definition.resolve` with the declaration's

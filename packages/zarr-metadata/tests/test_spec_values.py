@@ -15,7 +15,7 @@ from zarr_metadata import (
     ZARR_V2_ARRAY_DIMENSION_SEPARATOR,
     ZarrV2ArrayMetadata,
 )
-from zarr_metadata.definition import canonical_of, resolve
+from zarr_metadata.definition import canonicalize_declaration, resolve
 from zarr_metadata.v2.array import is_zarr_v2_array_dimension_separator, is_zarr_v2_array_order
 from zarr_metadata.v3 import is_zarr_v3_node_type
 from zarr_metadata.v3.definition import CORE_CONTEXT, ChunkKeyEncodingDefinition
@@ -75,4 +75,4 @@ def test_chunk_key_encoding_default_separator(
     assert default in permitted
     declaration = {"name": name, "configuration": {"separator": default}}
     resolved, problems = resolve(declaration, ChunkKeyEncodingDefinition, CORE_CONTEXT)
-    assert canonical_of(resolved, problems) == {"name": name}
+    assert canonicalize_declaration(resolved, problems) == {"name": name}

@@ -56,7 +56,7 @@ validation context:
 To pin a field to one context, annotate it with `InContext`. A field
 annotated `Annotated[ZarrV3ArrayMetadata, zmp.InContext(CONTEXT)]` is read in
 `CONTEXT`, regardless of the validation context. A model instance given to
-it is moved to `CONTEXT` with `refined_in`. The instance is refused, with a
+it is moved to `CONTEXT` with `refine`. The instance is refused, with a
 `ValidationError`, when `CONTEXT` has no definition, or a different one,
 for a name the instance's context claims in the document.
 

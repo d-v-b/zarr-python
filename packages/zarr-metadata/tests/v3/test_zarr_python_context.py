@@ -16,9 +16,9 @@ from zarr_metadata.definition import (
     AcceptedDeclaration,
     RefusedDeclaration,
     UnclaimedDeclaration,
-    canonical_fill_value,
-    fill_value_problems,
+    canonicalize_fill_value,
     resolve,
+    validate_fill_value,
 )
 from zarr_metadata.model import safe_parse_array_metadata_v3
 from zarr_metadata.v3.codec.vlen_bytes import VLEN_BYTES_CODEC
@@ -87,7 +87,7 @@ def test_what_zarr_python_writes_reads_without_a_problem_in_zarr_python(
     assert reading.metadata is not None
     assert all(
         isinstance(declaration, AcceptedDeclaration)
-        for _, declaration in reading.metadata.declarations()
+        for _, declaration in reading.metadata.iter_declarations()
     )
     # `CORE_AND_EXTENSIONS_CONTEXT` reads the registered extensions, and leaves
     # zarr-python's own data types unclaimed.
@@ -149,8 +149,8 @@ def test_zarr_python_is_core_and_extensions_with_zarr_python_s_own_data_types() 
 def test_the_canonical_fill_value(data_type: object, value: object, canonical: str) -> None:
     resolved, problems = resolve(data_type, DataTypeDefinition, ZARR_PYTHON_CONTEXT)
     assert problems == ()
-    assert fill_value_problems(resolved, value) == ()
-    assert canonical_fill_value(resolved, value) == canonical
+    assert validate_fill_value(resolved, value) == ()
+    assert canonicalize_fill_value(resolved, value) == canonical
 
 
 @pytest.mark.parametrize(
@@ -189,7 +189,7 @@ def test_error_a_size_that_holds_no_whole_value(data_type: object) -> None:
 )
 def test_error_a_fill_value_longer_than_the_type(data_type: object, value: str) -> None:
     resolved, _ = resolve(data_type, DataTypeDefinition, ZARR_PYTHON_CONTEXT)
-    assert [(p.loc, p.kind) for p in fill_value_problems(resolved, value)] == [
+    assert [(p.loc, p.kind) for p in validate_fill_value(resolved, value)] == [
         ((), "invalid_value")
     ]
 
@@ -197,14 +197,14 @@ def test_error_a_fill_value_longer_than_the_type(data_type: object, value: str) 
 @pytest.mark.parametrize("value", [[], [65], [65, 66, 67], [65, 66, 67, 68, 69]])
 def test_error_raw_bytes_byte_values_that_do_not_number_length_bytes(value: list[int]) -> None:
     resolved, _ = resolve(_RAW, DataTypeDefinition, ZARR_PYTHON_CONTEXT)
-    problems = fill_value_problems(resolved, value)
+    problems = validate_fill_value(resolved, value)
     assert [(p.loc, p.kind) for p in problems] == [((), "invalid_value")]
     assert problems[0].message == f"expected 4 byte values, got {len(value)}"
 
 
 def test_error_null_terminated_bytes_written_as_byte_values() -> None:
     resolved, _ = resolve(_NULL_TERMINATED, DataTypeDefinition, ZARR_PYTHON_CONTEXT)
-    assert [(p.loc, p.kind) for p in fill_value_problems(resolved, [65, 66])] == [
+    assert [(p.loc, p.kind) for p in validate_fill_value(resolved, [65, 66])] == [
         ((), "invalid_type")
     ]
 
@@ -212,7 +212,7 @@ def test_error_null_terminated_bytes_written_as_byte_values() -> None:
 @pytest.mark.parametrize("data_type", [_NULL_TERMINATED, "variable_length_bytes", _RAW])
 def test_error_a_fill_value_that_is_not_base64(data_type: object) -> None:
     resolved, _ = resolve(data_type, DataTypeDefinition, ZARR_PYTHON_CONTEXT)
-    assert [(p.loc, p.kind) for p in fill_value_problems(resolved, "YWI")] == [
+    assert [(p.loc, p.kind) for p in validate_fill_value(resolved, "YWI")] == [
         ((), "invalid_value")
     ]
 
@@ -290,4 +290,4 @@ def test_an_empty_context_reads_none_of_them() -> None:
         "variable_length_bytes",
         "raw_bytes",
     ):
-        assert ZarrV3Context().claimant(DataTypeDefinition, name) is None
+        assert ZarrV3Context().find_definition(DataTypeDefinition, name) is None

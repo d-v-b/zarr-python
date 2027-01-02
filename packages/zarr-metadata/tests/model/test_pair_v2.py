@@ -250,25 +250,25 @@ def test_error_replace_refuses_a_document_with_a_problem(changes: dict[str, Any]
     assert raised.value.problems[0].loc == at
 
 
-def test_with_context_and_refined_in_read_the_document_in_another_context() -> None:
-    """`with_context` reads the document in any context, and losing information is allowed. `refined_in` only moves up the order. A context that claims what the current context left unclaimed is a gain. A context that reads a name with another definition, or with no definition, raises a `ContextConflictError` that gives the name's location. A gain that reveals a problem raises a `MetadataValidationError`."""
+def test_with_context_and_refine_read_the_document_in_another_context() -> None:
+    """`with_context` reads the document in any context, and losing information is allowed. `refine` only moves up the order. A context that claims what the current context left unclaimed is a gain. A context that reads a name with another definition, or with no definition, raises a `ContextConflictError` that gives the name's location. A gain that reveals a problem raises a `MetadataValidationError`."""
     unclaimed = ZarrV2ArrayMetadata({**ARRAY, "compressor": {"id": "zlib"}}, SMALL)
     assert isinstance(unclaimed.compressor, UnclaimedDeclaration)
-    gained = unclaimed.refined_in(PRIVATE)
+    gained = unclaimed.refine(PRIVATE)
     assert isinstance(gained.compressor, AcceptedDeclaration)
     assert gained.compressor.definition is BARE_ZLIB
     assert unclaimed.refines(unclaimed)
     assert gained.refines(unclaimed)
     assert not unclaimed.refines(gained)
     with pytest.raises(ContextConflictError) as conflict:
-        gained.refined_in(CORE_V2_CONTEXT)
+        gained.refine(CORE_V2_CONTEXT)
     assert [c.loc for c in conflict.value.conflicts] == [("compressor",)]
     lost = gained.with_context(SMALL)
     assert isinstance(lost.compressor, UnclaimedDeclaration)
     assert lost == unclaimed
     assert gained.with_context(PRIVATE) == gained
     with pytest.raises(MetadataValidationError):
-        ZarrV2ArrayMetadata({**ARRAY, "compressor": {"id": "zlib", "level": 1}}, SMALL).refined_in(
+        ZarrV2ArrayMetadata({**ARRAY, "compressor": {"id": "zlib", "level": 1}}, SMALL).refine(
             PRIVATE
         )
 
@@ -328,7 +328,7 @@ def test_a_group_is_its_document_read_in_its_context(
     with pytest.raises(TypeError):
         cast("dict[str, object]", model.attributes)["b"] = 1
     assert model.with_context(CORE_V2_CONTEXT).attributes == attributes
-    assert model.refined_in(CORE_V2_CONTEXT).attributes == attributes
+    assert model.refine(CORE_V2_CONTEXT).attributes == attributes
     assert model.to_json() == ZarrV2GroupMetadata.from_json(document).to_json()
     assert ZarrV2GroupMetadata.from_key_value(model.to_key_value(), context=SMALL) == model
     assert pickle.loads(pickle.dumps(model)) == model
@@ -336,13 +336,13 @@ def test_a_group_is_its_document_read_in_its_context(
 
 
 def test_a_group_replaces_moves_context_and_refines_as_the_arrays_do() -> None:
-    """`replace` reads the new attributes in the model's own context, and `UNSET` removes them. `with_context` and `refined_in` read the document in another context and never conflict, since a group holds no declaration. Two groups are equal when their attributes are written the same way, and `refines` is that equality. No `.zattrs` counts as empty attributes, so a group with none and a group with an empty one are equal and refine each other."""
+    """`replace` reads the new attributes in the model's own context, and `UNSET` removes them. `with_context` and `refine` read the document in another context and never conflict, since a group holds no declaration. Two groups are equal when their attributes are written the same way, and `refines` is that equality. No `.zattrs` counts as empty attributes, so a group with none and a group with an empty one are equal and refine each other."""
     model = ZarrV2GroupMetadata(GROUP)
     assert model.replace(attributes={"h": 2}).attributes == {"h": 2}
     removed = model.replace(attributes=UNSET)
     assert removed.attributes == {}
     assert ".zattrs" not in removed.to_key_value()
-    assert model.refined_in(SMALL).context is SMALL
+    assert model.refine(SMALL).context is SMALL
     assert model.with_context(PRIVATE) == model
     assert model == ZarrV2GroupMetadata({"zarr_format": 2, "attributes": {"g": (1,)}})
     assert model != ZarrV2GroupMetadata({"zarr_format": 2})
@@ -429,7 +429,7 @@ def test_consolidated_metadata_is_written_in_the_order_it_was_read(
 
 
 def test_consolidated_metadata_is_equal_by_its_nodes_and_moves_context_with_them() -> None:
-    """Two consolidated documents are equal when each node means the same and the other entries are written the same way. A node with no `.zattrs` means the same as one with an empty `.zattrs`, as a node read on its own does, so the documents are equal, with equal hashes, and refine each other. `with_context` and `refined_in` read every node in the new context, and a conflict is located at the node's entry. `refines` is true when each node refines its counterpart."""
+    """Two consolidated documents are equal when each node means the same and the other entries are written the same way. A node with no `.zattrs` means the same as one with an empty `.zattrs`, as a node read on its own does, so the documents are equal, with equal hashes, and refine each other. `with_context` and `refine` read every node in the new context, and a conflict is located at the node's entry. `refines` is true when each node refines its counterpart."""
     spelled = _consolidated(**{"a/.zarray": {**ZARRAY, "fill_value": 0.0}})
     assert ZarrV2ConsolidatedMetadata(CONSOLIDATED) == ZarrV2ConsolidatedMetadata(spelled)
     other = _consolidated(**{"orphan/.zattrs": {"o": 2}})
@@ -442,13 +442,13 @@ def test_consolidated_metadata_is_equal_by_its_nodes_and_moves_context_with_them
     small = ZarrV2ConsolidatedMetadata(CONSOLIDATED, SMALL)
     assert isinstance(small.metadata["a"], ZarrV2ArrayMetadata)
     assert isinstance(small.metadata["a"].compressor, UnclaimedDeclaration)
-    gained = small.refined_in(PRIVATE)
+    gained = small.refine(PRIVATE)
     assert isinstance(gained.metadata["a"], ZarrV2ArrayMetadata)
     assert isinstance(gained.metadata["a"].compressor, AcceptedDeclaration)
     assert gained.refines(small)
     assert not small.refines(gained)
     with pytest.raises(ContextConflictError) as conflict:
-        gained.refined_in(CORE_V2_CONTEXT)
+        gained.refine(CORE_V2_CONTEXT)
     assert [c.loc for c in conflict.value.conflicts] == [("metadata", "a/.zarray", "compressor")]
     assert gained.with_context(SMALL) == small
 
@@ -528,7 +528,7 @@ def test_error_a_conflict_is_located_at_the_key_the_document_writes() -> None:
         {"zarr_consolidated_format": 1, "metadata": {"a/.zarray": ZARRAY}}, PRIVATE
     )
     with pytest.raises(ContextConflictError) as conflict:
-        gained.refined_in(CORE_V2_CONTEXT)
+        gained.refine(CORE_V2_CONTEXT)
     assert [c.loc for c in conflict.value.conflicts] == [("metadata", "a/.zarray", "compressor")]
 
 

@@ -31,10 +31,10 @@ from zarr_metadata.definition import (
     Nested,
     RefusedDeclaration,
     UnclaimedDeclaration,
-    canonical_of,
-    configuration_of,
+    canonicalize_declaration,
+    get_configuration,
+    iter_declarations_with_problems,
     resolve,
-    with_problems,
 )
 from zarr_metadata.definition._definition import declarations_of
 from zarr_metadata.model import (
@@ -48,10 +48,10 @@ from zarr_metadata.model import (
     ZarrV3ArrayMetadataUpdate,
     ZarrV3ConsolidatedMetadata,
     ZarrV3GroupMetadata,
-    default_array_metadata_v2,
-    default_array_metadata_v3,
-    default_group_metadata_v2,
-    default_group_metadata_v3,
+    create_default_array_metadata_json_v2,
+    create_default_array_metadata_json_v3,
+    create_default_group_metadata_json_v2,
+    create_default_group_metadata_json_v3,
     is_node_name_v3,
     is_node_path_v3,
     safe_parse_array_metadata_v2,
@@ -375,10 +375,10 @@ def _grid(*chunk_shape: int) -> dict[str, Any]:
 
 
 _BUILD_AND_READ: dict[object, tuple[Callable[..., Any], Callable[..., Any]]] = {
-    ZarrV3ArrayMetadata: (default_array_metadata_v3, safe_parse_array_metadata_v3),
-    ZarrV3GroupMetadata: (default_group_metadata_v3, safe_parse_group_metadata_v3),
-    ZarrV2ArrayMetadata: (default_array_metadata_v2, safe_parse_array_metadata_v2),
-    ZarrV2GroupMetadata: (default_group_metadata_v2, safe_parse_group_metadata_v2),
+    ZarrV3ArrayMetadata: (create_default_array_metadata_json_v3, safe_parse_array_metadata_v3),
+    ZarrV3GroupMetadata: (create_default_group_metadata_json_v3, safe_parse_group_metadata_v3),
+    ZarrV2ArrayMetadata: (create_default_array_metadata_json_v2, safe_parse_array_metadata_v2),
+    ZarrV2GroupMetadata: (create_default_group_metadata_json_v2, safe_parse_group_metadata_v2),
 }
 
 
@@ -580,7 +580,7 @@ _UINT8_WITHOUT_DEFAULT_CONTEXT = ZarrV3Context(
         ),
     ],
 )
-def test_default_array_metadata_derives_the_members_not_given(
+def test_create_default_array_metadata_json_derives_the_members_not_given(
     model: Any,  # noqa: ANN401
     context: Any,  # noqa: ANN401
     overrides: dict[str, Any],
@@ -620,7 +620,9 @@ def test_giving_the_default_data_type_changes_nothing(
 
 
 def test_the_default_data_type_has_its_fill_value_however_it_is_spelled() -> None:
-    document = default_array_metadata_v3(context=ZarrV3Context(), data_type={"name": "uint8"})
+    document = create_default_array_metadata_json_v3(
+        context=ZarrV3Context(), data_type={"name": "uint8"}
+    )
     assert (document["data_type"], document["fill_value"]) == ({"name": "uint8"}, 0)
 
 
@@ -1093,7 +1095,7 @@ def _shard_of(*codecs: object) -> dict[str, object]:
 def test_two_models_are_one_array_when_each_codec_means_the_same_for_its_chunk(
     data_type: str, left: object, right: object, same: bool
 ) -> None:
-    """A codec is compared for the chunk it receives, as `codec_for_chunk` writes it: the `endian` of a `bytes` codec tells two arrays apart only where a value takes several bytes. `refines` agrees with `==`, and `to_json` writes each codec as given."""
+    """A codec is compared for the chunk it receives, as `canonicalize_codec_for_chunk` writes it: the `endian` of a `bytes` codec tells two arrays apart only where a value takes several bytes. `refines` agrees with `==`, and `to_json` writes each codec as given."""
     document = ZarrV3ArrayMetadata.create_default(shape=(2,), data_type=data_type).to_json()
     models = [
         ZarrV3ArrayMetadata.from_json({**document, "codecs": codecs}) for codecs in (left, right)
@@ -1169,7 +1171,7 @@ def test_a_model_pickles_and_copies_with_its_definitions() -> None:
     )
     for again in (pickle.loads(pickle.dumps(model)), copy.copy(model), copy.deepcopy(model)):
         assert again == model
-        assert configuration_of(again.codecs[1], GZIP_CODEC) == {"level": 1}
+        assert get_configuration(again.codecs[1], GZIP_CODEC) == {"level": 1}
 
 
 def test_replace_replaces_a_member_rather_than_merging_into_it() -> None:
@@ -2471,9 +2473,9 @@ def test_a_shard_nested_as_deep_as_a_reader_walks_is_read_and_written() -> None:
     assert pickle.loads(pickle.dumps(model)) == model
     assert copy.deepcopy(model) == model
     (shard,) = model.codecs
-    assert json_text(canonical_of(shard, ())) == json_text(cast("JSONValue", codecs[0]))
+    assert json_text(canonicalize_declaration(shard, ())) == json_text(cast("JSONValue", codecs[0]))
     # Each level has a shard and its index codec, plus the innermost codec.
-    assert len(list(with_problems(declarations_of(shard), ()))) == 2 * deepest + 1
+    assert len(list(iter_declarations_with_problems(declarations_of(shard), ()))) == 2 * deepest + 1
     problems = safe_parse_array_metadata_v3({**document, "codecs": nested(deepest + 1)}).problems
     assert {(problem.kind, len(problem.loc), problem.message) for problem in problems} == {
         ("invalid_value", JSON_DEPTH, f"nested deeper than the {JSON_DEPTH} levels a reader walks")

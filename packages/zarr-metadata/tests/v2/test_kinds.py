@@ -194,10 +194,10 @@ class _Wraps(TypedDict, closed=True):
     inner: ZarrV2CodecDeclaration
 
 
-def test_read_configuration_keeps_a_nested_v2_codec_id_and_parameters() -> None:
+def test_check_configuration_keeps_a_nested_v2_codec_id_and_parameters() -> None:
     definition = ZarrV2CodecDefinition(name="acme_wrap", configuration=_Wraps)
     written = {"inner": {"id": "zlib", "level": 1}}
-    assert definition.read_configuration(written) == (written, ())
+    assert definition.check_configuration(written) == (written, ())
 
 
 _WRAP_CONTEXT = CORE_V2_CONTEXT.union(
@@ -219,7 +219,9 @@ def test_a_v2_codec_declaration_is_read_as_a_codec_wherever_its_alias_annotates_
     assert {"ZarrV2CodecDeclaration", "ZarrV2DataTypeDeclaration"} <= set(v2_definition.__all__)
     reading = safe_parse_array_metadata_v2(_WRAPPED, context=_WRAP_CONTEXT)
     assert reading.metadata is not None
-    assert [(loc, type(found), found.name) for loc, found in reading.metadata.declarations()] == [
+    assert [
+        (loc, type(found), found.name) for loc, found in reading.metadata.iter_declarations()
+    ] == [
         (("dtype",), AcceptedDeclaration, "|u1"),
         (("compressor",), AcceptedDeclaration, "acme_wrap"),
         (("compressor", "inner"), AcceptedDeclaration, "zlib"),

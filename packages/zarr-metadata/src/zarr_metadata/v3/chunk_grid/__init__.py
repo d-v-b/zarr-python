@@ -17,8 +17,8 @@ they are:
 - `<X>ChunkGridMetadata` is the type of every JSON form the spec permits. For both
   grids that is the object form only.
 
-`rectilinear` also exports `RectilinearDimSpec`, `canonical_dim_spec` and
-`canonical_chunk_shapes`.
+`rectilinear` also exports `RectilinearDimSpec`, `canonicalize_dim_spec` and
+`canonicalize_chunk_shapes`.
 
 See https://zarr-specs.readthedocs.io/en/latest/v3/core/index.html#chunk-grids
 """
@@ -31,8 +31,8 @@ from zarr_metadata.v3.chunk_grid.rectilinear import (
     RectilinearChunkGridName,
     RectilinearChunkGridObject,
     RectilinearDimSpec,
-    canonical_chunk_shapes,
-    canonical_dim_spec,
+    canonicalize_chunk_shapes,
+    canonicalize_dim_spec,
 )
 from zarr_metadata.v3.chunk_grid.regular import (
     REGULAR_CHUNK_GRID,
@@ -57,6 +57,6 @@ __all__ = [
     "RegularChunkGridMetadata",
     "RegularChunkGridName",
     "RegularChunkGridObject",
-    "canonical_chunk_shapes",
-    "canonical_dim_spec",
+    "canonicalize_chunk_shapes",
+    "canonicalize_dim_spec",
 ]

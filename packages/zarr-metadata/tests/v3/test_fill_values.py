@@ -1,7 +1,7 @@
 """Fill values, checked against their data type.
 
 Each data type's definition declares the JSON shape of its fill value and
-the rules for a value of that shape. `fill_value_problems` checks a fill
+the rules for a value of that shape. `validate_fill_value` checks a fill
 value against a data type declaration that a context read. The v3 array
 validators check a document's `fill_value` against its `data_type`.
 """
@@ -28,11 +28,11 @@ from zarr_metadata.definition import (
     ConstantFillValue,
     EmptyConfiguration,
     Nested,
-    canonical_fill_value,
-    default_fill_value,
-    fill_value_problems,
-    named_fill_value,
+    canonicalize_fill_value,
+    get_default_fill_value,
     resolve,
+    spell_non_finite_fill_value,
+    validate_fill_value,
 )
 from zarr_metadata.model import (
     UNSET,
@@ -92,7 +92,7 @@ ACME_POINT = DataTypeDefinition(
 def _problems(data_type: JSONValue, value: object) -> list[tuple[tuple[str | int, ...], str]]:
     resolved, found = resolve(data_type, DataTypeDefinition, CORE_AND_EXTENSIONS_CONTEXT)
     assert found == ()
-    return [(problem.loc, problem.kind) for problem in fill_value_problems(resolved, value)]
+    return [(problem.loc, problem.kind) for problem in validate_fill_value(resolved, value)]
 
 
 @pytest.mark.parametrize(
@@ -144,7 +144,7 @@ def _problems(data_type: JSONValue, value: object) -> list[tuple[tuple[str | int
 )
 def test_every_data_type_takes_its_fill_values(data_type: JSONValue, fill_value: object) -> None:
     resolved, _ = resolve(data_type, DataTypeDefinition, CORE_AND_EXTENSIONS_CONTEXT)
-    assert fill_value_problems(resolved, fill_value) == ()
+    assert validate_fill_value(resolved, fill_value) == ()
 
 
 @pytest.mark.parametrize(
@@ -190,7 +190,7 @@ def test_error_a_non_finite_float_fill_value_written_as_a_number(
 def test_a_fill_value_of_a_data_type_nothing_reads_may_be_any_number() -> None:
     # Nothing interprets it, so a non-finite number is as good as any JSON.
     resolved, _ = resolve("acme.unread", DataTypeDefinition, CORE_AND_EXTENSIONS_CONTEXT)
-    assert fill_value_problems(resolved, [math.nan, math.inf]) == ()
+    assert validate_fill_value(resolved, [math.nan, math.inf]) == ()
 
 
 @pytest.mark.parametrize(
@@ -260,7 +260,7 @@ def test_a_fill_value_s_range_is_its_type_s(
     # `Int8FillValue` is `Annotated[int, Interval(ge=-128, le=127)]`. The
     # problem holds the range and the value that was found.
     resolved, _ = resolve(data_type, DataTypeDefinition, CORE_AND_EXTENSIONS_CONTEXT)
-    problems = fill_value_problems(resolved, fill_value)
+    problems = validate_fill_value(resolved, fill_value)
     assert [(p.loc, p.input, dict(p.ctx)) for p in problems] == [
         (loc, value_at(fill_value, loc), ctx)
     ]
@@ -314,7 +314,7 @@ def test_error_a_key_the_fill_value_shape_does_not_declare_hides_no_rule() -> No
     # The extra key is reported and hidden from the rules, which still check the other keys.
     context = CORE_AND_EXTENSIONS_CONTEXT.union(ZarrV3Context(data_types=[ACME_POINT]))
     resolved, _ = resolve("acme.point", DataTypeDefinition, context)
-    found = fill_value_problems(resolved, {"x": 99, "extra": 1})
+    found = validate_fill_value(resolved, {"x": 99, "extra": 1})
     assert [(problem.loc, problem.kind) for problem in found] == [
         (("extra",), "unknown_key"),
         (("x",), "invalid_value"),
@@ -345,7 +345,7 @@ def test_a_struct_read_without_its_field_types_leaves_its_fields_unjudged() -> N
     struct = AcceptedDeclaration(
         json=STRUCT, name="struct", definition=STRUCT_DATA_TYPE, configuration=configuration
     )
-    assert fill_value_problems(struct, {"a": 300}) == ()
+    assert validate_fill_value(struct, {"a": 300}) == ()
 
 
 # --- canonical spellings ---------------------------------------------------
@@ -430,18 +430,18 @@ def test_a_fill_value_s_canonical_spelling_is_its_value_s(
 ) -> None:
     read = _read(data_type)
     for spelling in spellings:
-        spelled = canonical_fill_value(read, spelling)
+        spelled = canonicalize_fill_value(read, spelling)
         assert _alike(spelled, canonical), (spelling, spelled)
     # The canonical spelling is a valid fill value and is its own canonical spelling.
-    assert fill_value_problems(read, canonical) == ()
-    assert _alike(canonical_fill_value(read, canonical), canonical)
+    assert validate_fill_value(read, canonical) == ()
+    assert _alike(canonicalize_fill_value(read, canonical), canonical)
 
 
 def test_a_data_type_nothing_in_the_context_claims_spells_a_fill_value_as_written() -> None:
     unclaimed, _ = resolve("acme.decimal", DataTypeDefinition, CORE_AND_EXTENSIONS_CONTEXT)
     values: list[JSONValue] = [-0.0, True, 1, [1.0], None]
     for value in values:
-        assert _alike(canonical_fill_value(unclaimed, value), value)
+        assert _alike(canonicalize_fill_value(unclaimed, value), value)
 
 
 WIDTHS: tuple[FloatWidth, ...] = get_args(FloatWidth)
@@ -462,21 +462,21 @@ def test_a_float_s_canonical_spelling_spells_its_bits(data: st.DataObject) -> No
     mantissa = data.draw(st.integers(0, 2**fraction - 1))
     bits = (sign << (width - 1)) | (exponent << fraction) | mantissa
     read = _read(f"float{width}")
-    spelled = canonical_fill_value(read, f"0x{bits:0{width // 4}x}")
+    spelled = canonicalize_fill_value(read, f"0x{bits:0{width // 4}x}")
     assert spelled is not UNSET
-    assert fill_value_problems(read, spelled) == ()
+    assert validate_fill_value(read, spelled) == ()
     assert float_bits(cast("float | str", spelled), width) == bits
-    assert _alike(canonical_fill_value(read, spelled), spelled)
+    assert _alike(canonicalize_fill_value(read, spelled), spelled)
 
 
 def test_error_a_fill_value_with_a_problem_has_no_canonical_spelling() -> None:
     # The result is `UNSET`, because `None` is the JSON null, which is a valid
     # fill value for a data type the context did not read.
-    assert canonical_fill_value(_read("float32"), "0x7fc0") is UNSET
-    assert canonical_fill_value(_read("int8"), 1.0) is UNSET
-    assert canonical_fill_value(_read("int8"), math.nan) is UNSET
+    assert canonicalize_fill_value(_read("float32"), "0x7fc0") is UNSET
+    assert canonicalize_fill_value(_read("int8"), 1.0) is UNSET
+    assert canonicalize_fill_value(_read("int8"), math.nan) is UNSET
     unclaimed, _ = resolve("acme.decimal", DataTypeDefinition, CORE_AND_EXTENSIONS_CONTEXT)
-    assert canonical_fill_value(unclaimed, None) is None
+    assert canonicalize_fill_value(unclaimed, None) is None
 
 
 def test_error_a_canonical_spelling_that_raises_says_which_data_type_raised_it() -> None:
@@ -488,7 +488,7 @@ def test_error_a_canonical_spelling_that_raises_says_which_data_type_raised_it()
     )
     resolved, _ = resolve("acme.point", DataTypeDefinition, context)
     with pytest.raises(ValueError, match="no") as raised:
-        canonical_fill_value(resolved, {"x": 1})
+        canonicalize_fill_value(resolved, {"x": 1})
     assert raised.value.__notes__ == ["raised by the fill_value_canonical of 'acme.point'"]
 
 
@@ -501,7 +501,7 @@ def test_error_a_canonical_spelling_that_is_not_json_is_refused() -> None:
     )
     resolved, _ = resolve("acme.point", DataTypeDefinition, context)
     with pytest.raises(TypeError, match="'acme.point': its fill_value_canonical gives JSON"):
-        canonical_fill_value(resolved, {"x": 1})
+        canonicalize_fill_value(resolved, {"x": 1})
 
 
 @pytest.mark.parametrize(
@@ -531,13 +531,13 @@ def test_a_fill_value_s_named_spelling_writes_each_number_its_type_names(
     data_type: JSONValue, value: object, named: object
 ) -> None:
     resolved, _ = resolve(data_type, DataTypeDefinition, CORE_AND_EXTENSIONS_CONTEXT)
-    written = named_fill_value(resolved, value)
+    written = spell_non_finite_fill_value(resolved, value)
     if named is UNSET:
         assert written is UNSET
         return
     assert _alike(written, named), written
     # The named spelling is a valid fill value of the type.
-    assert fill_value_problems(resolved, written) == ()
+    assert validate_fill_value(resolved, written) == ()
 
 
 def _names_raising(configuration: EmptyConfiguration, nested: Nested, value: object) -> JSONValue:
@@ -554,7 +554,7 @@ def test_error_a_named_spelling_that_raises_says_which_data_type_raised_it() -> 
     )
     resolved, _ = resolve("acme.point", DataTypeDefinition, context)
     with pytest.raises(ValueError, match="no") as raised:
-        named_fill_value(resolved, {"x": 1})
+        spell_non_finite_fill_value(resolved, {"x": 1})
     assert raised.value.__notes__ == ["raised by the fill_value_named of 'acme.point'"]
 
 
@@ -566,7 +566,7 @@ def test_error_a_named_spelling_that_is_not_json_is_refused() -> None:
     )
     resolved, _ = resolve("acme.point", DataTypeDefinition, context)
     with pytest.raises(TypeError, match="'acme.point': its fill_value_named gives JSON or UNSET"):
-        named_fill_value(resolved, {"x": 1})
+        spell_non_finite_fill_value(resolved, {"x": 1})
 
 
 @pytest.mark.parametrize(
@@ -584,10 +584,10 @@ def test_error_a_named_spelling_that_is_not_json_is_refused() -> None:
 )
 def test_an_integer_type_takes_exactly_its_range(name: str, low: int, high: int) -> None:
     read = _read(name)
-    assert fill_value_problems(read, low) == ()
-    assert fill_value_problems(read, high) == ()
+    assert validate_fill_value(read, low) == ()
+    assert validate_fill_value(read, high) == ()
     for outside in (low - 1, high + 1):
-        (problem,) = fill_value_problems(read, outside)
+        (problem,) = validate_fill_value(read, outside)
         assert (problem.loc, problem.kind, dict(problem.ctx)) == (
             (),
             "invalid_value",
@@ -625,7 +625,7 @@ def test_error_a_default_fill_value_that_is_not_json_is_a_type_error() -> None:
     )
     data_type, _ = resolve("acme.odd", DataTypeDefinition, ZarrV3Context(data_types=[definition]))
     with pytest.raises(TypeError, match="'acme.odd': its fill_value_default gives JSON or UNSET"):
-        default_fill_value(data_type)
+        get_default_fill_value(data_type)
 
 
 def test_error_a_constant_fill_value_that_is_not_json_is_a_type_error() -> None:

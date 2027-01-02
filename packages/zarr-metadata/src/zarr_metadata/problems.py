@@ -11,7 +11,7 @@ model readers each return a tuple of `ValidationProblem`. A problem has:
 A constructor that cannot return problems raises `MetadataValidationError` with every
 problem in `.problems`. A model's `from_json` is one such constructor.
 
-`shown` formats a value for a problem's message as JSON (`null`, `[1, 2]`, `"C"`). The
+`format_value` formats a value for a problem's message as JSON (`null`, `[1, 2]`, `"C"`). The
 package's own messages use it. An extension's rules can use it to write messages in the
 same form.
 """
@@ -21,7 +21,7 @@ from zarr_metadata._json import (
     ProblemKind,
     Problems,
     ValidationProblem,
-    shown,
+    format_value,
 )
 
 __all__ = [
@@ -29,5 +29,5 @@ __all__ = [
     "ProblemKind",
     "Problems",
     "ValidationProblem",
-    "shown",
+    "format_value",
 ]

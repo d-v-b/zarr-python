@@ -187,7 +187,7 @@ HexFloat16 = NewType("HexFloat16", str)
 """A hex string that holds the bits of a `float16`.
 
 It is `0x` followed by 4 hex digits of either case, most significant first. The
-type is a `NewType` of `str`. `hex_float16` checks a string and returns it as this
+type is a `NewType` of `str`. `parse_hex_float16` checks a string and returns it as this
 type.
 """
 
@@ -251,7 +251,7 @@ HexFloat32 = NewType("HexFloat32", str)
 """A hex string that holds the bits of a `float32`.
 
 It is `0x` followed by 8 hex digits of either case, most significant first. The
-type is a `NewType` of `str`. `hex_float32` checks a string and returns it as this
+type is a `NewType` of `str`. `parse_hex_float32` checks a string and returns it as this
 type.
 """
 
@@ -315,7 +315,7 @@ HexFloat64 = NewType("HexFloat64", str)
 """A hex string that holds the bits of a `float64`.
 
 It is `0x` followed by 16 hex digits of either case, most significant first. The
-type is a `NewType` of `str`. `hex_float64` checks a string and returns it as this
+type is a `NewType` of `str`. `parse_hex_float64` checks a string and returns it as this
 type.
 """
 
@@ -408,7 +408,7 @@ RawBytesDataTypeName = NewType("RawBytesDataTypeName", str)
 
 `N` is the size in bits, a positive multiple of 8. The spec describes the data type as
 "raw bits, variable size given by *, limited to be a multiple of 8". The type is a
-`NewType` of `str`. `raw_bytes_dtype_name` checks a string and returns it as this
+`NewType` of `str`. `parse_raw_bytes_dtype_name` checks a string and returns it as this
 type.
 
 See https://github.com/zarr-developers/zarr-specs/blob/fc7dd9c9beb5a50b87f9b08b00bf50fc0048482f/docs/v3/data-types/index.rst#L46-L47

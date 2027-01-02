@@ -8,14 +8,14 @@ from typing import Any
 
 import pytest
 
-from zarr_metadata.definition import with_problems
+from zarr_metadata.definition import iter_declarations_with_problems
 from zarr_metadata.model import (
     SafeParseFailure,
     SafeParseSuccess,
     ZarrV2ArrayMetadata,
     ZarrV2ConsolidatedMetadata,
     ZarrV2GroupMetadata,
-    node_metadata_from_key_value_v2,
+    parse_node_metadata_from_key_value_v2,
     safe_parse_consolidated_metadata_v2,
     safe_parse_group_metadata_v2,
     safe_parse_node_metadata_v2,
@@ -53,7 +53,7 @@ def test_safe_parse_group_metadata_v2_reads_a_group() -> None:
     assert reading.metadata == ZarrV2GroupMetadata(document)
     assert reading == SafeParseSuccess(ZarrV2GroupMetadata(document))
     assert reading.metadata is not None
-    assert list(reading.metadata.declarations()) == []
+    assert list(reading.metadata.iter_declarations()) == []
 
 
 def test_error_read_group_metadata_v2_reports_the_problems_of_a_bad_group() -> None:
@@ -76,12 +76,12 @@ def test_error_read_group_metadata_v2_reports_the_problems_of_a_bad_group() -> N
 def test_a_v2_node_is_read_as_the_file_it_has(
     files: dict[str, object], model: type[ZarrV2ArrayMetadata | ZarrV2GroupMetadata]
 ) -> None:
-    """A v2 node is an array when its files include `.zarray` and a group when they include `.zgroup`, with the attributes at `.zattrs`. `safe_parse_node_metadata_v2` reads the decoded files and gives a `SafeParseSuccess` whose model is of that node type and is what the model's `from_key_value` builds from the same files in a store. `node_metadata_from_key_value_v2` returns that model from the store."""
+    """A v2 node is an array when its files include `.zarray` and a group when they include `.zgroup`, with the attributes at `.zattrs`. `safe_parse_node_metadata_v2` reads the decoded files and gives a `SafeParseSuccess` whose model is of that node type and is what the model's `from_key_value` builds from the same files in a store. `parse_node_metadata_from_key_value_v2` returns that model from the store."""
     reading = safe_parse_node_metadata_v2(_files(**files))
     assert isinstance(reading, SafeParseSuccess)
     assert type(reading.metadata) is model
     assert reading.metadata == model.from_key_value(_store(**files))
-    assert node_metadata_from_key_value_v2(_store(**files)) == reading.metadata
+    assert parse_node_metadata_from_key_value_v2(_store(**files)) == reading.metadata
 
 
 def test_a_v2_node_reads_the_same_from_zmetadata_entries_as_from_a_store() -> None:
@@ -91,7 +91,7 @@ def test_a_v2_node_reads_the_same_from_zmetadata_entries_as_from_a_store() -> No
         key.removeprefix("a/"): value for key, value in entries.items() if key.startswith("a/")
     }
     reading = safe_parse_node_metadata_v2(node_files)
-    assert reading.metadata == node_metadata_from_key_value_v2(
+    assert reading.metadata == parse_node_metadata_from_key_value_v2(
         _store(_zarray=ZARRAY, _zattrs={"x": 1})
     )
 
@@ -104,7 +104,7 @@ def test_error_files_with_no_node_file_are_no_node() -> None:
     assert [(p.loc, p.kind) for p in reading.problems] == [((), "missing_key")]
     assert reading.metadata is None
     with pytest.raises(MetadataValidationError):
-        node_metadata_from_key_value_v2(_store(_zattrs={"a": 1}))
+        parse_node_metadata_from_key_value_v2(_store(_zattrs={"a": 1}))
 
 
 def test_error_files_with_both_node_files_are_no_node() -> None:
@@ -208,22 +208,24 @@ def test_error_a_node_file_that_holds_attributes_next_to_a_bad_zattrs_reports_bo
 
 
 def test_error_a_store_file_that_is_not_json_raises_when_building_a_node() -> None:
-    """Decoding is the store's step: a store file whose bytes are not JSON makes `node_metadata_from_key_value_v2` raise with an `invalid_json` problem at the file."""
+    """Decoding is the store's step: a store file whose bytes are not JSON makes `parse_node_metadata_from_key_value_v2` raise with an `invalid_json` problem at the file."""
     with pytest.raises(MetadataValidationError) as raised:
-        node_metadata_from_key_value_v2({".zarray": b"{not json"})
+        parse_node_metadata_from_key_value_v2({".zarray": b"{not json"})
     assert [(p.loc, p.kind) for p in raised.value.problems] == [((".zarray",), "invalid_json")]
 
 
 def test_a_v2_node_failure_locates_its_declarations_in_the_files_it_read() -> None:
-    """A `SafeParseFailure` of a node is of its files, so each declaration is under `.zarray`, as each problem is, and `with_problems` pairs a declaration with the problems in it. The model reads the merged document, so its `declarations()` locate the same declaration at `dtype`. A pickled result equals the result. The internal record of a valid node locates its declarations under `.zarray` too."""
+    """A `SafeParseFailure` of a node is of its files, so each declaration is under `.zarray`, as each problem is, and `iter_declarations_with_problems` pairs a declaration with the problems in it. The model reads the merged document, so its `iter_declarations()` locate the same declaration at `dtype`. A pickled result equals the result. The internal record of a valid node locates its declarations under `.zarray` too."""
     struct = {**ZARRAY, "dtype": [["a", "<i4"]], "fill_value": None}
     valid = safe_parse_node_metadata_v2(_files(_zarray=struct))
     assert isinstance(valid, SafeParseSuccess)
-    assert [loc for loc, _ in valid.metadata.declarations()] == [
+    assert [loc for loc, _ in valid.metadata.iter_declarations()] == [
         ("dtype",),
         ("dtype", 0, 1),
     ]
-    assert [loc for loc, _ in resolve_node_document_v2(_files(_zarray=struct)).declarations()] == [
+    assert [
+        loc for loc, _ in resolve_node_document_v2(_files(_zarray=struct)).iter_declarations()
+    ] == [
         (".zarray", "dtype"),
         (".zarray", "dtype", 0, 1),
     ]
@@ -237,7 +239,9 @@ def test_a_v2_node_failure_locates_its_declarations_in_the_files_it_read() -> No
     assert pickle.loads(pickle.dumps(refused)) == refused
     paired = {
         loc: [p.loc for p in problems]
-        for loc, _, problems in with_problems(refused.declarations, refused.problems)
+        for loc, _, problems in iter_declarations_with_problems(
+            refused.declarations, refused.problems
+        )
     }
     assert paired[(".zarray", "dtype", 0, 1)] == [(".zarray", "dtype", 0, 1)]
 
@@ -264,12 +268,12 @@ CONSOLIDATED: dict[str, Any] = {
 
 
 def test_safe_parse_consolidated_metadata_v2_reads_a_zmetadata() -> None:
-    """`safe_parse_consolidated_metadata_v2` returns a `SafeParseSuccess` whose model equals the one the constructor builds. The model's `declarations()` gives each node's declarations located in the `.zmetadata`."""
+    """`safe_parse_consolidated_metadata_v2` returns a `SafeParseSuccess` whose model equals the one the constructor builds. The model's `iter_declarations()` gives each node's declarations located in the `.zmetadata`."""
     reading = safe_parse_consolidated_metadata_v2(CONSOLIDATED)
     assert reading.problems == ()
     assert reading.metadata == ZarrV2ConsolidatedMetadata(CONSOLIDATED)
     assert reading.metadata is not None
-    assert [loc for loc, _ in reading.metadata.declarations()] == [
+    assert [loc for loc, _ in reading.metadata.iter_declarations()] == [
         ("metadata", "a/.zarray", "dtype")
     ]
 
@@ -293,12 +297,12 @@ def test_safe_parse_consolidated_metadata_v2_reads_a_zmetadata() -> None:
 def test_consolidated_declarations_are_located_at_the_keys_the_document_writes(
     entries: dict[str, Any], key: str
 ) -> None:
-    """`declarations()` locates each node's declarations under the key that the `.zmetadata` writes for the node's `.zarray`, so each location leads into the document."""
+    """`iter_declarations()` locates each node's declarations under the key that the `.zmetadata` writes for the node's `.zarray`, so each location leads into the document."""
     reading = safe_parse_consolidated_metadata_v2(
         {"zarr_consolidated_format": 1, "metadata": entries}
     )
     assert reading.metadata is not None
-    assert [loc for loc, _ in reading.metadata.declarations()] == [("metadata", key, "dtype")]
+    assert [loc for loc, _ in reading.metadata.iter_declarations()] == [("metadata", key, "dtype")]
 
 
 def test_error_read_consolidated_metadata_v2_reports_problems_instead_of_raising() -> None:
