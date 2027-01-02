@@ -461,7 +461,7 @@ def read_extra_fields_v3(
     for key, value in fields.items():
         member = {key: value}
         definition = context.claimant(kind, key)
-        refined, found = envelope.refined(member, (*at, key), claimed=definition is not None)
+        refined, found = envelope.refine_json(member, (*at, key), claimed=definition is not None)
         if isinstance(refined, dict):
             values[key] = refined[key]
             if definition is None:

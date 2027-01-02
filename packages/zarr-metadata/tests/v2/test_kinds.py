@@ -90,7 +90,7 @@ def test_a_v2_dtype_name_is_filed_under_its_family(
     name: str, filed: str | None, carried: dict[str, Any] | None
 ) -> None:
     """A typestr is filed under its family and carries its byte order, size and unit. `struct` is filed under itself. A typestr whose type code the spec does not list is filed under itself, so a context leaves it unclaimed. A family name is not filed under anything, because no document writes it."""
-    assert envelope_of(ZarrV2DataTypeDefinition).filed_under(name) == (filed, carried)
+    assert envelope_of(ZarrV2DataTypeDefinition).decode_name(name) == (filed, carried)
 
 
 @pytest.mark.parametrize(
@@ -113,7 +113,7 @@ def test_a_v2_dtype_is_a_string_or_records(
     value: object, name: str | None, configuration: object
 ) -> None:
     """A dtype declaration is either a string, which is its name, or an array of field records, which is a `struct` whose configuration is the records. Any other value has no name, and so has the string `struct`: it is not a typestr, and only records read as a struct."""
-    assert envelope_of(ZarrV2DataTypeDefinition).named_configuration(value) == (
+    assert envelope_of(ZarrV2DataTypeDefinition).split_declaration(value) == (
         name,
         configuration,
         (),
@@ -135,7 +135,7 @@ def test_a_v2_dtype_envelope_is_a_typestr_or_records(
     value: object, problems: list[tuple[Loc, str]]
 ) -> None:
     """The envelope of a dtype declaration is valid when it is a typestr or an array of records. A string that is neither, `struct` included, is reported as an invalid value, and the message names the typestr form. Any other value is reported as an invalid type."""
-    found = envelope_of(ZarrV2DataTypeDefinition).problems(value)
+    found = envelope_of(ZarrV2DataTypeDefinition).validate_structure(value)
     assert [(p.loc, p.kind) for p in found] == problems
     if value == "float32":
         assert "typestr" in found[0].message
@@ -146,19 +146,23 @@ def test_a_v2_dtype_writes_back_as_a_string_or_records() -> None:
 
     Document paths for field records omit the internal `fields` key.
     """
-    assert envelope_of(ZarrV2DataTypeDefinition).declaration_json("<f4", {}) == "<f4"
+    assert envelope_of(ZarrV2DataTypeDefinition).encode_declaration("<f4", {}) == "<f4"
     records = (("x", "<f4"),)
     assert (
-        envelope_of(ZarrV2DataTypeDefinition).declaration_json("struct", {"fields": records})
+        envelope_of(ZarrV2DataTypeDefinition).encode_declaration("struct", {"fields": records})
         == records
     )
-    assert envelope_of(ZarrV2DataTypeDefinition).in_configuration(("dtype",), ()) == ("dtype",)
-    assert envelope_of(ZarrV2DataTypeDefinition).in_configuration(("dtype",), ("fields", 0, 1)) == (
+    assert envelope_of(ZarrV2DataTypeDefinition).map_configuration_path(("dtype",), ()) == (
+        "dtype",
+    )
+    assert envelope_of(ZarrV2DataTypeDefinition).map_configuration_path(
+        ("dtype",), ("fields", 0, 1)
+    ) == (
         "dtype",
         0,
         1,
     )
-    assert envelope_of(ZarrV2DataTypeDefinition).name_loc(("dtype",)) == ("dtype",)
+    assert envelope_of(ZarrV2DataTypeDefinition).locate_name(("dtype",)) == ("dtype",)
 
 
 @pytest.mark.parametrize(
@@ -180,26 +184,30 @@ def test_a_v2_codec_is_an_object_with_a_string_id(
     problems: list[tuple[Loc, str]],
 ) -> None:
     """A codec declaration is an object. Its `id` is its name and its other members are its parameters. A value that is not an object, or has no string `id`, has no name, and the envelope problems say why."""
-    assert envelope_of(ZarrV2CodecDefinition).named_configuration(value) == (
+    assert envelope_of(ZarrV2CodecDefinition).split_declaration(value) == (
         name,
         configuration,
         (),
     )
-    assert [(p.loc, p.kind) for p in envelope_of(ZarrV2CodecDefinition).problems(value)] == problems
+    assert [
+        (p.loc, p.kind) for p in envelope_of(ZarrV2CodecDefinition).validate_structure(value)
+    ] == problems
 
 
 def test_a_v2_codec_writes_back_with_its_id_beside_its_parameters() -> None:
     """A v2 codec stores its name under `id` and its parameters in the same object."""
-    assert envelope_of(ZarrV2CodecDefinition).declaration_json("zlib", {"level": 1}) == {
+    assert envelope_of(ZarrV2CodecDefinition).encode_declaration("zlib", {"level": 1}) == {
         "id": "zlib",
         "level": 1,
     }
-    assert envelope_of(ZarrV2CodecDefinition).in_configuration(("compressor",), ("level",)) == (
+    assert envelope_of(ZarrV2CodecDefinition).map_configuration_path(
+        ("compressor",), ("level",)
+    ) == (
         "compressor",
         "level",
     )
-    assert envelope_of(ZarrV2CodecDefinition).name_loc(("compressor",)) == ("compressor", "id")
-    assert envelope_of(ZarrV2CodecDefinition).filed_under("zlib") == ("zlib", None)
+    assert envelope_of(ZarrV2CodecDefinition).locate_name(("compressor",)) == ("compressor", "id")
+    assert envelope_of(ZarrV2CodecDefinition).decode_name("zlib") == ("zlib", None)
 
 
 def test_error_a_v2_definition_is_named_as_its_format_names_one() -> None:

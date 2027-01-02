@@ -332,7 +332,7 @@ class ZarrV3DataTypeEnvelope(ZarrV3Envelope):
     Raw bits names encode the bit width. For example, `r16` represents 16 bits.
     """
 
-    def filed_under(self, name: str) -> tuple[str | None, dict[str, JSONValue] | None]:
+    def decode_name(self, name: str) -> tuple[str | None, dict[str, JSONValue] | None]:
         if name == RAW_BYTES_NAME:
             return None, None
         written = RAW_BYTES_NAME_PATTERN.fullmatch(name)
@@ -340,7 +340,7 @@ class ZarrV3DataTypeEnvelope(ZarrV3Envelope):
             return RAW_BYTES_NAME, {"bits": int(written.group(1))}
         return name, None
 
-    def declaration_json(self, name: str, configuration: Mapping[str, JSONValue]) -> JSONValue:
+    def encode_declaration(self, name: str, configuration: Mapping[str, JSONValue]) -> JSONValue:
         # A data type with nothing to configure is written as its bare name,
         # which is how core data types have been written since Zarr v3.0.
         if len(configuration) != 0:
@@ -754,7 +754,7 @@ class ExtraFieldEnvelope(Envelope):
     spec_members: frozenset[str]
     """Member names reserved by the document type."""
 
-    def name_problem(self, name: str, at: Loc) -> ValidationProblem | None:
+    def validate_name(self, name: str, at: Loc) -> ValidationProblem | None:
         # No registry names extra fields, so any key the spec does not
         # define may name one.
         if name in self.spec_members:
@@ -763,12 +763,11 @@ class ExtraFieldEnvelope(Envelope):
             )
         return None
 
-    def named_configuration(
+    def split_declaration(
         self, value: object
     ) -> tuple[str | None, Mapping[str, object] | None, Problems]:
-        # A member whose value is not an object has no configuration. Only
-        # a definition that claims the member reads it, and `refined`
-        # keeps it from being read then.
+        # Only objects provide configuration. If a definition matches the field,
+        # `self.refine_json` rejects any other value.
         if not is_object(value) or len(value) != 1:
             return None, None, ()
         ((name, configuration),) = value.items()
@@ -780,29 +779,29 @@ class ExtraFieldEnvelope(Envelope):
         # that is not a string, as for any declaration.
         return name, cast("Mapping[str, object]", configuration), ()
 
-    def problems(self, value: object, loc: Loc = ()) -> Problems:
-        name = self.named_configuration(value)[0]
+    def validate_structure(self, value: object, loc: Loc = ()) -> Problems:
+        name = self.split_declaration(value)[0]
         if name is None:
             return (
                 ValidationProblem(
                     (), "expected a member, as an object with one string key", "invalid_type"
                 ),
             )
-        bad = self.name_problem(name, ())
+        bad = self.validate_name(name, ())
         return () if bad is None else (bad,)
 
-    def must_understand(self, json: JSONValue | UNSET) -> bool:
+    def reader_must_understand(self, json: JSONValue | UNSET) -> bool:
         # The member's value says it.
-        configuration = self.named_configuration(json)[1]
+        configuration = self.split_declaration(json)[1]
         return configuration is None or configuration.get("must_understand") is not False
 
-    def refined(
+    def refine_json(
         self, data: object, loc: Loc, *, claimed: bool
     ) -> tuple[JSONValue | UNSET, Problems]:
         # The member's value is at the member's location, `loc`: the
         # checks that read it decide what it may hold. A claimed member's value must be an object, or no
         # definition can read it.
-        name = self.named_configuration(data)[0]
+        name = self.split_declaration(data)[0]
         if name is None or not is_object(data):
             refined, found = refine_json(data, loc)
             return (UNSET if len(found) != 0 else refined), ()
@@ -811,46 +810,45 @@ class ExtraFieldEnvelope(Envelope):
         value, found = refine_json(data[name], loc)
         return (UNSET if len(found) != 0 else {name: value}), ()
 
-    def input_value(self, data: object) -> object:
+    def get_input_value(self, data: object) -> object:
         # `data` is the synthetic `{name: value}` member wrapper, while `loc`
         # points to `value`. Unwrap so `with_input` locates nested problems in
         # `value` rather than failing lookup or attaching the wrapper dict.
-        name = self.named_configuration(data)[0]
+        name = self.split_declaration(data)[0]
         if name is None or not is_object(data):
             return data
         return data[name]
 
-    def not_json(self, data: object, loc: Loc) -> Problems:
-        # As `refined` refines it: the member's value, at the member's
-        # location.
-        name = self.named_configuration(data)[0]
+    def validate_json(self, data: object, loc: Loc) -> Problems:
+        # Report errors at the field value's path, as in `self.refine_json`.
+        name = self.split_declaration(data)[0]
         if name is None or not is_object(data):
             return refine_json(data, loc)[1]
         return refine_json(data[name], loc)[1]
 
-    def unread(self, data: object, json: JSONValue | UNSET, loc: Loc) -> Problems:
-        # A member nothing claims is not interpreted, like attributes: it
-        # need only be JSON, which `refined` found it is unless `json` is
-        # `UNSET`. A value that is not a member at all has one problem,
-        # which the envelope check reports.
-        if json is not UNSET or self.named_configuration(data)[0] is None:
+    def validate_configuration_without_definition(
+        self, data: object, json: JSONValue | UNSET, loc: Loc
+    ) -> Problems:
+        # An unclaimed field can hold any JSON value. Only check the value
+        # if conversion failed and the field itself has a valid structure.
+        if json is not UNSET or self.split_declaration(data)[0] is None:
             return ()
-        return self.not_json(data, loc)
+        return self.validate_json(data, loc)
 
-    def declaration_json(self, name: str, configuration: Mapping[str, JSONValue]) -> JSONValue:
+    def encode_declaration(self, name: str, configuration: Mapping[str, JSONValue]) -> JSONValue:
         return {name: configuration}
 
-    def unclaimed_json(
+    def encode_unclaimed_declaration(
         self, json: JSONValue, name: str, configuration: Mapping[str, JSONValue]
     ) -> JSONValue:
         # A member no definition claims is written as it is, whatever its
         # value; only a definition reads it as an object.
         return json
 
-    def in_configuration(self, loc: Loc, place: Loc) -> Loc:
+    def map_configuration_path(self, loc: Loc, place: Loc) -> Loc:
         return (*loc, *place)
 
-    def name_loc(self, loc: Loc) -> Loc:
+    def locate_name(self, loc: Loc) -> Loc:
         return loc
 
 

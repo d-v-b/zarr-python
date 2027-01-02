@@ -210,14 +210,14 @@ class ZarrV2DataTypeEnvelope(Envelope):
     A dtype is either a NumPy type string or an array of field records.
     """
 
-    def name_problem(self, name: str, at: Loc) -> ValidationProblem | None:
+    def validate_name(self, name: str, at: Loc) -> ValidationProblem | None:
         # `struct` is the name a records array reads as, never a name a
-        # document writes: `named_configuration` gives it only to an array.
+        # document writes: `split_declaration` gives it only to an array.
         if name == STRUCT_NAME:
             return None
         return typestr_problem(name, at)
 
-    def filed_under(self, name: str) -> tuple[str | None, dict[str, JSONValue] | None]:
+    def decode_name(self, name: str) -> tuple[str | None, dict[str, JSONValue] | None]:
         if name == STRUCT_NAME:
             return name, None
         if name in FAMILIES.values():
@@ -231,7 +231,7 @@ class ZarrV2DataTypeEnvelope(Envelope):
             return name, None
         return family, carried
 
-    def named_configuration(
+    def split_declaration(
         self, value: object
     ) -> tuple[str | None, Mapping[str, object] | None, Problems]:
         if isinstance(value, str):
@@ -241,16 +241,18 @@ class ZarrV2DataTypeEnvelope(Envelope):
             return STRUCT_NAME, {_RECORDS: cast("JSONValue", value)}, ()
         return None, None, ()
 
-    def refined(
+    def refine_json(
         self, data: object, loc: Loc, *, claimed: bool
     ) -> tuple[JSONValue | UNSET, Problems]:
         return _refined_json(data, loc)
 
-    def unread(self, data: object, json: JSONValue | UNSET, loc: Loc) -> Problems:
-        # `refined` refuses a declaration that is not JSON before any check of it runs.
+    def validate_configuration_without_definition(
+        self, data: object, json: JSONValue | UNSET, loc: Loc
+    ) -> Problems:
+        # `self.refine_json` already rejects invalid JSON in v2 declarations.
         return ()
 
-    def problems(self, value: object, loc: Loc = ()) -> Problems:
+    def validate_structure(self, value: object, loc: Loc = ()) -> Problems:
         if isinstance(value, str):
             bad = typestr_problem(value, ())
             return () if bad is None else (bad,)
@@ -265,19 +267,21 @@ class ZarrV2DataTypeEnvelope(Envelope):
             ),
         )
 
-    def declaration_json(self, name: str, configuration: Mapping[str, JSONValue]) -> JSONValue:
+    def encode_declaration(self, name: str, configuration: Mapping[str, JSONValue]) -> JSONValue:
         if name == STRUCT_NAME and _RECORDS in configuration:
             return configuration[_RECORDS]
         return name
 
-    def undeclared_parts(self, family: str, name: str, keys: Sequence[str]) -> str:
+    def format_undeclared_parameters_error(
+        self, family: str, name: str, keys: Sequence[str]
+    ) -> str:
         # Name each part as the typestr spells it. A unit carries its scale
         # factor: `[10ms]` is one part.
         parts = list(dict.fromkeys(_TYPESTR_PARTS[key] for key in keys))
         return f"expected a typestr of the {family} family without {said(parts)}, got {shown(name)}"
 
-    def in_configuration(self, loc: Loc, place: Loc) -> Loc:
-        # `named_configuration` gives a v2 dtype a configuration only as a
+    def map_configuration_path(self, loc: Loc, place: Loc) -> Loc:
+        # `split_declaration` gives a v2 dtype a configuration only as a
         # struct's `{_RECORDS: records}`, and every other dtype's
         # configuration is encoded in its name, which is located at the
         # declaration. So a place is the configuration itself, `()`, or starts
@@ -285,7 +289,7 @@ class ZarrV2DataTypeEnvelope(Envelope):
         # records as the dtype itself.
         return (*loc, *place[1:])
 
-    def name_loc(self, loc: Loc) -> Loc:
+    def locate_name(self, loc: Loc) -> Loc:
         return loc
 
 
@@ -296,12 +300,12 @@ class ZarrV2CodecEnvelope(Envelope):
     The codec object stores its `id` and parameters at the same level.
     """
 
-    def name_problem(self, name: str, at: Loc) -> ValidationProblem | None:
+    def validate_name(self, name: str, at: Loc) -> ValidationProblem | None:
         if len(name) != 0:
             return None
         return ValidationProblem(at, "expected a codec id, got ''", "invalid_value")
 
-    def named_configuration(
+    def split_declaration(
         self, value: object
     ) -> tuple[str | None, Mapping[str, object] | None, Problems]:
         if not is_object(value):
@@ -315,16 +319,18 @@ class ZarrV2CodecEnvelope(Envelope):
             (),
         )
 
-    def refined(
+    def refine_json(
         self, data: object, loc: Loc, *, claimed: bool
     ) -> tuple[JSONValue | UNSET, Problems]:
         return _refined_json(data, loc)
 
-    def unread(self, data: object, json: JSONValue | UNSET, loc: Loc) -> Problems:
-        # `refined` refuses a declaration that is not JSON before any check of it runs.
+    def validate_configuration_without_definition(
+        self, data: object, json: JSONValue | UNSET, loc: Loc
+    ) -> Problems:
+        # `self.refine_json` already rejects invalid JSON in v2 declarations.
         return ()
 
-    def problems(self, value: object, loc: Loc = ()) -> Problems:
+    def validate_structure(self, value: object, loc: Loc = ()) -> Problems:
         if not is_object(value):
             return (
                 ValidationProblem(
@@ -342,16 +348,16 @@ class ZarrV2CodecEnvelope(Envelope):
                     "invalid_type",
                 ),
             )
-        bad = self.name_problem(entry["id"], ("id",))
+        bad = self.validate_name(entry["id"], ("id",))
         return () if bad is None else (bad,)
 
-    def declaration_json(self, name: str, configuration: Mapping[str, JSONValue]) -> JSONValue:
+    def encode_declaration(self, name: str, configuration: Mapping[str, JSONValue]) -> JSONValue:
         return {"id": name, **{key: value for key, value in configuration.items() if key != "id"}}
 
-    def in_configuration(self, loc: Loc, place: Loc) -> Loc:
+    def map_configuration_path(self, loc: Loc, place: Loc) -> Loc:
         return (*loc, *place)
 
-    def name_loc(self, loc: Loc) -> Loc:
+    def locate_name(self, loc: Loc) -> Loc:
         return (*loc, "id")
 
 

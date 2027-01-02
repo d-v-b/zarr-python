@@ -29,10 +29,10 @@ class Envelope(ABC):
     __slots__ = ()
 
     @abstractmethod
-    def name_problem(self, name: str, at: Loc) -> ValidationProblem | None:
+    def validate_name(self, name: str, at: Loc) -> ValidationProblem | None:
         """Return None for a valid name or an error at the given path."""
 
-    def filed_under(self, name: str) -> tuple[str | None, dict[str, JSONValue] | None]:
+    def decode_name(self, name: str) -> tuple[str | None, dict[str, JSONValue] | None]:
         """Return the definition lookup key and any parameters encoded in `name`.
 
         For example, the v3 data type `r16` maps to `("r*", {"bits": 16})`.
@@ -42,7 +42,7 @@ class Envelope(ABC):
         return name, None
 
     @abstractmethod
-    def named_configuration(
+    def split_declaration(
         self, value: object
     ) -> tuple[str | None, Mapping[str, object] | None, Problems]:
         """Extract the name, configuration, and any parsing errors from `value`.
@@ -52,14 +52,14 @@ class Envelope(ABC):
         """
 
     @abstractmethod
-    def problems(self, value: object, loc: Loc = ()) -> Problems:
+    def validate_structure(self, value: object, loc: Loc = ()) -> Problems:
         """Return structural errors with paths relative to the declaration."""
 
-    def must_understand(self, json: JSONValue | UNSET) -> bool:
+    def reader_must_understand(self, json: JSONValue | UNSET) -> bool:
         """Return whether a reader must understand this declaration."""
         return True
 
-    def waived(self, written: JSONValue) -> JSONValue:
+    def mark_as_ignorable(self, written: JSONValue) -> JSONValue:
         """Preserve `"must_understand": false` in the serialized declaration.
 
         The default implementation returns `written` unchanged. Named v3
@@ -68,17 +68,17 @@ class Envelope(ABC):
         return written
 
     @abstractmethod
-    def declaration_json(self, name: str, configuration: Mapping[str, JSONValue]) -> JSONValue:
+    def encode_declaration(self, name: str, configuration: Mapping[str, JSONValue]) -> JSONValue:
         """Serialize the name and configuration in the format's compact form."""
 
-    def unclaimed_json(
+    def encode_unclaimed_declaration(
         self, json: JSONValue, name: str, configuration: Mapping[str, JSONValue]
     ) -> JSONValue:
         """Serialize a declaration that has no matching definition."""
-        return self.declaration_json(name, configuration)
+        return self.encode_declaration(name, configuration)
 
     @abstractmethod
-    def refined(
+    def refine_json(
         self, data: object, loc: Loc, *, claimed: bool
     ) -> tuple[JSONValue | UNSET, Problems]:
         """Convert `data` to JSON and report errors that prevent further validation.
@@ -88,23 +88,27 @@ class Envelope(ABC):
         whether the context found a matching definition.
         """
 
-    def input_value(self, data: object) -> object:
+    def get_input_value(self, data: object) -> object:
         """Return the original value at the declaration's path for error reporting."""
         return data
 
-    def not_json(self, data: object, loc: Loc) -> Problems:
+    def validate_json(self, data: object, loc: Loc) -> Problems:
         """Return JSON validation errors for `data` at `loc`."""
         return refine_json(data, loc)[1]
 
     @abstractmethod
-    def unread(self, data: object, json: JSONValue | UNSET, loc: Loc) -> Problems:
+    def validate_configuration_without_definition(
+        self, data: object, json: JSONValue | UNSET, loc: Loc
+    ) -> Problems:
         """Check the configuration when no definition is available.
 
         The caller checks the envelope separately. For example, a v3 codec
         configuration must contain valid JSON even if the codec is unknown.
         """
 
-    def undeclared_parts(self, family: str, name: str, keys: Sequence[str]) -> str:
+    def format_undeclared_parameters_error(
+        self, family: str, name: str, keys: Sequence[str]
+    ) -> str:
         """Describe the parameters encoded in `name` that `family` does not support."""
         return (
             f"expected a name that {family!r} reads, got {shown(name)}, which encodes "
@@ -112,7 +116,7 @@ class Envelope(ABC):
         )
 
     @abstractmethod
-    def in_configuration(self, loc: Loc, place: Loc) -> Loc:
+    def map_configuration_path(self, loc: Loc, place: Loc) -> Loc:
         """Map a configuration path to its location in the document.
 
         `loc` points to the declaration. An empty `place` refers to the
@@ -120,13 +124,13 @@ class Envelope(ABC):
         """
 
     @abstractmethod
-    def name_loc(self, loc: Loc) -> Loc:
+    def locate_name(self, loc: Loc) -> Loc:
         """Return the path to the name of an object declaration at `loc`."""
 
 
 def may_name(envelope: Envelope, name: str) -> bool:
     """Return whether `envelope` allows `name` in a declaration."""
-    return envelope.name_problem(name, ()) is None
+    return envelope.validate_name(name, ()) is None
 
 
 def placed_in_document(
@@ -138,7 +142,7 @@ def placed_in_document(
     declaration omits `configuration`, report missing keys at `configuration`
     and errors for the entire configuration at the declaration itself.
     """
-    at = envelope.in_configuration(loc, ())
+    at = envelope.map_configuration_path(loc, ())
     # `written` says whether the document writes a configuration. A declaration that
     # writes none, in an envelope whose configuration has a location of its own (a v3
     # codec written as its name alone), has an empty configuration that the document
@@ -150,7 +154,7 @@ def placed_in_document(
     for found in problems:
         place = found.loc[len(at) :]
         if not absent:
-            there = envelope.in_configuration(loc, place)
+            there = envelope.map_configuration_path(loc, place)
         else:
             there = loc if len(place) == 0 else at
         placed.append(dataclasses.replace(found, loc=there))
