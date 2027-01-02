@@ -273,7 +273,7 @@ READERS: list[tuple[Callable[[object], Sequence[ValidationProblem]], object]] = 
         "check",
         "check_configuration",
         "resolve",
-        "fill-value-problems",
+        "validate_fill_value",
         "validate-json",
         "resolve-a-declaration-that-is-not-json",
         "validate-node-name",

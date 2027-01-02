@@ -11,7 +11,7 @@ Reading has three steps. Each step needs more input than the step before.
    configuration. The check does not map the name to a definition and needs no context.
 2. The rules need the definition. They are plain functions over the checked TypedDict,
    for constraints that a type cannot express (a bound, or members that depend on each
-   other). `Definition.check_configuration` runs the check and then the rules, for a
+   other). `Definition.check_configuration` runs the type check and then the rules, for a
    caller that has one configuration.
 3. Resolving needs a context. `resolve` maps the declaration's name to a definition
    through a `Context`, checks the configuration, and reads each nested declaration
@@ -2089,9 +2089,10 @@ class AcceptedDeclaration(Generic[D]):
     configuration.
     """
     kind: type[Definition[Any]] = dataclasses.field(init=False, repr=False)
-    """The kind the declaration was read as, which is the kind of its definition.
+    """The kind the declaration was read as, a definition class such as `CodecDefinition`.
 
-    It is derived from `definition`. It is not a constructor argument.
+    It is derived from `definition`. It is not a constructor argument. It is not the
+    `kind` of a codec definition, which is a `CodecKind`.
     """
 
     @property
@@ -3614,7 +3615,7 @@ def _simplest(declaration: ResolvedDeclaration[Any]) -> JSONValue | None:
     refused declaration has no simplest spelling.
     """
     if isinstance(declaration, AcceptedDeclaration):
-        return canonical_declaration(declaration)
+        return canonicalize_accepted_declaration(declaration)
     if isinstance(declaration, UnclaimedDeclaration):
         return declaration.to_json()
     return None
@@ -3643,7 +3644,7 @@ class Further:
     ask: Callable[[Mapping[str, JSONValue]], dict[str, JSONValue] | None]
 
 
-def canonical_declaration(
+def canonicalize_accepted_declaration(
     resolved: AcceptedDeclaration[Any],
     spelled: Mapping[Loc, JSONValue | None] | None = None,
     further: Further | None = None,
@@ -3832,8 +3833,8 @@ __all__ = [
     "WithFillValue",
     "as_kind",
     "asked",
-    "canonical_declaration",
     "canonicalize",
+    "canonicalize_accepted_declaration",
     "canonicalize_declaration",
     "canonicalize_fill_value",
     "declaration_key",

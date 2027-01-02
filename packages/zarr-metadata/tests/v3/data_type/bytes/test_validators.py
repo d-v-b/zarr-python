@@ -1,4 +1,4 @@
-"""Cover the `parse_base64_bytes` brand validator and the `validate_base64_fill_value` fill value rule.
+"""Cover the `parse_base64_bytes` brand validator and the `iter_base64_fill_value_problems` fill value rule.
 
 The pydantic-driven fixture tests don't enforce the base64 alphabet or
 length-multiple-of-4 constraint because `Base64Bytes` is a `NewType`,
@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 
-from zarr_metadata.v3.data_type.bytes import parse_base64_bytes, validate_base64_fill_value
+from zarr_metadata.v3.data_type.bytes import iter_base64_fill_value_problems, parse_base64_bytes
 
 VALID = [
     "",  # empty is valid base64 (length 0, multiple of 4)
@@ -45,12 +45,14 @@ def test_invalid(value: str) -> None:
 
 # A value written in another shape, such as byte values, is the annotation's to check.
 @pytest.mark.parametrize("value", [*VALID, (1, 2, 3), None])
-def test_base64_fill_value_rules_accepts(value: object) -> None:
-    assert list(validate_base64_fill_value({}, (), value)) == []
+def test_iter_base64_fill_value_problems_accepts(value: object) -> None:
+    assert list(iter_base64_fill_value_problems({}, (), value)) == []
 
 
 @pytest.mark.parametrize("value", INVALID)
-def test_error_base64_fill_value_rules_rejects_a_string_that_is_not_base64(value: str) -> None:
-    assert [(p.loc, p.kind) for p in validate_base64_fill_value({}, (), value)] == [
+def test_error_iter_base64_fill_value_problems_rejects_a_string_that_is_not_base64(
+    value: str,
+) -> None:
+    assert [(p.loc, p.kind) for p in iter_base64_fill_value_problems({}, (), value)] == [
         ((), "invalid_value")
     ]

@@ -47,7 +47,7 @@ from zarr_metadata.definition._definition import (
     Further,
     ResolvedDeclaration,
     asked,
-    canonical_declaration,
+    canonicalize_accepted_declaration,
     canonicalize_declaration,
     declaration_locations,
     in_document,
@@ -506,7 +506,7 @@ def _spelled_for_chunk(stage: Stage) -> JSONValue | None:
         for member, stages in stage.inner.items()
         for index, each in enumerate(stages)
     }
-    return canonical_declaration(codec, inner, _further(codec, stage.incoming))
+    return canonicalize_accepted_declaration(codec, inner, _further(codec, stage.incoming))
 
 
 def _further(

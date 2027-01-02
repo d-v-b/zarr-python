@@ -1298,7 +1298,7 @@ class _ClassWithAFormat:
     zarr_format = 3
 
 
-class _RaisingClaimant:
+class _RaisingFindDefinition:
     """A value whose `find_definition` raises when it is looked up, and whose repr raises."""
 
     zarr_format = 3
@@ -1326,7 +1326,7 @@ class _HugeFormat(_ClaimsWithNoFormat):
         _ClaimsWithNoFormat(),
         _BooleanFormatContext(),
         _ClassWithAFormat,
-        _RaisingClaimant(),
+        _RaisingFindDefinition(),
         _HugeFormat(),
     ],
     ids=[
@@ -1390,7 +1390,7 @@ def test_check_configuration_reads_a_nested_codec_that_may_be_ignored() -> None:
     assert typed == {"codecs": ({"name": "crc32c", "must_understand": False},)}
 
 
-def test_check_configuration_is_the_check_and_then_the_rules() -> None:
+def test_check_configuration_is_the_type_check_and_then_the_rules() -> None:
     # For a caller with one configuration, the rules run only on a
     # configuration that passed the type check, so they never see a wrong type.
     assert GZIP_CODEC.check_configuration({"level": 5}) == ({"level": 5}, ())

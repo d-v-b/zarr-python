@@ -1,6 +1,6 @@
 """Rules and a default codec shared by the data types whose fill values are bytes.
 
-`validate_base64_fill_value` checks a fill value written in base64.
+`iter_base64_fill_value_problems` checks a fill value written in base64.
 `vlen_bytes_codec` is the default codec of the data types whose values vary in
 length. The type of one byte of such a fill value, `ByteValue`, is in
 `zarr_metadata.v3._types.data_type`.
@@ -13,7 +13,7 @@ from zarr_metadata._numpy import base64_problems
 from zarr_metadata.v3._types.codec import VLEN_BYTES_CODEC_NAME, VlenBytesCodecObject
 
 
-def validate_base64_fill_value(
+def iter_base64_fill_value_problems(
     configuration: object, nested: object, value: object
 ) -> Iterator[ValidationProblem]:
     """Check that a fill value written as a string is standard-alphabet base64.
@@ -64,4 +64,4 @@ def vlen_bytes_codec(*_: object) -> VlenBytesCodecObject:
     return {"name": VLEN_BYTES_CODEC_NAME}
 
 
-__all__ = ["validate_base64_fill_value", "vlen_bytes_codec"]
+__all__ = ["iter_base64_fill_value_problems", "vlen_bytes_codec"]

@@ -20,7 +20,7 @@ from zarr_metadata.v3._types.data_type import (
     VariableLengthBytesDataTypeName,
     VariableLengthBytesFillValue,
 )
-from zarr_metadata.v3.data_type._byte import validate_base64_fill_value, vlen_bytes_codec
+from zarr_metadata.v3.data_type._byte import iter_base64_fill_value_problems, vlen_bytes_codec
 
 
 def _fill_value_canonical(
@@ -39,7 +39,7 @@ VARIABLE_LENGTH_BYTES_DATA_TYPE: Final = DataTypeDefinition(
     configuration=EmptyConfiguration,
     fill_value=VariableLengthBytesFillValue,
     fill_value_default=ConstantFillValue(""),
-    fill_value_rules=validate_base64_fill_value,
+    fill_value_rules=iter_base64_fill_value_problems,
     fill_value_canonical=_fill_value_canonical,
     storage=variable_length,
     array_bytes_codec_default=vlen_bytes_codec,

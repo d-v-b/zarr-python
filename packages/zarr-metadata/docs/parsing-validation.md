@@ -296,7 +296,7 @@ A data type's definition also says what its fill value may be:
 - `fill_value` is the fill value's JSON shape, as a type annotation.
 - `fill_value_rules` is a function of the configuration, the nested declarations and the fill value. It yields each problem the shape cannot express.
 
-For example, `Base64Bytes` is a string, so an annotation accepts any string. The rule `validate_base64_fill_value` rejects one that is not base64. A rule of your own can yield from it, then check what depends on the configuration:
+For example, `Base64Bytes` is a string, so an annotation accepts any string. The rule `iter_base64_fill_value_problems` rejects one that is not base64. A rule of your own can yield from it, then check what depends on the configuration:
 
 ```python test="true" session="parsing-validation"
 import base64
@@ -305,7 +305,7 @@ from typing_extensions import TypedDict
 
 from zarr_metadata.definition import validate_fill_value
 from zarr_metadata.problems import ValidationProblem
-from zarr_metadata.v3.data_type.bytes import Base64Bytes, validate_base64_fill_value
+from zarr_metadata.v3.data_type.bytes import Base64Bytes, iter_base64_fill_value_problems
 from zarr_metadata.v3.definition import DataTypeDefinition
 
 
@@ -315,7 +315,7 @@ class PackedConfiguration(TypedDict, closed=True):
 
 def packed_fill_value_rules(configuration, nested, value):
     # The fill value is base64, of at most `length_bytes` bytes.
-    problems = list(validate_base64_fill_value(configuration, nested, value))
+    problems = list(iter_base64_fill_value_problems(configuration, nested, value))
     yield from problems
     if not problems and len(base64.b64decode(value)) > configuration["length_bytes"]:
         yield ValidationProblem((), "expected fewer bytes than the type holds", "invalid_value")

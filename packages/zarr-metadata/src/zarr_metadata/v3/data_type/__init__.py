@@ -42,8 +42,8 @@ from zarr_metadata.v3.data_type.bytes import (
     Base64Bytes,
     BytesDataTypeName,
     BytesFillValue,
+    iter_base64_fill_value_problems,
     parse_base64_bytes,
-    validate_base64_fill_value,
 )
 from zarr_metadata.v3.data_type.complex64 import (
     COMPLEX64_DATA_TYPE,
@@ -344,10 +344,10 @@ __all__ = [
     "ZarrPythonRawBytesConfiguration",
     "ZarrPythonRawBytesDataTypeName",
     "ZarrPythonRawBytesFillValue",
+    "iter_base64_fill_value_problems",
     "parse_base64_bytes",
     "parse_hex_float16",
     "parse_hex_float32",
     "parse_hex_float64",
     "parse_raw_bytes_dtype_name",
-    "validate_base64_fill_value",
 ]

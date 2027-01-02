@@ -573,7 +573,7 @@ class ZarrV3GroupMetadata(Keyed):
         written as `canonicalize_declaration` writes it. Everything else is kept as written.
 
         The documents `consolidated_metadata` lists are kept as written, because a
-        group does not read them. `consolidated().canonicalize()` returns them in
+        group does not read them. `parse_consolidated_metadata().canonicalize()` returns them in
         their simplest spelling. A group holding that result may not equal this
         one, because a group compares its listing as written.
 
