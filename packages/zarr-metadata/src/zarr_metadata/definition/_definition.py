@@ -418,40 +418,37 @@ Each kind adds its aliases when its class is built.
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class Definition(Generic[C]):
-    """The base class of every kind of definition.
+    """Base class for Zarr extension definitions.
 
-    A definition describes the JSON of one extension's declarations. It holds the name,
-    the configuration TypedDict, and the rules. A kind is a subclass that a context
-    files definitions under, such as `CodecDefinition` or `DataTypeDefinition`. Build a
-    definition from a kind, not from `Definition`. A direct instance of `Definition` can
-    be built, but `resolve` raises `TypeError` when asked to read a declaration as a
-    `Definition`.
+    A definition specifies an extension's name, configuration type, and validation
+    rules. A context looks up definitions by kind and name. Use a class such as
+    `CodecDefinition` or `DataTypeDefinition` to specify the kind. You can instantiate
+    `Definition` directly, but `resolve` raises `TypeError` if you pass `Definition`
+    as the kind.
 
-    `configuration` is the single source of the configuration's JSON. The checker is
-    compiled from it, and it is the static type of a checked configuration. It is
-    interpreted as the typing spec defines a TypedDict. `total`, `Required`,
-    `NotRequired`, `closed` and `extra_items` mean what they mean to a type checker.
+    `configuration` is a `TypedDict` that defines both the static type of the
+    configuration and the checks to run at runtime. The validator uses the standard
+    `TypedDict` semantics for `total`, `Required`, `NotRequired`, `closed`, and
+    `extra_items`.
 
-    `rules` receives only a configuration that has passed the type check. Such a
-    configuration contains only what the TypedDict admits, and each member is within the
-    bounds its type declares. The nested declarations (for example, a struct's field
-    types) are passed as the context read them. They are empty when no context read the
-    configuration. `read_configuration` runs the type check and the rules, for a caller
-    that has JSON.
+    `rules` runs only after the configuration passes the type and bounds checks.
+    When `resolve` calls `rules`, the second argument contains the nested
+    declarations that the context resolved, such as the field types of a
+    structured data type. `read_configuration` runs the same checks without
+    a context, so it passes an empty mapping as the second argument.
 
-    `rules` and `canonical` receive the configuration as a read-only view, not a `dict`.
-    `copy.deepcopy` and `json.dumps` reject this view. A function that simplifies a
-    spelling must build a new mapping, such as `{**configuration}` without the member,
-    instead of editing its input.
+    `rules` and `canonical` receive a read-only view of the configuration.
+    `copy.deepcopy` and `json.dumps` cannot process this view. Use
+    `{**configuration}` to copy the top-level mapping. Copy any nested
+    objects separately before editing them.
 
     Raises
     ------
     TypeError
-        If `name` is not a string. If the class has a kind and `name` is a name that no
-        document of the kind's format may use. If an attribute declared as a function
-        is not callable. If `configuration` is not a TypedDict, does not declare what
-        it allows for members it does not declare, or has a part that no checker
-        reads. The message names the part.
+        If `name` is not a string, the format disallows the name, or a callback
+        is not callable. Also raised if `configuration` is not a `TypedDict`,
+        leaves the handling of extra keys unspecified, or contains an unsupported
+        annotation.
     """
 
     _is_kind: ClassVar[bool] = False
@@ -468,10 +465,10 @@ class Definition(Generic[C]):
     requires a context of this format.
     """
     _envelope: ClassVar[Envelope]
-    """How a document writes a declaration of this kind.
+    """Rules for reading and writing declarations of this kind.
 
-    Each kind declares its own, and the kind's subclasses inherit it. `Definition`
-    itself has none. Read it with `envelope_of`, which refuses a class of no kind.
+    Each kind defines its own envelope. Subclasses inherit it. Pass the class
+    that defines the kind to `envelope_of` to retrieve the envelope.
     """
     label: ClassVar[str] = "definition"
     """The name of the kind in messages, for example `"codec"`."""
@@ -538,27 +535,26 @@ class Definition(Generic[C]):
     def __init_subclass__(
         cls, *, kind: bool = False, format: Literal[2, 3] | None = None, **kwargs: object
     ) -> None:
-        """Register a subclass, and mark it as a kind when `kind` is true.
+        """Register a definition subclass and its declaration aliases.
 
-        Only a kind can register declaration aliases. Its subclasses use the same
-        envelope and aliases.
+        Use `kind=True` to define a new kind. Only a kind can register declaration
+        aliases. Its subclasses use the same envelope and aliases.
 
         Parameters
         ----------
         kind : bool, optional
-            Whether the class is a kind. Defaults to False.
+            Whether the subclass defines a new kind. Defaults to False.
         format : {2, 3}, optional
-            The Zarr format of the documents that contain declarations of the kind.
-            Required for a kind, and given only for a kind.
+            The Zarr format for the new kind. Specify this only with `kind=True`.
         **kwargs : object
-            Passed to the next `__init_subclass__`.
+            Arguments to pass to the next `__init_subclass__` method.
 
         Raises
         ------
         TypeError
-            If a kind is declared without a format of 2 or 3, or a format is given for a
-            class that is not a kind. If a kind does not declare its own envelope or
-            a class that is not a kind declares aliases.
+            If a new kind lacks its own `Envelope` instance or a valid format.
+            Also raised if a subclass specifies a format or registers aliases
+            without defining a new kind.
         """
         # Use the explicit form, not bare `super()`. A dataclass with slots
         # is rebuilt, and the cell that bare `super()` reads refers to the
@@ -674,10 +670,10 @@ class Definition(Generic[C]):
 
 
 def _malformed(definition: Definition[Any], kind: type[Definition[Any]] | None) -> str | None:
-    """Return what makes a definition of `kind` unusable, or None if it is usable.
+    """Return an error message for an invalid name or callback, or None.
 
-    This runs before the configuration is examined. A definition of no kind is in no
-    document, so no format says what its name may be.
+    This check runs before configuration validation. If `kind` is None, any
+    string is a valid name.
     """
     name = cast("object", definition.name)
     if not isinstance(name, str):
@@ -996,35 +992,28 @@ class _NestedDeclaration:
     loc: Loc
     kind: type[Definition[Any]]
     json: JSONValue | UNSET
-    """The declaration as JSON, as the envelope of its kind refines it.
-
-    `UNSET` when it is not JSON.
-    """
+    """The declaration as JSON, or `UNSET` if conversion failed."""
     alias: TypeAliasType
     """The declaration alias that annotates the member holding the declaration."""
     written: object
     """The declaration as written."""
     problems: Problems
-    """Every problem that keeps a definition from reading the declaration at all.
-
-    The envelope of the kind finds them. They are located in the input.
-    """
+    """Errors that prevent further validation, with paths into the input."""
 
 
 class _DeclarationParser:
-    """The parser of a member that holds a declaration.
+    """Parse a member that contains a nested declaration.
 
-    It refines the declaration where it sits with the envelope of its kind, and passes it
-    on as a `_NestedDeclaration`. It never reports a problem of the member's type.
-    Whoever reads the declaration (`check` without a context, `resolve` with one) checks
-    it and reports what it finds.
+    Store the original input, the JSON conversion result, and any errors in a
+    `_NestedDeclaration`. The caller reports the errors when it validates
+    or resolves the nested declaration.
 
     Parameters
     ----------
     kind : type of Definition
-        The kind of the declaration.
+        The kind of declaration to parse.
     alias : TypeAliasType
-        The declaration alias that annotates the member.
+        The type alias used to annotate the member.
     """
 
     def __init__(self, kind: type[Definition[Any]], alias: TypeAliasType) -> None:
@@ -1416,10 +1405,7 @@ def ruled(
 
 
 def _located(prefix: Loc, problems: Iterable[ValidationProblem]) -> Problems:
-    """Return `problems`, each located under `prefix`.
-
-    The input may be lazy, because an envelope's `problems` may return an iterator.
-    """
+    """Prepend `prefix` to the location of each problem."""
     found = tuple(problems)
     if len(found) == 0:
         return ()
@@ -1435,10 +1421,10 @@ def _as_read(declaration: _NestedDeclaration) -> object:
 
 
 def _envelope_problems(declaration: _NestedDeclaration) -> Problems:
-    """Return the problems with a nested declaration's envelope.
+    """Return envelope errors with paths into the input document.
 
-    They are located at the declaration. For a declaration that its kind does not read
-    at all, the problems that keep it from being read are returned instead.
+    If an earlier error prevents validation, return the recorded errors
+    without checking the envelope.
     """
     if len(declaration.problems) != 0:
         return declaration.problems
@@ -1447,10 +1433,10 @@ def _envelope_problems(declaration: _NestedDeclaration) -> Problems:
 
 
 def _unread_problems(declaration: _NestedDeclaration) -> Problems:
-    """Return every problem with a nested declaration that no context reads.
+    """Check a nested declaration without resolving it against a definition.
 
-    These are its envelope's problems, and its configuration's problems as its
-    envelope's `unread` finds them.
+    Check the envelope and any format requirements for the configuration,
+    such as whether it contains valid JSON.
     """
     if len(declaration.problems) != 0:
         return declaration.problems
@@ -1481,23 +1467,22 @@ def _moved(declaration: _NestedDeclaration, loc: Loc) -> _NestedDeclaration:
 def _configuration_checked(
     value: object, shape: type[T], loc: Loc = ()
 ) -> tuple[T | None, Problems]:
-    """Check `value` as `shape`, and check the envelope of each nested declaration.
+    """Validate `value` against `shape` and check any nested declarations.
 
-    `Definition.read_configuration` starts with this step. The type check is the one
-    `typed_json.check` makes. A member typed with a declaration alias holds a
-    declaration, and its envelope is checked the same way as in a document. A
-    `must_understand` of `false` on a kind that does not support it, such as a data
-    type, is a problem of the configuration, and no value is returned. An extra envelope
-    member is reported as `unknown_key` and left out, and the value is still returned.
-    The check refines `value` as it goes, so a part that is not JSON is reported where
-    it sits, beside every other problem. No context reads a nested declaration here, so
-    its configuration is checked as an unread one (its envelope's `unread`).
+    `Definition.read_configuration` uses this check without a context.
+    For nested declarations, it checks the envelope and the format's JSON
+    requirements. It skips extension-specific validation.
+
+    For example, a v3 data type cannot set `must_understand` to `false`.
+    That error invalidates the configuration. An unknown envelope key
+    produces an `unknown_key` error, but the configuration is still usable
+    after the key is removed.
 
     Returns
     -------
     tuple of (T or None, Problems)
-        The typed value and every problem. The value is None when a problem other than
-        `unknown_key` is found.
+        The typed configuration and all validation problems. The configuration
+        is None if any problem has a code other than `unknown_key`.
     """
     typed, found, nested = _typed(shape, value, loc)
     nested_problems = tuple(
@@ -2834,41 +2819,38 @@ def resolve_refined(
     context: Context,
     loc: Loc = (),
 ) -> tuple[ResolvedDeclaration[D], Problems]:
-    """Read a declaration that the caller has already refined.
+    """Resolve a declaration using the result of an earlier JSON conversion.
 
-    This is for a reader that refines a document's members once and keeps the result,
-    instead of refining each declaration again. When `problems` is not empty, the
-    declaration is refused with them and `refined` is not used. Otherwise the
-    declaration is read as JSON when `refined` holds it, and as written when it does
-    not. Read as written, each check reports what it finds and the declaration is
-    refused.
+    If `problems` contains errors, reject the declaration and check its name
+    for any additional error. Otherwise, validate `refined`. If `refined` is
+    `UNSET`, validate the original input to collect errors before rejecting it.
 
     Parameters
     ----------
     data : object
-        The declaration as written.
+        The original declaration.
     refined : JSONValue or UNSET
-        The declaration as the kind's envelope refines it. `UNSET` when it is not
-        JSON.
+        The JSON value returned by `Envelope.refined`, or `UNSET` if conversion
+        failed.
     problems : Problems
-        The problems that the kind's envelope returns with it. Each keeps a definition from
-        reading the declaration at all.
+        Errors from `Envelope.refined` that prevent further validation.
     kind : type of Definition
-        One of the kinds of a format, with or without type arguments.
+        The declaration kind, with or without type arguments.
     context : Context
-        A context of the Zarr format of `kind`.
+        The context to use for definition lookup.
     loc : Loc, optional
-        The location of the declaration. Defaults to the root.
+        The path to the declaration in the document. Defaults to the root.
 
     Returns
     -------
     tuple of (ResolvedDeclaration, Problems)
-        The resolved declaration and every problem. See `resolve`.
+        The resolution result and all validation problems. See `resolve`.
 
     Raises
     ------
     TypeError
-        If `kind` is not a kind, or `context` is of another Zarr format than `kind`.
+        If `kind` does not identify a declaration kind or its Zarr format
+        differs from the context's format.
     """
     asked = as_kind(kind)
     _check_format(asked, context)

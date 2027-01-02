@@ -142,7 +142,10 @@ def test_a_v2_dtype_envelope_is_a_typestr_or_records(
 
 
 def test_a_v2_dtype_writes_back_as_a_string_or_records() -> None:
-    """`declaration_json` writes a dtype as its string, and a struct as its records. The name is located at the declaration, and so is each record: a place under the struct's `fields` is located without `fields`."""
+    """V2 dtypes serialize as strings or field records.
+
+    Document paths for field records omit the internal `fields` key.
+    """
     assert envelope_of(ZarrV2DataTypeDefinition).declaration_json("<f4", {}) == "<f4"
     records = (("x", "<f4"),)
     assert (
@@ -186,7 +189,7 @@ def test_a_v2_codec_is_an_object_with_a_string_id(
 
 
 def test_a_v2_codec_writes_back_with_its_id_beside_its_parameters() -> None:
-    """`declaration_json` writes a codec as `{"id": name, **parameters}`. The parameters are located at the declaration and the name is located under `id`."""
+    """A v2 codec stores its name under `id` and its parameters in the same object."""
     assert envelope_of(ZarrV2CodecDefinition).declaration_json("zlib", {"level": 1}) == {
         "id": "zlib",
         "level": 1,

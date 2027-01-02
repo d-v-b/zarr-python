@@ -1,10 +1,10 @@
-"""The envelope of a Zarr v3 extension point, and the names it accepts.
+"""Parse and validate Zarr v3 extension declarations.
 
-A declaration at an extension point is written as a name, or as an object with `name`,
-`configuration` and `must_understand`. Every check of this envelope is the checker of a
-public type. A name is checked against `ZarrV3ExtensionName`. An envelope is checked
-against the JSON type of a declaration of its kind, which is `ZarrV3DeclarationJSON` or
-`ZarrV3MandatoryDeclarationJSON`.
+A declaration can be a string or an object with a required `name` and
+optional `configuration` and `must_understand` keys. The validator checks
+the name against `ZarrV3ExtensionName`. It uses `ZarrV3DeclarationJSON`
+for codecs and storage transformers and `ZarrV3MandatoryDeclarationJSON`
+for data types, chunk grids, and chunk key encodings.
 """
 
 import functools
@@ -38,27 +38,25 @@ from zarr_metadata._typed_json import (
 from zarr_metadata.definition._envelope import Envelope, placed_in_document
 
 _NAME: Final[Parser] = parser(ZarrV3ExtensionName, no_leaf)
-"""The checker of an extension name, compiled from `ZarrV3ExtensionName`."""
+"""Validator compiled from `ZarrV3ExtensionName`."""
 
 
 def well_named(name: str) -> bool:
-    """Return whether `name` is a valid extension name under the spec.
+    """Check the syntax of a v3 extension name.
 
-    `ZarrV3ExtensionName` defines a valid name: a registered name or a URI.
-
-    The result for a plain `str` is cached. A string of a subclass is checked each time.
-    A cached result is found by equality, and a subclass may equal a string that has
-    different characters.
+    This check uses `ZarrV3ExtensionName` without consulting a registry.
+    Only plain `str` values use the cache. A subclass can override equality
+    so that strings with different contents compare equal.
 
     Parameters
     ----------
     name : str
-        The name to check.
+        The extension name to check.
 
     Returns
     -------
     bool
-        True when `name` is a registered name or a URI.
+        True if `name` has the syntax of a registered name or a URI.
     """
     return _well_named(name) if type(name) is str else len(_NAME(name, ())[1]) == 0
 
@@ -69,23 +67,22 @@ def _well_named(name: str) -> bool:
 
 
 def _opaque(annotation: object) -> Parser | None:
-    """Return the parser the envelope's checker uses for a configuration.
+    """Return a parser that checks only whether the configuration is an object.
 
-    The parser checks that the configuration is an object and passes it on unread.
-    Whoever reads the configuration checks its members: its definition, or the kind's
-    check of an unread one. The envelope check walks only the envelope and reports
-    nothing twice.
+    The extension definition validates the object's members separately.
+    Without a matching definition, the reader checks only that the contents
+    are valid JSON. This avoids reporting the same error twice.
 
     Parameters
     ----------
     annotation : object
-        An annotation found in the envelope's shape.
+        A type annotation from the declaration.
 
     Returns
     -------
     Parser or None
-        The object check when `annotation` is `Mapping[str, JSONValue]`, otherwise
-        None.
+        The parser for `Mapping[str, JSONValue]`, or None for any other
+        annotation.
     """
     if annotation == Mapping[str, JSONValue]:
         return _an_object
@@ -105,14 +102,17 @@ def _checker(declaration: object) -> Parser:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ZarrV3Envelope(Envelope):
-    """The envelope of a Zarr v3 extension point: a name, or a named configuration."""
+    """Rules for reading and writing v3 extension declarations.
+
+    A declaration is a string or an object with a `name` key.
+    """
 
     may_be_ignored: bool
-    """Whether a declaration in this envelope may say `"must_understand": false`."""
+    """Whether the declaration allows `"must_understand": false`."""
 
     @property
     def declaration(self) -> object:
-        """The JSON type of a declaration in this envelope."""
+        """The JSON type used for validation and schema generation."""
         return ZarrV3DeclarationJSON if self.may_be_ignored else ZarrV3MandatoryDeclarationJSON
 
     def name_problem(self, name: str, at: Loc) -> ValidationProblem | None:

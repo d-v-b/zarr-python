@@ -1,9 +1,12 @@
-"""The envelope of a declaration.
+"""Read and write the JSON representation of an extension declaration.
 
-An envelope is how a declaration of one kind is written in a document: where its name
-and its configuration are, and how they are written back. A kind holds its envelope as
-a value. `Envelope` is the interface. Each envelope is defined beside the kinds that
-hold it.
+An envelope specifies where to find the extension name and configuration.
+For example, a v2 codec stores its parameters alongside `id` in
+`{"id": "gzip", "level": 6}`. A v3 codec stores them under `configuration`
+in `{"name": "gzip", "configuration": {"level": 6}}`.
+
+Each declaration kind defines its own envelope. The extension definition
+validates the configuration parameters.
 """
 
 import dataclasses
@@ -17,70 +20,92 @@ from zarr_metadata._typed_json import Loc
 
 
 class Envelope(ABC):
-    """How a declaration of one kind is written in a document.
+    """Interface for parsing, validating, and serializing a declaration's structure.
 
-    A kind holds one envelope. Every reader and writer of a declaration asks the
-    envelope of its kind where the name and the configuration are.
+    Each kind uses one envelope to locate the name and configuration and to
+    map validation errors back to the input document.
     """
 
     __slots__ = ()
 
     @abstractmethod
     def name_problem(self, name: str, at: Loc) -> ValidationProblem | None:
-        """Return the problem at `at` with using `name` for a declaration, or None."""
+        """Return None for a valid name or an error at the given path."""
 
     def filed_under(self, name: str) -> tuple[str | None, dict[str, JSONValue] | None]:
-        """Return the name a definition is filed under and the configuration `name` encodes."""
+        """Return the definition lookup key and any parameters encoded in `name`.
+
+        For example, the v3 data type `r16` maps to `("r*", {"bits": 16})`.
+        The key is None if `name` can only identify a definition internally.
+        The parameters are None if the name encodes no configuration.
+        """
         return name, None
 
     @abstractmethod
     def named_configuration(
         self, value: object
     ) -> tuple[str | None, Mapping[str, object] | None, Problems]:
-        """Split `value`, a declaration as written, into its name, configuration and problems."""
+        """Extract the name, configuration, and any parsing errors from `value`.
+
+        Use None for any component that cannot be extracted. The caller
+        validates the name separately.
+        """
 
     @abstractmethod
     def problems(self, value: object, loc: Loc = ()) -> Problems:
-        """Return every reason `value` is not a valid envelope, located in the declaration."""
+        """Return structural errors with paths relative to the declaration."""
 
     def must_understand(self, json: JSONValue | UNSET) -> bool:
-        """Return whether a reader must understand `json`, a declaration as written."""
+        """Return whether a reader must understand this declaration."""
         return True
 
     def waived(self, written: JSONValue) -> JSONValue:
-        """Return `written` saying a reader may ignore it, or as it is if no declaration says so."""
+        """Preserve `"must_understand": false` in the serialized declaration.
+
+        The default implementation returns `written` unchanged. Named v3
+        declarations add `"must_understand": false` to the output object.
+        """
         return written
 
     @abstractmethod
     def declaration_json(self, name: str, configuration: Mapping[str, JSONValue]) -> JSONValue:
-        """Return a declaration in the shortest form every reader of the format accepts."""
+        """Serialize the name and configuration in the format's compact form."""
 
     def unclaimed_json(
         self, json: JSONValue, name: str, configuration: Mapping[str, JSONValue]
     ) -> JSONValue:
-        """Return an unclaimed declaration, written as `json`, as a document writes it."""
+        """Serialize a declaration that has no matching definition."""
         return self.declaration_json(name, configuration)
 
     @abstractmethod
     def refined(
         self, data: object, loc: Loc, *, claimed: bool
     ) -> tuple[JSONValue | UNSET, Problems]:
-        """Return `data` as JSON and why nothing can read it; `claimed`: a definition claims it."""
+        """Convert `data` to JSON and report errors that prevent further validation.
+
+        Return `UNSET` if conversion fails. If the error list is empty, the
+        caller can still validate the original input. `claimed` indicates
+        whether the context found a matching definition.
+        """
 
     def input_value(self, data: object) -> object:
-        """Return the value that the location of the declaration `data` points to."""
+        """Return the original value at the declaration's path for error reporting."""
         return data
 
     def not_json(self, data: object, loc: Loc) -> Problems:
-        """Return every reason `data`, a declaration at `loc`, is not JSON."""
+        """Return JSON validation errors for `data` at `loc`."""
         return refine_json(data, loc)[1]
 
     @abstractmethod
     def unread(self, data: object, json: JSONValue | UNSET, loc: Loc) -> Problems:
-        """Return the problems of a declaration no definition reads, leaving out its envelope's."""
+        """Check the configuration when no definition is available.
+
+        The caller checks the envelope separately. For example, a v3 codec
+        configuration must contain valid JSON even if the codec is unknown.
+        """
 
     def undeclared_parts(self, family: str, name: str, keys: Sequence[str]) -> str:
-        """Return the message for `name`, which encodes members that `family` does not declare."""
+        """Describe the parameters encoded in `name` that `family` does not support."""
         return (
             f"expected a name that {family!r} reads, got {shown(name)}, which encodes "
             f"{said(keys)} that it does not declare"
@@ -88,22 +113,31 @@ class Envelope(ABC):
 
     @abstractmethod
     def in_configuration(self, loc: Loc, place: Loc) -> Loc:
-        """Return where a document writes `place` of a configuration; `()` is the configuration."""
+        """Map a configuration path to its location in the document.
+
+        `loc` points to the declaration. An empty `place` refers to the
+        entire configuration.
+        """
 
     @abstractmethod
     def name_loc(self, loc: Loc) -> Loc:
-        """Return the location of the name of an object declaration at `loc`."""
+        """Return the path to the name of an object declaration at `loc`."""
 
 
 def may_name(envelope: Envelope, name: str) -> bool:
-    """Return whether a document may use `name` for a declaration written in `envelope`."""
+    """Return whether `envelope` allows `name` in a declaration."""
     return envelope.name_problem(name, ()) is None
 
 
 def placed_in_document(
     envelope: Envelope, loc: Loc, problems: Sequence[ValidationProblem], *, written: bool
 ) -> Problems:
-    """Move `problems` from under a declaration's configuration to where a document writes them."""
+    """Translate configuration error paths to paths in the input document.
+
+    `written` indicates whether the input includes a configuration. If a v3
+    declaration omits `configuration`, report missing keys at `configuration`
+    and errors for the entire configuration at the declaration itself.
+    """
     at = envelope.in_configuration(loc, ())
     # `written` says whether the document writes a configuration. A declaration that
     # writes none, in an envelope whose configuration has a location of its own (a v3

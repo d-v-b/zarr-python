@@ -327,7 +327,10 @@ ordinary name. The spec allows such a name, and raw bits do not claim it.
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ZarrV3DataTypeEnvelope(ZarrV3Envelope):
-    """The envelope of a Zarr v3 data type, whose raw bits names encode the size."""
+    """Rules for reading and writing v3 data type declarations.
+
+    Raw bits names encode the bit width. For example, `r16` represents 16 bits.
+    """
 
     def filed_under(self, name: str) -> tuple[str | None, dict[str, JSONValue] | None]:
         if name == RAW_BYTES_NAME:
@@ -742,14 +745,14 @@ class StorageTransformerDefinition(Definition[C], kind=True, format=3):
 
 @dataclass(frozen=True, slots=True)
 class ExtraFieldEnvelope(Envelope):
-    """The envelope of a v3 extra field: the member alone, `{name: value}`.
+    """Rules for reading and writing v3 extra fields.
 
-    The name is the member's name and the configuration is the member's value. The
-    declaration is located at the member, where the value is.
+    In `{name: value}`, the key identifies the extra field and the value
+    supplies its configuration.
     """
 
     spec_members: frozenset[str]
-    """The names of the members the spec defines in the document."""
+    """Member names reserved by the document type."""
 
     def name_problem(self, name: str, at: Loc) -> ValidationProblem | None:
         # No registry names extra fields, so any key the spec does not
@@ -853,41 +856,40 @@ class ExtraFieldEnvelope(Envelope):
 
 @dataclass(frozen=True, kw_only=True, slots=True, repr=False)
 class ExtraFieldDefinition(Definition[C]):
-    """The definition of an extra field, a v3 document member the spec does not define.
+    """Base class for definitions of extra fields in Zarr v3 metadata.
 
-    The definition's name is the member's name, and its configuration is the member's
-    value. A definition reads a member whose value is an object.
+    Use `ArrayExtraFieldDefinition` for arrays and `GroupExtraFieldDefinition`
+    for groups. These are separate kinds so the same member name can have
+    different meanings in array and group metadata.
 
-    This class is not a kind. `ArrayExtraFieldDefinition` and
-    `GroupExtraFieldDefinition` are, because one name may mean different things in an
-    array document and in a group document.
+    Pass the single member `{name: value}` to `resolve`. Validation problems
+    refer to the member's value in the document. Use any name the document
+    type does not reserve.
 
-    An extra field is not one of the spec's extension points, and no registry lists the
-    names of extra fields. Any name the spec does not define may name one. As a
-    declaration it is written as the member alone, `{name: value}`, and it is located at
-    the member.
+    If the context has a matching definition, the member's value must be a
+    JSON object. That object is the configuration.
 
-    A member that no definition in the context claims is not read. A reader keeps it as
-    written, and lists it in `must_understand_fields` unless its `must_understand` is
-    false.
+    Without a matching definition, the reader preserves the member as written.
+    It includes the member in `must_understand_fields` unless the value contains
+    `"must_understand": false`. This flag allows a reader to ignore an
+    unfamiliar extra field. See the Zarr v3 section on
+    [additional fields](https://zarr-specs.readthedocs.io/en/latest/v3/core/index.html#additional-fields).
 
-    The spec lets every extension field carry `"must_understand": false`. It tells a
-    reader that does not understand the member that it may ignore it. The configuration
-    must therefore take `must_understand` as a boolean that may be `False`, as a
-    declared member or through `extra_items`.
+    The configuration `TypedDict` must allow `False` for `must_understand` and
+    restrict its values to booleans. Declare the key explicitly or specify its
+    type through `extra_items`.
 
     Raises
     ------
     TypeError
-        If `configuration` does not take `must_understand` as a boolean that may be
-        `False`. If `name` is a member the spec defines, such as an array's `shape`.
-        Also in every case `Definition` lists.
+        If the member name is reserved, the configuration violates the
+        `must_understand` requirements, or a check in `Definition` fails.
     """
 
     spec_members: ClassVar[frozenset[str]] = frozenset()
-    """The names of the members the spec defines in the document.
+    """Reserved member names for this document type.
 
-    No extra field has one of them as its name. Empty here. Each kind sets it.
+    The base class reserves no names. Each kind defines its own set.
     """
 
     def _refusal(self) -> str | None:

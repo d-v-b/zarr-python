@@ -52,7 +52,7 @@ def test_a_subclass_of_a_kind_is_a_definition_of_that_kind() -> None:
 
 
 def test_codec_subclasses_use_the_codec_envelope() -> None:
-    """The reader and schema both allow a codec to set must_understand to false."""
+    """The reader and schema use codec rules even if a subclass overrides `_envelope`."""
     subclass = type("CustomCodec", (MyCodec,), {"_envelope": envelope_of(DataTypeDefinition)})
     codec = subclass(name="mine", configuration=EmptyConfiguration, size="static")
     context = ZarrV3Context(codecs=[codec])
@@ -70,7 +70,7 @@ _CustomAlias = TypeAliasType("_CustomAlias", ZarrV3DeclarationJSON)
 
 @pytest.mark.parametrize("base", [Definition, MyCodec])
 def test_error_only_kinds_can_register_declaration_aliases(base: type) -> None:
-    """Reject an alias before it can register a class that is not a kind."""
+    """Only classes that define a kind can register declaration aliases."""
     with pytest.raises(TypeError, match="only a kind"):
         type("CustomDefinition", (base,), {"declaration_aliases": (_CustomAlias,)})
     assert declaration_kind(_CustomAlias) is None
@@ -86,7 +86,7 @@ def test_a_kind_is_named_by_its_class_and_its_label() -> None:
 
 @pytest.mark.parametrize("cls", [Definition, NoKind])
 def test_error_a_class_that_declares_no_kind_is_of_none(cls: type[Definition[Any]]) -> None:
-    """A definition without a kind accepts any string name but cannot enter a context."""
+    """Definitions without a kind accept any string name. Contexts reject them."""
     definition = cls(name="Not A Name", configuration=EmptyConfiguration)
     assert kind_of(definition) is None
     with pytest.raises(TypeError, match="a definition of no kind"):

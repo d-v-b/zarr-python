@@ -770,7 +770,7 @@ def test_a_bound_is_its_member_s_type_and_its_problem_holds_it(
 
 
 def test_every_kind_writes_its_declarations_as_the_type_its_aliases_name() -> None:
-    """Each declaration alias of a v3 kind names the JSON type that the kind's envelope checks a declaration against. The type checker reads the alias, and the reader and the JSON Schema writer read the envelope, so the three agree on what a declaration of the kind is. The alias that admits only codecs of static size names the same type as the alias of any codec."""
+    """Each v3 declaration alias must match the JSON type its envelope validates."""
     aliased: set[str] = set()
     for slot, kind in ZarrV3Context.kinds.items():
         envelope = envelope_of(kind)

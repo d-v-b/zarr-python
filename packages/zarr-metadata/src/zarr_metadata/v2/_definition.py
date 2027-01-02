@@ -196,7 +196,7 @@ def typestr_problem(name: str, at: Loc) -> ValidationProblem | None:
 
 
 def _refined_json(data: object, loc: Loc) -> tuple[JSONValue | UNSET, Problems]:
-    """Refine `data`, a v2 declaration at `loc`, to JSON, and return why it is not JSON."""
+    """Convert a v2 declaration to JSON or return `UNSET` and the validation errors."""
     # A v2 envelope is checked on JSON, so a declaration that is not JSON is
     # not read.
     refined, found = refine_json(data, loc)
@@ -205,7 +205,10 @@ def _refined_json(data: object, loc: Loc) -> tuple[JSONValue | UNSET, Problems]:
 
 @dataclass(frozen=True, slots=True)
 class ZarrV2DataTypeEnvelope(Envelope):
-    """The envelope of a v2 dtype: a typestr, or an array of field records."""
+    """Rules for reading and writing v2 data type declarations.
+
+    A dtype is either a NumPy type string or an array of field records.
+    """
 
     def name_problem(self, name: str, at: Loc) -> ValidationProblem | None:
         # `struct` is the name a records array reads as, never a name a
@@ -288,7 +291,10 @@ class ZarrV2DataTypeEnvelope(Envelope):
 
 @dataclass(frozen=True, slots=True)
 class ZarrV2CodecEnvelope(Envelope):
-    """The envelope of a v2 codec: an object whose `id` names it, beside its parameters."""
+    """Rules for reading and writing v2 codec declarations.
+
+    The codec object stores its `id` and parameters at the same level.
+    """
 
     def name_problem(self, name: str, at: Loc) -> ValidationProblem | None:
         if len(name) != 0:
@@ -351,38 +357,32 @@ class ZarrV2CodecEnvelope(Envelope):
 
 @dataclass(frozen=True, kw_only=True, slots=True, repr=False)
 class ZarrV2DataTypeDefinition(WithFillValue[C], kind=True, format=2):
-    """A v2 data type: a family of NumPy types and the fill value an array of it takes.
+    """A Zarr v2 data type family and its fill value rules.
 
-    The definition is filed under the family and is read for every typestr of the
-    family. The families are the values of `FAMILIES`, such as `float`, and
-    `struct`. `name` must be one of them. The set is closed: no definition can claim
-    a typestr whose type code is not a key of `FAMILIES`. The byte order, size, unit
-    and scale factor of the typestr are the configuration. The rules state which of those the
-    family accepts.
+    Use a family name from the values of `FAMILIES` or `"struct"` as `name`.
+    For example, the `f` in the NumPy type string `"<f4"` selects the `float`
+    family. Only type codes in `FAMILIES` are supported. The type string can
+    encode byte order, size, unit, and scale factor. The family's rules
+    determine which parameters it accepts.
 
-    `struct` is read for an array of field records, with the configuration
-    `{"fields": records}`. The document writes the records as the dtype itself. A
-    problem in a record is therefore located without `fields`, for example at
-    `("dtype", 0, 1)` for the type of the first record. A rule receives the nested
-    declarations as its second argument, `nested`. There the type of that record is
-    at `("fields", 0, 1)`, its place in the configuration.
+    A structured dtype stores an array of field records. The `struct` definition
+    receives `{"fields": records}` as its configuration. In the `nested` argument
+    to a rule, the path to the first field's type is `("fields", 0, 1)`. In the
+    document, the records are the value of `dtype`, so errors for that type
+    use the path `("dtype", 0, 1)`.
 
     Raises
     ------
     TypeError
-        If `name` is not a family or `struct`. A name that is itself a typestr,
-        such as `<f4`, is refused.
+        If `name` is neither a family name nor `"struct"`. A type string such
+        as `"<f4"` is invalid as a definition name.
     """
 
     _envelope: ClassVar[Envelope] = ZarrV2DataTypeEnvelope()
     label: ClassVar[str] = "v2 data type"
-    """The name of the kind in error messages, "v2 data type"."""
+    """The label for v2 data types in error messages."""
     declaration_aliases: ClassVar[tuple[TypeAliasType, ...]] = (ZarrV2DataTypeDeclaration,)
-    """The alias that annotates a member holding a v2 dtype.
-
-    It is `ZarrV2DataTypeDeclaration`. A document's `dtype` and the type of each
-    struct record are annotated with it.
-    """
+    """`ZarrV2DataTypeDeclaration` annotates `dtype` and each structured field's type."""
 
     def _refusal(self) -> str | None:
         if parse_typestr(self.name) is not None:
@@ -406,24 +406,21 @@ class ZarrV2DataTypeDefinition(WithFillValue[C], kind=True, format=2):
 
 @dataclass(frozen=True, kw_only=True, slots=True, repr=False)
 class ZarrV2CodecDefinition(Definition[C], kind=True, format=2):
-    """A v2 codec: a numcodecs id and the TypedDict that describes its parameters.
+    """A Zarr v2 codec and the `TypedDict` that defines its parameters.
 
-    A document writes `{"id": name, **parameters}`. The id must be a non-empty
-    string. A value that is not an object, or has no string `id`, is not a codec
-    declaration. The parameters are the configuration of the definition. A document
-    writes them beside `id`. A problem in the `clevel` of a compressor is located at
-    `("compressor", "clevel")`.
+    A codec declaration is a JSON object such as `{"id": "zlib", "level": 1}`.
+    The numcodecs identifier `id` must be a nonempty string. The configuration
+    `TypedDict` defines the parameters and cannot declare `id`.
+
+    Parameter errors refer directly to keys in the codec object. For example,
+    the path to a compressor's `clevel` parameter is `("compressor", "clevel")`.
     """
 
     _envelope: ClassVar[Envelope] = ZarrV2CodecEnvelope()
     label: ClassVar[str] = "v2 codec"
-    """The name of the kind in error messages, "v2 codec"."""
+    """The label for v2 codecs in error messages."""
     declaration_aliases: ClassVar[tuple[TypeAliasType, ...]] = (ZarrV2CodecDeclaration,)
-    """The alias that annotates a member holding a v2 codec.
-
-    It is `ZarrV2CodecDeclaration`. A document's `compressor` and each entry of its
-    `filters` are annotated with it.
-    """
+    """`ZarrV2CodecDeclaration` annotates `compressor` and each entry in `filters`."""
 
     def _refusal(self) -> str | None:
         if is_typeddict(self.configuration):
